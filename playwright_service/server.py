@@ -2018,7 +2018,7 @@ def fetch_financial_quarterly(code: str):
                 assets_data = raw.get("assets", [])
                 liabilities_data = raw.get("liabilities", [])
 
-                # === 5. 三大报表全量科目明细（getFinanceEdit.php 分批拉取）===
+                # === 5. 三大报表全量科目明细（finance.html 页签点击 + Chrome 请求拦截）===
                 statements = await _fetch_three_statements(page, code)
 
                 return {
@@ -2049,88 +2049,140 @@ def fetch_financial_quarterly(code: str):
 
 
 # ═══════════════════════════════════════════════════════════════
-# 三大报表全量科目明细（finance.html 自定义指标面板 + getFinanceEdit.php）
-# 页面内嵌科目库（final_result: balanceSheet/incomeState/cashFlow），
-# 勾选科目后由 JS 经 getFinanceEdit.php?type=all&data=[["科目","元",0,false,true],...]
-# 拉取全量期数数值（约 8 年 100+ 期）。此处复刻该机制，分批 ≤20 科目/请求。
+# 三大报表全量科目明细（finance.html 侧边栏 debt/benefit/cash 页签）
+# 页面经 Chrome 真实请求 api/stock/finance/{code}_{debt|benefit|cash}.json，
+# 响应 flashData 内含 title（科目+单位+层级）与 report（报告期+各科目多期数值）。
+# 此处点击页签拦截该请求解析，数据全经 Chrome，不走 HTTP。
 # ═══════════════════════════════════════════════════════════════
 
-_STATEMENT_BATCH = 20  # getFinanceEdit.php data 参数单批科目上限
+_REPORT_TYPE_TO_URL = {
+    "balanceSheet": "debt",    # 资产负债表
+    "incomeState": "benefit",  # 利润表
+    "cashFlow": "cash",        # 现金流量表
+}
+
+# flashData 内数值字符串形如 "2620.96亿" / "-45.21万" / "1.3"（百分比等无后缀）
+def _parse_statement_value(raw) -> float | None:
+    """把带单位字符串转成亿为单位数值；无单位/纯数字原样返回。"""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        if s.endswith("亿"):
+            return float(s[:-1])
+        if s.endswith("万"):
+            return float(s[:-1]) / 1e4
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _parse_statement_flash(response_text: str) -> dict | None:
+    """解析 api/stock/finance/*.json 响应 → {periods, items, yoy}。
+
+    响应为两层 JSON：外层 {"flashData": "<内层 JSON 字符串>", "fieldflashData": "..."}，
+    内层含 title（科目+单位+层级）与 report（报告期+各科目多期数值）。
+    """
+    try:
+        outer = json.loads(response_text)
+        inner_str = outer.get("flashData") if isinstance(outer, dict) else response_text
+        fd = json.loads(inner_str) if isinstance(inner_str, str) else inner_str
+    except (ValueError, TypeError):
+        return None
+    title = fd.get("title") or []
+    report = fd.get("report") or []
+    if not title or not report:
+        return None
+    # report[0] = 报告期；report[i] = title[i] 科目的各期数值（同花顺单位为元/万/亿字符串）
+    periods = [str(p) for p in report[0]]
+    items: dict = {}
+    yoy: dict = {}
+    ry = fd.get("report_yoy") or fd.get("yoy")
+    for i in range(1, min(len(report), len(title))):
+        t = title[i]
+        name = t[0] if isinstance(t, (list, tuple)) else str(t)
+        if not name:
+            continue
+        raw_row = report[i]
+        vals = []
+        for v in raw_row:
+            parsed = _parse_statement_value(v)
+            vals.append(parsed if parsed is not None else v)
+        items[name] = vals
+        if ry and i < len(ry):
+            yoy_row = ry[i]
+            yoy[name] = [float(v) for v in yoy_row if isinstance(v, (int, float))]
+    return {
+        "periods": periods,
+        "items": items,
+        "yoy": yoy if yoy else None,
+        "rows": len(items),
+        "total_periods": len(periods),
+    }
 
 
 async def _fetch_three_statements(page, code: str) -> dict:
-    """从已打开的 finance.html 页面提取三大报表全量科目明细。
+    """在已打开的 finance.html 上点击资产负债表/利润表/现金流量表页签，
+    拦截 Chrome 对 api/stock/finance/{code}_{type}.json 的响应，解析全量科目明细。
 
     Returns:
         {"balanceSheet": {...}, "incomeState": {...}, "cashFlow": {...}}
-        每个报表: {"periods": [报告期...], "items": {科目: [数值...]}, "yoy": {科目: [同比...]} | None}
+        每个报表: {"periods": [报告期...], "items": {科目: [亿数值...]}, "yoy": {...} | None}
         任一步骤失败返回空 dict（不影响指标矩阵等主数据）。
     """
+    import asyncio
     try:
-        # 1. 从自定义指标面板提取三组科目名
-        groups = await page.evaluate("""() => {
-            const out = {balanceSheet: [], incomeState: [], cashFlow: []};
-            document.querySelectorAll('.final_result li').forEach(li => {
-                const cls = li.getAttribute('data-class') || '';
-                const name = (li.textContent || '').trim().replace(/\\s+/g, '');
-                if (out[cls] && name) out[cls].push(name);
-            });
-            return out;
-        }""")
-
-        # 2. 每类报表分批拉取（data 参数 = [["科目","元",0,false,true],...]）
         result = {}
-        for cls, names in groups.items():
-            if not names:
+
+        async def _capture_one(cls: str) -> None:
+            url_key = _REPORT_TYPE_TO_URL[cls]
+            captured: dict = {}
+
+            def on_response(resp):
+                if resp.url.endswith(f"/{code}_{url_key}.json"):
+                    captured["resp"] = resp
+
+            page.on("response", on_response)
+            try:
+                clicked = await page.evaluate("""(args) => {
+                    const [name, url_key] = args;
+                    for (const a of document.querySelectorAll('#cwzbDemo .sidenav a[data-name], #cwzbTable .sidenav a[data-name], .sidenav a[data-name]')) {
+                        if ((a.getAttribute('data-name') || '') === url_key) {
+                            a.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true}));
+                            return true;
+                        }
+                    }
+                    return false;
+                }""", [cls, url_key])
+                if not clicked:
+                    logger.warning("statement tab %s not found on finance page", url_key)
+                    result[cls] = None
+                    return
+                # 轮询等待响应到达（最多 ~20s），到达后再异步读文本
+                for _ in range(80):
+                    if "resp" in captured:
+                        try:
+                            text = await captured["resp"].text()
+                        except Exception as e:
+                            logger.warning("read %s json failed: %s", url_key, str(e)[:100])
+                            result[cls] = None
+                            return
+                        parsed = _parse_statement_flash(text)
+                        result[cls] = parsed if parsed else None
+                        return
+                    await asyncio.sleep(0.25)
+                logger.warning("statement %s json not captured for %s", url_key, code)
                 result[cls] = None
-                continue
-            periods = None
-            items = {}
-            yoy = {}
-            for i in range(0, len(names), _STATEMENT_BATCH):
-                batch = names[i:i + _STATEMENT_BATCH]
-                payload = json.dumps([[n, "元", 0, False, True] for n in batch], ensure_ascii=False)
-                text = await page.evaluate("""async (args) => {
-                    const params = new URLSearchParams({type: 'all', data: args.payload, code: args.code});
-                    const m = document.cookie.match(/(?:^|;\\s*)userid=([^;]+)/);
-                    if (m) params.set('userid', m[1]);
-                    const r = await fetch(
-                        'https://basic.10jqka.com.cn/api/getFinanceEdit.php?' + params.toString(),
-                        {credentials: 'include'}
-                    );
-                    return await r.text();
-                }""", {"payload": payload, "code": code})
-                try:
-                    d = json.loads(text)
-                except (ValueError, TypeError):
-                    continue
-                dd = d.get("data") or {}
-                title = dd.get("title") or []
-                report = dd.get("report") or []
-                if not report or not title:
-                    continue
-                if periods is None:
-                    periods = list(report[0])
-                # report[0]=报告期, report[i]=第 i 个科目的数值; title[i]=[科目名,单位]
-                for i2 in range(1, min(len(report), len(title))):
-                    name = title[i2][0] if isinstance(title[i2], (list, tuple)) else str(title[i2])
-                    if not name:
-                        continue
-                    items[name] = list(report[i2])
-                    # 同比列（若存在且与数值等长）
-                    ry = dd.get("report_yoy") or dd.get("yoy")
-                    if ry and i2 < len(ry):
-                        yoy[name] = list(ry[i2])
-            if periods:
-                result[cls] = {
-                    "periods": periods,
-                    "items": items,
-                    "yoy": yoy if yoy else None,
-                    "rows": len(items),
-                    "total_periods": len(periods),
-                }
-            else:
-                result[cls] = None
+            finally:
+                page.remove_listener("response", on_response)
+
+        for cls in ("balanceSheet", "incomeState", "cashFlow"):
+            await _capture_one(cls)
+
         return result
     except Exception as e:
         logger.warning("fetch three statements failed for %s: %s", code, str(e)[:200])
@@ -2281,52 +2333,57 @@ def fetch_concept_blocks_wencai(code: str):
                 browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
                 try:
                     ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                    await page.set_viewport_size({"width": 1280, "height": 800})
+                    # 复用 ctx.pages[0] 会在其导航中途触发 "Frame has been detached"；
+                    # 每次请求开新页、用完关闭，避免与其它并发请求互相踩。
+                    page = await ctx.new_page()
+                    try:
+                        await page.set_viewport_size({"width": 1280, "height": 800})
 
-                    data = await _fetch_wencai_page(page, f"{code}概念板块")
-                    comps = _extract_wencai_components(data)
+                        data = await _fetch_wencai_page(page, f"{code}概念板块")
+                        comps = _extract_wencai_components(data)
 
-                    concepts = []
-                    industry = ""
-                    stock_name = ""
-                    stock_code = ""
+                        concepts = []
+                        industry = ""
+                        stock_name = ""
+                        stock_code = ""
 
-                    for comp in comps:
-                        cd = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
-                        datas = cd.get("datas", [])
-                        if not datas:
-                            continue
-                        row = datas[0]
+                        for comp in comps:
+                            cd = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
+                            datas = cd.get("datas", [])
+                            if not datas:
+                                continue
+                            row = datas[0]
 
-                        concept_val = row.get("所属概念", [])
-                        if isinstance(concept_val, list):
-                            concepts = [c.strip() for c in concept_val if c]
-                        elif isinstance(concept_val, str):
-                            concepts = [c.strip() for c in concept_val.split(",") if c.strip()]
+                            concept_val = row.get("所属概念", [])
+                            if isinstance(concept_val, list):
+                                concepts = [c.strip() for c in concept_val if c]
+                            elif isinstance(concept_val, str):
+                                concepts = [c.strip() for c in concept_val.split(",") if c.strip()]
 
-                        ind_val = row.get("所属同花顺行业", [])
-                        if isinstance(ind_val, list):
-                            industry = " > ".join(ind_val)
-                        elif isinstance(ind_val, str):
-                            industry = ind_val
+                            ind_val = row.get("所属同花顺行业", [])
+                            if isinstance(ind_val, list):
+                                industry = " > ".join(ind_val)
+                            elif isinstance(ind_val, str):
+                                industry = ind_val
 
-                        stock_name = row.get("股票简称", "")
-                        stock_code = row.get("股票代码", code)
+                            stock_name = row.get("股票简称", "")
+                            stock_code = row.get("股票代码", code)
 
-                    if not concepts and not industry:
-                        return {"success": False, "error": "问财无返回概念数据"}
+                        if not concepts and not industry:
+                            return {"success": False, "error": "问财无返回概念数据"}
 
-                    return {
-                        "success": True,
-                        "data": {
-                            "code": str(stock_code).strip(),
-                            "name": str(stock_name).strip(),
-                            "concepts": concepts,
-                            "industry": industry,
-                        },
-                        "source": "问财(iwencai)",
-                    }
+                        return {
+                            "success": True,
+                            "data": {
+                                "code": str(stock_code).strip(),
+                                "name": str(stock_name).strip(),
+                                "concepts": concepts,
+                                "industry": industry,
+                            },
+                            "source": "问财(iwencai)",
+                        }
+                    finally:
+                        await page.close()
                 finally:
                     pass  # CDP browser shared - don't close
 
@@ -2478,73 +2535,78 @@ def fetch_fund_flow_wencai(code: str):
             async with async_playwright() as p:
                 browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
                 try:
-                    ctx = browser.contexts[0]
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                    await page.set_viewport_size({"width": 1280, "height": 800})
+                    ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+                    # 复用 ctx.pages[0] 会在其导航中途触发 "Frame has been detached"；
+                    # 每次请求开新页、用完关闭，避免与其它并发请求互相踩。
+                    page = await ctx.new_page()
+                    try:
+                        await page.set_viewport_size({"width": 1280, "height": 800})
 
-                    data = await _fetch_wencai_page(page, code)
-                    comps = _extract_wencai_components(data)
+                        data = await _fetch_wencai_page(page, code)
+                        comps = _extract_wencai_components(data)
 
-                    fund_flow = []
-                    dde_flow = []
-                    dde_retail_quantity = []
-                    concepts = []
-                    stock_name = ""
+                        fund_flow = []
+                        dde_flow = []
+                        dde_retail_quantity = []
+                        concepts = []
+                        stock_name = ""
 
-                    for comp in comps:
-                        st = comp.get("show_type", "")
-                        comp_data = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
-                        raw_cols = comp_data.get("columns", [])
-                        # columns 可能是 list[dict]（含 index_name）或 list[str]
-                        cols = []
-                        for c in raw_cols:
-                            if isinstance(c, dict):
-                                cols.append(c.get("index_name", ""))
-                            elif isinstance(c, str):
-                                cols.append(c)
-                        datas = comp_data.get("datas", [])
+                        for comp in comps:
+                            st = comp.get("show_type", "")
+                            comp_data = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
+                            raw_cols = comp_data.get("columns", [])
+                            # columns 可能是 list[dict]（含 index_name）或 list[str]
+                            cols = []
+                            for c in raw_cols:
+                                if isinstance(c, dict):
+                                    cols.append(c.get("index_name", ""))
+                                elif isinstance(c, str):
+                                    cols.append(c)
+                            datas = comp_data.get("datas", [])
 
-                        if st == "barline3" and datas:
-                            if "主力资金" in cols:
+                            if st == "barline3" and datas:
+                                if "主力资金" in cols:
+                                    for row in datas:
+                                        fund_flow.append({
+                                            "date": row.get("时间", "") or row.get("时间周期", ""),
+                                            "main_force_net": row.get("主力资金"),
+                                            "volume": row.get("成交额") or row.get("成交量"),
+                                        })
+                                elif "dde散单净流入" in cols:
+                                    for row in datas:
+                                        dde_flow.append({
+                                            "date": row.get("时间", ""),
+                                            "dde_retail_net": row.get("dde散单净流入"),
+                                            "close": row.get("收盘价") or row.get("股价走势"),
+                                        })
+                                if "dde散户数量" in cols:
+                                    for row in datas:
+                                        dde_retail_quantity.append({
+                                            "date": row.get("时间", ""),
+                                            "dde_retail_qty": row.get("dde散户数量"),
+                                        })
+
+                            if st == "impressionLabel" and datas:
                                 for row in datas:
-                                    fund_flow.append({
-                                        "date": row.get("时间", "") or row.get("时间周期", ""),
-                                        "main_force_net": row.get("主力资金"),
-                                        "volume": row.get("成交额") or row.get("成交量"),
-                                    })
-                            elif "dde散单净流入" in cols:
-                                for row in datas:
-                                    dde_flow.append({
-                                        "date": row.get("时间", ""),
-                                        "dde_retail_net": row.get("dde散单净流入"),
-                                        "close": row.get("收盘价") or row.get("股价走势"),
-                                    })
-                            if "dde散户数量" in cols:
-                                for row in datas:
-                                    dde_retail_quantity.append({
-                                        "date": row.get("时间", ""),
-                                        "dde_retail_qty": row.get("dde散户数量"),
-                                    })
+                                    label = row.get("看点", "") or row.get("标签", "")
+                                    cat = row.get("类型", "") or row.get("类别", "")
+                                    if cat and label:
+                                        concepts.append({"category": cat, "label": label})
 
-                        if st == "impressionLabel" and datas:
-                            for row in datas:
-                                label = row.get("看点", "") or row.get("标签", "")
-                                cat = row.get("类型", "") or row.get("类别", "")
-                                if cat and label:
-                                    concepts.append({"category": cat, "label": label})
+                            if st == "kline2" and datas and not stock_name:
+                                stock_name = datas[0].get("股票简称", "") or datas[0].get("股票名称", "")
 
-                        if st == "kline2" and datas and not stock_name:
-                            stock_name = datas[0].get("股票简称", "") or datas[0].get("股票名称", "")
-
-                    result = {
-                        "fund_flow": fund_flow,
-                        "fund_flow_days": len(fund_flow),
-                        "dde_flow": dde_flow,
-                        "dde_retail_quantity": dde_retail_quantity,
-                        "concepts": concepts,
-                        "stock_name": stock_name,
-                    }
-                    return {"success": True, "data": result, "source": "问财(iwencai)"}
+                        result = {
+                            "fund_flow": fund_flow,
+                            "fund_flow_days": len(fund_flow),
+                            "dde_flow": dde_flow,
+                            "dde_retail_quantity": dde_retail_quantity,
+                            "concepts": concepts,
+                            "stock_name": stock_name,
+                        }
+                        return {"success": True, "data": result, "source": "问财(iwencai)"}
+                    finally:
+                        await page.close()
                 finally:
                     pass  # CDP browser shared - don't close
 
@@ -2567,41 +2629,46 @@ def fetch_stock_levels(code: str):
             async with async_playwright() as p:
                 browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
                 try:
-                    ctx = browser.contexts[0]
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                    await page.set_viewport_size({"width": 1280, "height": 800})
+                    ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+                    # 复用 ctx.pages[0] 会在其导航中途触发 "Frame has been detached"；
+                    # 每次请求开新页、用完关闭，避免与其它并发请求互相踩。
+                    page = await ctx.new_page()
+                    try:
+                        await page.set_viewport_size({"width": 1280, "height": 800})
 
-                    data = await _fetch_wencai_page(page, code)
-                    comps = _extract_wencai_components(data)
+                        data = await _fetch_wencai_page(page, code)
+                        comps = _extract_wencai_components(data)
 
-                    support = None
-                    resistance = None
-                    stock_name = ""
+                        support = None
+                        resistance = None
+                        stock_name = ""
 
-                    for comp in comps:
-                        if comp.get("show_type") != "kline2":
-                            continue
-                        datas = comp.get("data", {}).get("datas", [])
-                        if datas:
-                            stock_name = datas[0].get("股票简称", "") or datas[0].get("股票名称", "")
-                            support = datas[0].get("止盈止损(支撑位)")
-                            resistance = datas[0].get("止盈止损(压力位)")
-                            if isinstance(support, (int, float)):
-                                support = round(float(support), 2)
-                            if isinstance(resistance, (int, float)):
-                                resistance = round(float(resistance), 2)
+                        for comp in comps:
+                            if comp.get("show_type") != "kline2":
+                                continue
+                            datas = comp.get("data", {}).get("datas", [])
+                            if datas:
+                                stock_name = datas[0].get("股票简称", "") or datas[0].get("股票名称", "")
+                                support = datas[0].get("止盈止损(支撑位)")
+                                resistance = datas[0].get("止盈止损(压力位)")
+                                if isinstance(support, (int, float)):
+                                    support = round(float(support), 2)
+                                if isinstance(resistance, (int, float)):
+                                    resistance = round(float(resistance), 2)
 
-                    if support is None and resistance is None:
-                        return {"success": False, "error": "问财未返回支撑位数据"}
-                    return {
-                        "success": True,
-                        "data": {
-                            "stock_name": stock_name,
-                            "support": support,
-                            "resistance": resistance,
-                        },
-                        "source": "问财(iwencai)",
-                    }
+                        if support is None and resistance is None:
+                            return {"success": False, "error": "问财未返回支撑位数据"}
+                        return {
+                            "success": True,
+                            "data": {
+                                "stock_name": stock_name,
+                                "support": support,
+                                "resistance": resistance,
+                            },
+                            "source": "问财(iwencai)",
+                        }
+                    finally:
+                        await page.close()
                 finally:
                     pass  # CDP browser shared - don't close
 
@@ -2627,57 +2694,62 @@ def fetch_wencai_all(code: str):
             async with async_playwright() as p:
                 browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
                 try:
-                    ctx = browser.contexts[0]
-                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                    await page.set_viewport_size({"width": 1280, "height": 800})
+                    ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+                    # 复用 ctx.pages[0] 会在其导航中途触发 "Frame has been detached"；
+                    # 每次请求开新页、用完关闭，避免与其它并发请求互相踩。
+                    page = await ctx.new_page()
+                    try:
+                        await page.set_viewport_size({"width": 1280, "height": 800})
 
-                    data = await _fetch_wencai_page(page, code)
-                    comps = _extract_wencai_components(data)
+                        data = await _fetch_wencai_page(page, code)
+                        comps = _extract_wencai_components(data)
 
-                    result = {"fund_flow": [], "dde_retail_quantity": [], "levels": {}, "concepts": [], "finance": [], "stock_name": ""}
+                        result = {"fund_flow": [], "dde_retail_quantity": [], "levels": {}, "concepts": [], "finance": [], "stock_name": ""}
 
-                    for comp in comps:
-                        st = comp.get("show_type", "")
-                        comp_data = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
-                        raw_cols = comp_data.get("columns", [])
-                        # columns 可能是 list[dict]（含 index_name）或 list[str]
-                        cols = []
-                        for c in raw_cols:
-                            if isinstance(c, dict):
-                                cols.append(c.get("index_name", ""))
-                            elif isinstance(c, str):
-                                cols.append(c)
-                        datas = comp_data.get("datas", [])
+                        for comp in comps:
+                            st = comp.get("show_type", "")
+                            comp_data = comp.get("data", {}) if isinstance(comp.get("data"), dict) else {}
+                            raw_cols = comp_data.get("columns", [])
+                            # columns 可能是 list[dict]（含 index_name）或 list[str]
+                            cols = []
+                            for c in raw_cols:
+                                if isinstance(c, dict):
+                                    cols.append(c.get("index_name", ""))
+                                elif isinstance(c, str):
+                                    cols.append(c)
+                            datas = comp_data.get("datas", [])
 
-                        if st == "barline3" and datas:
-                            if "主力资金" in cols:
+                            if st == "barline3" and datas:
+                                if "主力资金" in cols:
+                                    for row in datas:
+                                        result["fund_flow"].append({
+                                            "date": row.get("时间", "") or row.get("时间周期", ""),
+                                            "main_force_net": row.get("主力资金"),
+                                        })
+                                if "dde散户数量" in cols:
+                                    for row in datas:
+                                        result["dde_retail_quantity"].append({
+                                            "date": row.get("时间", ""),
+                                            "dde_retail_qty": row.get("dde散户数量"),
+                                        })
+                            elif st == "kline2" and datas:
+                                r = datas[0]
+                                result["levels"] = {
+                                    "support": r.get("止盈止损(支撑位)"),
+                                    "resistance": r.get("止盈止损(压力位)"),
+                                }
+                                if not result["stock_name"]:
+                                    result["stock_name"] = r.get("股票简称", "") or r.get("股票名称", "")
+                            elif st == "impressionLabel" and datas:
                                 for row in datas:
-                                    result["fund_flow"].append({
-                                        "date": row.get("时间", "") or row.get("时间周期", ""),
-                                        "main_force_net": row.get("主力资金"),
+                                    result["concepts"].append({
+                                        "label": row.get("看点", "") or row.get("标签", ""),
+                                        "category": row.get("类别", ""),
                                     })
-                            if "dde散户数量" in cols:
-                                for row in datas:
-                                    result["dde_retail_quantity"].append({
-                                        "date": row.get("时间", ""),
-                                        "dde_retail_qty": row.get("dde散户数量"),
-                                    })
-                        elif st == "kline2" and datas:
-                            r = datas[0]
-                            result["levels"] = {
-                                "support": r.get("止盈止损(支撑位)"),
-                                "resistance": r.get("止盈止损(压力位)"),
-                            }
-                            if not result["stock_name"]:
-                                result["stock_name"] = r.get("股票简称", "") or r.get("股票名称", "")
-                        elif st == "impressionLabel" and datas:
-                            for row in datas:
-                                result["concepts"].append({
-                                    "label": row.get("看点", "") or row.get("标签", ""),
-                                    "category": row.get("类别", ""),
-                                })
 
-                    return {"success": True, "data": result, "source": "问财(iwencai)"}
+                        return {"success": True, "data": result, "source": "问财(iwencai)"}
+                    finally:
+                        await page.close()
                 finally:
                     pass  # CDP browser shared - don't close
 

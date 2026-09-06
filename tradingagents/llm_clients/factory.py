@@ -10,7 +10,7 @@ from .base_client import BaseLLMClient
 # hard-coded vendor defaults (#77 / #81).
 _OPENAI_COMPATIBLE = (
     "openai", "xai", "deepseek", "qwen", "glm", "ollama", "openrouter", "minimax",
-    "volcengine", "opencodego", "openai_compatible",
+    "volcengine", "opencodego", "commandcode", "openai_compatible",
 )
 
 # 全局默认单次回复输出上限（max output tokens）。模型可能只支持更小值，

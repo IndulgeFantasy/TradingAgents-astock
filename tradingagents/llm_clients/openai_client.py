@@ -149,6 +149,7 @@ _PROVIDER_CONFIG = {
     "minimax": ("https://api.minimax.chat/v1", "MINIMAX_API_KEY"),
     "volcengine": ("https://ark.cn-beijing.volces.com/api/coding/v3", "VOLCENGINE_API_KEY"),
     "opencodego": ("https://opencode.ai/zen/go/v1", "OPENCODEGO_API_KEY"),
+    "commandcode": ("https://api.commandcode.ai/provider/v1", "COMMANDCODE_API_KEY"),
 }
 
 

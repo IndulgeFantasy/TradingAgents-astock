@@ -89,6 +89,16 @@ MODEL_OPTIONS: ProviderModeOptions = {
             ("Custom model ID", "custom"),
         ],
     },
+    "commandcode": {
+        "quick": [
+            ("DeepSeek V4 Flash - via CommandCode", "deepseek/deepseek-v4-flash"),
+            ("Custom model ID", "custom"),
+        ],
+        "deep": [
+            ("DeepSeek V4 Flash - via CommandCode", "deepseek/deepseek-v4-flash"),
+            ("Custom model ID", "custom"),
+        ],
+    },
     "qwen": {
         "quick": [
             ("Qwen 3.5 Flash", "qwen3.5-flash"),

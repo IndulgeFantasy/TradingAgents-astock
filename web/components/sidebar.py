@@ -22,6 +22,7 @@ _PROVIDERS: list[tuple[str, str]] = [
     ("MiniMax（推荐·国内直连）", "minimax"),
     ("DeepSeek", "deepseek"),
     ("OpenCode Go（DeepSeek V4 中转）", "opencodego"),
+    ("CommandCode（DeepSeek V4 中转）", "commandcode"),
     ("Volcengine (Ark)", "volcengine"),
     ("通义千问 Qwen", "qwen"),
     ("智谱 GLM", "glm"),
@@ -144,7 +145,7 @@ def _render_llm_config() -> None:
         "LLM 供应商",
         range(len(_PROVIDERS)),
         format_func=lambda i: _PROVIDER_DISPLAY[i],
-        index=_PROVIDER_KEYS.index("opencodego"),
+        index=_PROVIDER_KEYS.index("commandcode"),
         key="llm_provider_idx",
         help="选择你配置了 API Key 的供应商",
     )

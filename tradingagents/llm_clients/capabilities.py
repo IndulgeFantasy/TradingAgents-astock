@@ -86,6 +86,9 @@ _BY_PATTERN: list[tuple[re.Pattern[str], ModelCapabilities]] = [
     # 退回自由文本。与下方 MiniMax 同一把尺子：新家族实测过再加。
     (re.compile(r"^deepseek-v4(?:$|[.-])"), _DEEPSEEK_THINKING),
     (re.compile(r"^deepseek-reasoner"), _DEEPSEEK_THINKING),
+    # 网关类 provider（如 CommandCode）用带厂商前缀的模型 ID（deepseek/...），
+    # 匹配到同一套 V4 行为：thinking 往返 + 不接受 tool_choice。
+    (re.compile(r"^deepseek/"), _DEEPSEEK_THINKING),
     # ``reasoning_split`` is an M2.x capability; do not assume it for a
     # future MiniMax family (for example M3) until that API is verified.
     (re.compile(r"^MiniMax-M2(?:$|[.-])"), _MINIMAX_THINKING),

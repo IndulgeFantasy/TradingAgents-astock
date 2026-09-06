@@ -587,7 +587,7 @@ def get_stock_kline_full(code: str, days: int = 120) -> str:
             f"# 完整K线数据 {code}{name_display} (东财push2his) | 近{days}日 | {len(records)}条",
             "",
             "# 字段说明: 换手率(turnover)判断筹码活跃度(>5%活跃,<1%低迷)",
-            "# volume 字段用于计算近5日/近20日平均成交量",
+            "# volume 单位: 手 (1手=100股)，用于计算近5日/近20日平均成交量",
             "",
             f"  日均换手率: {avg_turn:.2f}%",
             "",
@@ -614,7 +614,7 @@ def get_stock_kline_full(code: str, days: int = 120) -> str:
         if warning:
             lines.append(f"  ⚠️ {warning}")
             lines.append("")
-        header = f"  {'日期':<12} {'收盘':<10} {'涨跌幅':<10} {'换手率':<8} {'成交量':<12}"
+        header = f"  {'日期':<12} {'收盘':<10} {'涨跌幅':<10} {'换手率':<8} {'成交量(手)':<12}"
         lines.append(header)
         lines.append("  " + "-" * (len(header) - 2))
         for r in records[-60:]:
