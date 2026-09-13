@@ -33,6 +33,16 @@
 
 ---
 
+## 寻找深圳的 AI 工作机会
+
+作者目前正在寻找深圳的 AI 相关工作机会，重点关注腾讯等大型科技企业及金融机构的 **AI 投研产品、FDE 与 AI 咨询 / 解决方案岗位**。
+
+兼具金融机构从业经历与 AI 产品实战，持续构建金融市场数据工具和多智能体系统，开源项目累计获得 **17K+ GitHub Stars**。
+
+联系：[simonlin0423@gmail.com](mailto:simonlin0423@gmail.com)
+
+---
+
 ## 为什么做这个 Fork
 
 原版 TradingAgents 是一个出色的多 Agent 投研框架，但它针对美股设计：数据走 Yahoo Finance / Alpha Vantage，分析师不懂 A 股制度，辩论和决策完全面向美股市场。
@@ -217,7 +227,9 @@ VOLCENGINE_API_KEY=xxx-xxx
 
 ### 3. 运行分析
 
-根据你选择的供应商修改 config：
+新建一个 Python 文件（比如项目根目录下的 `run.py`），把下面这段粘进去，按你选的供应商改 `config` 后运行 `uv run python run.py`。根目录自带的 `main.py` 就是这个示例的可运行版本，直接 `uv run python main.py` 也行。
+
+> `config` 不是仓库里的某个配置文件，而是传给 `TradingAgentsGraph(config=...)` 的一个字典：只写你要覆盖的项，其余项自动取 `tradingagents/default_config.py` 里的默认值（完整可选项见下文「配置说明」一节）。
 
 ```python
 from tradingagents.graph.trading_graph import TradingAgentsGraph
@@ -304,7 +316,8 @@ streamlit run web/app.py
 
 ### 功能
 
-- **模型自选**：侧边栏支持 12 个 LLM 供应商切换（MiniMax/DeepSeek/OpenCode Go/Volcengine 火山方舟/通义千问 Qwen/智谱 GLM/OpenAI/Anthropic/Google Gemini/xAI Grok/OpenRouter/Ollama），外加 **「OpenAI 兼容（自定义 base_url）」** 一档，共 13 个选项，可接任意 OpenAI 兼容网关（9Router / AI Router / 自建代理）
+- **配置记住**：侧栏选的供应商 / 模型 / Base URL / 订阅覆盖写入 `~/.tradingagents/llm_config.json`，重开标签页或重启后自动恢复（v0.5.17）
+- **模型自选**：侧边栏支持 13 个 LLM 供应商切换（MiniMax/DeepSeek/OpenCode Go/CommandCode/Volcengine 火山方舟/通义千问 Qwen/智谱 GLM/OpenAI/Anthropic/Google Gemini/xAI Grok/OpenRouter/Ollama），外加 **「OpenAI 兼容（自定义 base_url）」** 一档，共 14 个选项，可接任意 OpenAI 兼容网关（9Router / AI Router / 自建代理）
 - **一键分析**：输入 6 位 A 股代码 + 分析日期 +「数据起始日期」（默认本月第一天，可自定义技术分析回溯区间，支持按月/自定义时段分析），点击「开始分析」
 - **实时进度**：12 阶段 pipeline 实时显示（7 分析师 → 质量门控 → 辩论 → 风控 → 决策），所有已完成阶段的报告均可展开查看
 - **完整报告**：信号卡片（Buy/Hold/Sell）、7 份分析师报告、多空辩论、风控评估

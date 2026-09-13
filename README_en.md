@@ -33,6 +33,16 @@
 
 ---
 
+## Open to AI Roles in Shenzhen
+
+The author is open to AI roles in Shenzhen, particularly in **AI-powered investment research products, Forward Deployed Engineering (FDE), and AI consulting or solutions** at Tencent, other leading technology companies, and financial institutions.
+
+He combines experience in financial institutions with hands-on AI product development, building open-source market data tools and multi-agent systems with **17K+ GitHub stars**.
+
+Contact: [simonlin0423@gmail.com](mailto:simonlin0423@gmail.com)
+
+---
+
 ## Why This Fork
 
 The original TradingAgents is an excellent multi-agent research framework, but it's designed for the US stock market: data comes from Yahoo Finance / Alpha Vantage, analysts don't understand the A-share system, and the debates and decision-making are entirely geared toward the US market.
@@ -192,7 +202,9 @@ BACKEND_URL=https://your-relay.example/v1   # Your gateway URL (can also be set 
 
 ### 3. Run Analysis
 
-Modify the configuration based on your chosen provider:
+Create a Python file (e.g. `run.py` in the project root), paste the snippet below, adjust `config` for your provider, then run `uv run python run.py`. The bundled `main.py` in the project root is a runnable copy of this example — `uv run python main.py` works too.
+
+> `config` is not a file in the repo. It is a plain dict passed to `TradingAgentsGraph(config=...)`: list only the keys you want to override; everything else falls back to the defaults in `tradingagents/default_config.py` (full option list in the configuration section below).
 
 ```python
 from tradingagents.graph.trading_graph import TradingAgentsGraph
@@ -278,6 +290,7 @@ Open your browser and navigate to `http://localhost:8501`.
 
 ### Features
 
+- **Remembers your setup**: the provider / models / Base URL / subscription scope chosen in the sidebar are written to `~/.tradingagents/llm_config.json` and restored after reopening the tab or restarting (v0.5.17)
 - **Model Selection**: Sidebar supports switching between 10 LLM providers (MiniMax/DeepSeek/Qwen/GLM/OpenAI/Anthropic/Google/xAI/OpenRouter/Ollama), plus **"OpenAI Compatible (custom base_url)"** for connecting to any OpenAI-compatible gateway (9Router / AI Router / self-hosted proxy)
 - **One-Click Analysis**: Enter a 6-digit A-share stock code + analysis date + "Data Start Date" (defaults to the first day of the current month, allows customizing the technical analysis lookback period, supports monthly/custom period analysis), then click "Start Analysis"
 - **Real-Time Progress**: 12-stage pipeline displayed in real-time (7 Analysts → Quality Gate → Debate → Risk Control → Decision), with expandable reports for all completed stages
