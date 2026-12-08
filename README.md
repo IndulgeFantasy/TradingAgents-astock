@@ -300,7 +300,10 @@ tradingagents analyze --resume <session-id> --json
 质量门控会审计数字是否带引用，Web 报告与 PDF 会生成「证据来源」列表。Web 的证据
 来源区支持输入 `eN` 查看完整工具结果。缺失数据面板同时显示字段级原因
 （`[数据缺失: ROE]` → `ROE：缺失，可/不可重试`）。完整工具结果保留在
-`~/.tradingagents/evidence/`，分析 JSON 只保存来源元数据。
+`~/.tradingagents/evidence/<run_id>/`，分析 JSON 只保存来源元数据。
+
+分析师还可通过 Markdown 检查清单扩展研究方法：内置在 `tradingagents/skills/`，
+用户覆盖放 `~/.tradingagents/skills/<role>.md` 或 `<role>/SKILL.md`。
 
 ### 5. 决策绩效统计（v0.5.2 新增）
 

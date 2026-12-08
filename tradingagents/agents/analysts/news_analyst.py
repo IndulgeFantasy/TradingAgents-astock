@@ -2,10 +2,10 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_article_content,
     get_web_search,
     get_global_news,
-    get_language_instruction,
     get_news,
     get_stock_news,
     get_f10_news,
@@ -92,7 +92,7 @@ def create_news_analyst(llm):
             "\n3. 关键事件时间线（至少列出 3 个重要事件及日期）"
             "\n4. 利好/利空/中性事件分类统计"
             "\n5. 风险事件清单（如有）"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("news")
         )
 
         prompt = ChatPromptTemplate.from_messages(

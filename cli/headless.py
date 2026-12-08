@@ -209,6 +209,8 @@ def run_headless(
         start_seq=resolved.next_seq,
         stream_ensure_ascii=json_mode,
     )
+    config["evidence_run_id"] = resolved.id
+    config["evidence_append"] = bool(resume or session_id)
     emitter.emit(
         EventType.ANALYSIS_STARTED,
         ticker=resolved_ticker,

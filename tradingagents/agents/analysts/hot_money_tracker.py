@@ -1,6 +1,7 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_concept_blocks,
     get_dragon_tiger_board,
     get_fund_flow,
@@ -8,7 +9,6 @@ from tradingagents.agents.utils.agent_utils import (
     get_industry_comparison,
     get_industry_hotmap,
     get_company_events,
-    get_language_instruction,
     get_limit_up_pool,
     get_news,
     get_northbound_flow,
@@ -85,7 +85,7 @@ def create_hot_money_tracker(llm):
             "\n5. 资金面总体判断"
             "\n6. 机构持股明细（哪些机构在买入/卖出、持仓占比变化）-- 调用 get_stock_position 获取"
             "\n7. 涨停池连板梯队（连板数/封板资金/炸板次数/所属行业）-- 调用 get_limit_up_pool(curr_date) 获取"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("hot_money")
         )
 
         prompt = ChatPromptTemplate.from_messages(

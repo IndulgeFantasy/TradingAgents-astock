@@ -293,6 +293,8 @@ def run_analysis_in_thread(
             )
             tracker.session_id = info.id
             emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
+        config["evidence_run_id"] = tracker.session_id
+        config["evidence_append"] = bool(session_id)
         emitter.emit(
             EventType.ANALYSIS_STARTED,
             ticker=ticker,

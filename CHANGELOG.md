@@ -75,7 +75,12 @@ Breaking changes within the 0.x line are called out explicitly.
   `~/.tradingagents/evidence/`。
 - 缺失数据任务增加 `field_states`（字段、原因、是否可重试）以及 `source/as_of/revision`；
   字段级缺失同时从显式 `[数据缺失: xxx]` 和表格空值（`--`/`缺失`/`N/A`）提取。
-- 全量测试基线更新为 **753 passed / 34 skipped**。
+- 证据按 `evidence_run_id` 隔离：Web/Headless 复用 session_id，CLI 使用 `cli-<uuid>`；
+  文件路径为 `~/.tradingagents/evidence/<run_id>/<ticker>_<date>.json`，旧路径只读回退。
+  `missing_data` 任务也按 run 隔离。
+- 新增 Markdown 分析师检查清单：`tradingagents/skills/*.md`，用户可用
+  `~/.tradingagents/skills/<role>.md` 或 `<role>/SKILL.md` 覆盖；提示词中自动追加。
+- 全量测试基线更新为 **763 passed / 34 skipped**。
 
 ## [0.5.22] — 2026-10-31
 

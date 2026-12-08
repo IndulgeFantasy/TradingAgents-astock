@@ -96,9 +96,20 @@ def test_attach_snapshot_omits_full_content(ledger):
     state = {}
     evidence.attach_evidence_snapshot(state, "600519", "2026-12-08")
     assert state["evidence_count"] == 1
+    assert state["evidence_run_id"] == ""
     assert state["evidence_sources"][0]["id"] == record["id"]
     assert "content" not in state["evidence_records"][0]
     assert state["evidence_records"][0]["preview"]
+
+
+def test_propagator_carries_evidence_run_id():
+    from tradingagents.graph.propagation import Propagator
+
+    state = Propagator().create_initial_state(
+        "600519", "2026-12-08", evidence_run_id="run-a"
+    )
+    assert state["evidence_run_id"] == "run-a"
+
 
 
 def test_evidence_content_can_be_read_back(ledger):
@@ -113,6 +124,70 @@ def test_evidence_content_can_be_read_back(ledger):
     assert evidence.get_evidence_record("600519", "2026-12-08", "E1")["id"] == "e1"
     assert "full content" in evidence.get_evidence_content("600519", "2026-12-08", record["id"])
     assert evidence.get_evidence_content("600519", "2026-12-08", "e99") is None
+
+
+def test_evidence_runs_are_isolated(ledger, tmp_path):
+    first = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="run a",
+        run_id="run-a",
+    )
+    second = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="run b",
+        run_id="run-b",
+    )
+    assert first["id"] == second["id"] == "e1"
+    assert evidence.get_evidence("600519", "2026-12-08", "run-a")[0]["content"] == "run a"
+    assert evidence.get_evidence("600519", "2026-12-08", "run-b")[0]["content"] == "run b"
+    assert evidence.evidence_path("600519", "2026-12-08", "run-a") != evidence.evidence_path(
+        "600519", "2026-12-08", "run-b"
+    )
+
+
+def test_reset_run_does_not_delete_other_run(ledger):
+    evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="a",
+        args={},
+        content="a",
+        run_id="run-a",
+    )
+    evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="b",
+        args={},
+        content="b",
+        run_id="run-b",
+    )
+    evidence.reset_evidence_for_run("600519", "2026-12-08", "run-a")
+    assert evidence.get_evidence("600519", "2026-12-08", "run-a") == []
+    assert len(evidence.get_evidence("600519", "2026-12-08", "run-b")) == 1
+
+
+def test_run_reads_legacy_evidence_as_fallback(ledger):
+    evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="legacy",
+        args={},
+        content="legacy content",
+    )
+    assert evidence.get_evidence("600519", "2026-12-08", "new-run")[0]["content"] == "legacy content"
+
 
 
 def test_parse_metadata_extracts_table_missing_fields():

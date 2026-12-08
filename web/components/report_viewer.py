@@ -52,7 +52,10 @@ def _active_missing_tasks(
     ticker: str,
     trade_date: str,
 ) -> list[dict[str, Any]]:
-    live_tasks = get_missing_tasks(ticker, trade_date, active_only=True)
+    run_id = str(final_state.get("missing_data_run_id", "") or "")
+    live_tasks = get_missing_tasks(
+        ticker, trade_date, active_only=True, run_id=run_id
+    )
     if live_tasks:
         return live_tasks
 
@@ -122,7 +125,11 @@ def _render_missing_data_panel(
         retry_key = f"retry_missing_{ticker}_{trade_date}_{key_suffix}"
         if st.button("重新取数这些缺失项", key=retry_key, type="primary", use_container_width=True):
             with st.spinner("正在重新调用缺失数据接口..."):
-                result = retry_missing_tasks(ticker, trade_date)
+                result = retry_missing_tasks(
+                    ticker,
+                    trade_date,
+                    run_id=str(final_state.get("missing_data_run_id", "") or ""),
+                )
             final_state["missing_data_tasks"] = result.get("remaining", [])
             final_state["missing_data_complete"] = result.get("remaining_count", 0) == 0
             if result.get("resolved_count", 0):
@@ -336,7 +343,12 @@ def render_report(
                 placeholder="例: e3",
             ).strip()
             if lookup:
-                content = get_evidence_content(ticker, trade_date, lookup)
+                content = get_evidence_content(
+                    ticker,
+                    trade_date,
+                    lookup,
+                    str(final_state.get("evidence_run_id", "") or ""),
+                )
                 if content:
                     st.code(content, language="text")
                 else:

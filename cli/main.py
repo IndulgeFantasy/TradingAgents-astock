@@ -1,5 +1,6 @@
 from typing import Optional
 import datetime
+import uuid
 import typer
 from pathlib import Path
 from functools import wraps
@@ -1014,13 +1015,18 @@ def run_analysis(checkpoint: bool = False):
     config["anthropic_effort"] = selections.get("anthropic_effort")
     config["output_language"] = selections.get("output_language", "English")
     config["checkpoint_enabled"] = checkpoint
+    config["evidence_run_id"] = f"cli-{uuid.uuid4().hex}"
 
     # Create stats callback handler for tracking LLM/tool calls
     stats_handler = StatsCallbackHandler()
 
     # A fresh interactive run starts a new evidence ledger; ids must not collide
     # with an earlier run for the same ticker/date.
-    reset_evidence_for_run(selections["ticker"], selections["analysis_date"])
+    reset_evidence_for_run(
+        selections["ticker"],
+        selections["analysis_date"],
+        config["evidence_run_id"],
+    )
 
     # Normalize analyst selection to predefined order (selection is a 'set', order is fixed)
     selected_set = {analyst.value for analyst in selections["analysts"]}
@@ -1229,7 +1235,10 @@ def run_analysis(checkpoint: bool = False):
         # Get final state and decision
         final_state = trace[-1]
         attach_evidence_snapshot(
-            final_state, selections["ticker"], selections["analysis_date"]
+            final_state,
+            selections["ticker"],
+            selections["analysis_date"],
+            config["evidence_run_id"],
         )
         decision = graph.process_signal(final_state["final_trade_decision"])
 

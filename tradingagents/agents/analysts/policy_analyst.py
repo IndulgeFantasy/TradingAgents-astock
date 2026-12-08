@@ -1,8 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_global_news,
-    get_language_instruction,
     get_news,
     retry_report_generation,
 )
@@ -48,7 +48,7 @@ def create_policy_analyst(llm):
             "\n3. 政策影响力度评级（强/中/弱）"
             "\n4. 政策影响时间窗口估算"
             "\n5. 政策面总体评级"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("policy")
         )
 
         prompt = ChatPromptTemplate.from_messages(

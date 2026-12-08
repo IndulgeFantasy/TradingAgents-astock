@@ -140,7 +140,7 @@ def _install_report_viewer_fakes(monkeypatch, report_viewer, pdf_calls: list[tup
     monkeypatch.setattr(
         report_viewer,
         "get_missing_tasks",
-        lambda ticker, trade_date, active_only=True: [
+        lambda ticker, trade_date, active_only=True, run_id="": [
             {
                 "status": "active",
                 "stage_label": "基本面",
@@ -160,7 +160,7 @@ def _install_report_viewer_fakes_without_missing(
     monkeypatch.setattr(
         report_viewer,
         "get_missing_tasks",
-        lambda ticker, trade_date, active_only=True: [],
+        lambda ticker, trade_date, active_only=True, run_id="": [],
     )
 
 

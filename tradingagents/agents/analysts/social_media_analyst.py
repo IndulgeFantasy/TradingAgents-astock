@@ -1,5 +1,5 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from tradingagents.agents.utils.agent_utils import build_instrument_context, get_fund_flow, get_industry_hotmap, get_language_instruction, get_market_context, get_news, retry_report_generation
+from tradingagents.agents.utils.agent_utils import build_instrument_context, get_analyst_prompt_suffix, get_fund_flow, get_industry_hotmap, get_market_context, get_news, retry_report_generation
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -49,7 +49,7 @@ def create_social_media_analyst(llm):
             "\n5. 情绪评分（极度悲观/悲观/中性/乐观/极度乐观）"
             "\n6. 情绪趋势变化方向（升温/降温/平稳）"
             "\n7. **资金面与消息面是否一致**（一致/背离，背离时说明方向）"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("social")
         )
 
         prompt = ChatPromptTemplate.from_messages(

@@ -1,8 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_indicators,
-    get_language_instruction,
     get_market_context,
     get_stock_kline_full,
     get_stock_levels,
@@ -134,7 +134,7 @@ MACD 类：
 12. 领涨板块（当日热门板块轮动信号，top 3）-- 调用 get_market_context(curr_date='{current_date}') 获取
 13. 筹码分布（获利比例/集中度/平均成本/健康度）-- 调用 get_chip_distribution(ticker, curr_date='{current_date}') 获取
 14. K线形态（十字星/锤子线/吞没/早晨之星等12种形态）-- 调用 analyze_pattern(code, curr_date='{current_date}') 获取"""
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("market")
         )
 
         prompt = ChatPromptTemplate.from_messages(

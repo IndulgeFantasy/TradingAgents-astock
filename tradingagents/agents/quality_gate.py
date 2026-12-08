@@ -51,7 +51,7 @@ def _hard_check_report(analyst_type: str, report: str) -> tuple:
 
 
 def _build_review_prompt(
-    reports: dict, trade_date: str, ticker: str
+    reports: dict, trade_date: str, ticker: str, run_id: str = ""
 ) -> str:
     """Build the LLM review prompt."""
     report_sections = []
@@ -67,7 +67,7 @@ def _build_review_prompt(
         report_sections.append(f"### {name} ({analyst_type})\n{content}")
 
     all_reports = "\n\n".join(report_sections)
-    sources = evidence_sources(get_evidence(ticker, trade_date))[:40]
+    sources = evidence_sources(get_evidence(ticker, trade_date, run_id))[:40]
     source_text = "\n".join(source_line(source) for source in sources) or "（本次没有记录证据）"
 
     return f"""你是数据质量审核员。以下是 7 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
@@ -123,12 +123,13 @@ def create_quality_gate(llm):
     def quality_gate_node(state) -> dict:
         trade_date = state["trade_date"]
         ticker = state["company_of_interest"]
+        run_id = str(state.get("evidence_run_id", "") or "")
 
         reports = {}
         for analyst_type, field in REPORT_FIELDS.items():
             reports[field] = state.get(field, "")
 
-        evidence_records = get_evidence(ticker, trade_date)
+        evidence_records = get_evidence(ticker, trade_date, run_id)
         known_ids = {str(record.get("id", "")) for record in evidence_records}
         audits = {
             analyst_type: audit_report_citations(
@@ -161,7 +162,7 @@ def create_quality_gate(llm):
             1 for _, (g, _) in hard_results.items() if g in ("F", "D")
         )
 
-        citations = citation_summary(ticker, trade_date, reports)
+        citations = citation_summary(ticker, trade_date, reports, run_id)
         citation_lines = [
             f"- 证据记录: {citations['evidence_count']} 条",
             f"- 报告引用: {citations['cited_count']} 个 id"
@@ -189,7 +190,7 @@ def create_quality_gate(llm):
         llm_review = ""
         if fail_count < 4:
             try:
-                review_prompt = _build_review_prompt(reports, trade_date, ticker)
+                review_prompt = _build_review_prompt(reports, trade_date, ticker, run_id)
                 response = llm.invoke(review_prompt)
                 llm_review = response.content
             except Exception as e:

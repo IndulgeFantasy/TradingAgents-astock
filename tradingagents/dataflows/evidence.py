@@ -23,7 +23,7 @@ _EVIDENCE_DIR = Path(
     os.environ.get("TRADINGAGENTS_EVIDENCE_DIR", str(Path.home() / ".tradingagents" / "evidence"))
 ).expanduser()
 _EVIDENCE_LOCK = threading.RLock()
-_EVIDENCE_CACHE: dict[tuple[str, str], list[dict[str, Any]]] = {}
+_EVIDENCE_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
 
 _CITATION_RE = re.compile(r"\[(e[1-9]\d*)\]", re.IGNORECASE)
 _NUMBER_RE = re.compile(
@@ -75,7 +75,15 @@ def _safe(value: str) -> str:
     return cleaned.strip("._-") or "unknown"
 
 
-def evidence_path(ticker: str, trade_date: str) -> Path:
+def evidence_path(ticker: str, trade_date: str, run_id: str = "") -> Path:
+    name = f"{_safe(ticker)}_{_safe(trade_date)}.json"
+    if run_id:
+        return _EVIDENCE_DIR / _safe(run_id) / name
+    # Legacy path: read-only fallback for archives written before run isolation.
+    return _EVIDENCE_DIR / name
+
+
+def _legacy_path(ticker: str, trade_date: str) -> Path:
     return _EVIDENCE_DIR / f"{_safe(ticker)}_{_safe(trade_date)}.json"
 
 
@@ -85,11 +93,13 @@ def _normalize_args(args: Any) -> dict[str, Any]:
     return {"value": args}
 
 
-def _load_unlocked(ticker: str, trade_date: str) -> list[dict[str, Any]]:
-    key = (ticker.upper(), trade_date)
+def _load_unlocked(ticker: str, trade_date: str, run_id: str = "") -> list[dict[str, Any]]:
+    key = (run_id, ticker.upper(), trade_date)
     if key in _EVIDENCE_CACHE:
         return list(_EVIDENCE_CACHE[key])
-    path = evidence_path(ticker, trade_date)
+    path = evidence_path(ticker, trade_date, run_id)
+    if not path.exists() and run_id:
+        path = _legacy_path(ticker, trade_date)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -99,8 +109,10 @@ def _load_unlocked(ticker: str, trade_date: str) -> list[dict[str, Any]]:
     return list(records)
 
 
-def _save_unlocked(ticker: str, trade_date: str, records: list[dict[str, Any]]) -> None:
-    path = evidence_path(ticker, trade_date)
+def _save_unlocked(
+    ticker: str, trade_date: str, records: list[dict[str, Any]], run_id: str = ""
+) -> None:
+    path = evidence_path(ticker, trade_date, run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
@@ -108,17 +120,17 @@ def _save_unlocked(ticker: str, trade_date: str, records: list[dict[str, Any]]) 
         encoding="utf-8",
     )
     tmp.replace(path)
-    _EVIDENCE_CACHE[(ticker.upper(), trade_date)] = list(records)
+    _EVIDENCE_CACHE[(run_id, ticker.upper(), trade_date)] = list(records)
 
 
-def reset_evidence_for_run(ticker: str, trade_date: str) -> None:
+def reset_evidence_for_run(ticker: str, trade_date: str, run_id: str = "") -> None:
     """Start a fresh run: remove previous ids so citations cannot collide."""
     if not ticker or not trade_date:
         return
     with _EVIDENCE_LOCK:
-        _EVIDENCE_CACHE.pop((ticker.upper(), trade_date), None)
+        _EVIDENCE_CACHE.pop((run_id, ticker.upper(), trade_date), None)
         try:
-            evidence_path(ticker, trade_date).unlink(missing_ok=True)
+            evidence_path(ticker, trade_date, run_id).unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -192,17 +204,19 @@ def record_tool_evidence(
     content: Any,
     status: str = "success",
     tool_call_id: str = "",
+    run_id: str = "",
 ) -> dict[str, Any] | None:
     """Append one tool result and return its evidence record."""
     ticker = str(ticker or "").strip().upper()
     trade_date = str(trade_date or "").strip()
+    run_id = str(run_id or "").strip()
     if not ticker or not trade_date or not tool_name:
         return None
     text = "" if content is None else str(content)
     normalized_args = _normalize_args(args)
     metadata = parse_metadata(text, status=status)
     with _EVIDENCE_LOCK:
-        records = _load_unlocked(ticker, trade_date)
+        records = _load_unlocked(ticker, trade_date, run_id)
         next_id = 1
         for record in records:
             match = re.fullmatch(r"e(\d+)", str(record.get("id", "")))
@@ -210,6 +224,7 @@ def record_tool_evidence(
                 next_id = max(next_id, int(match.group(1)) + 1)
         record = {
             "id": f"e{next_id}",
+            "run_id": run_id,
             "ticker": ticker,
             "trade_date": trade_date,
             "stage": stage,
@@ -228,29 +243,31 @@ def record_tool_evidence(
             "created_at": time.time(),
         }
         records.append(record)
-        _save_unlocked(ticker, trade_date, records)
+        _save_unlocked(ticker, trade_date, records, run_id)
     return record
 
 
-def get_evidence(ticker: str, trade_date: str) -> list[dict[str, Any]]:
+def get_evidence(
+    ticker: str, trade_date: str, run_id: str = ""
+) -> list[dict[str, Any]]:
     with _EVIDENCE_LOCK:
-        return _load_unlocked(ticker, trade_date)
+        return _load_unlocked(ticker, trade_date, str(run_id or "").strip())
 
 
 def get_evidence_record(
-    ticker: str, trade_date: str, evidence_id: str
+    ticker: str, trade_date: str, evidence_id: str, run_id: str = ""
 ) -> dict[str, Any] | None:
     wanted = str(evidence_id).strip().lower()
-    for record in get_evidence(ticker, trade_date):
+    for record in get_evidence(ticker, trade_date, run_id):
         if str(record.get("id", "")).lower() == wanted:
             return record
     return None
 
 
 def get_evidence_content(
-    ticker: str, trade_date: str, evidence_id: str
+    ticker: str, trade_date: str, evidence_id: str, run_id: str = ""
 ) -> str | None:
-    record = get_evidence_record(ticker, trade_date, evidence_id)
+    record = get_evidence_record(ticker, trade_date, evidence_id, run_id)
     return str(record.get("content")) if record and record.get("content") is not None else None
 
 
@@ -275,9 +292,11 @@ def evidence_sources(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def attach_evidence_snapshot(
-    final_state: dict[str, Any], ticker: str, trade_date: str
+    final_state: dict[str, Any], ticker: str, trade_date: str, run_id: str = ""
 ) -> dict[str, Any]:
-    records = get_evidence(ticker, trade_date)
+    run_id = str(run_id or "").strip()
+    records = get_evidence(ticker, trade_date, run_id)
+    final_state["evidence_run_id"] = run_id
     final_state["evidence_records"] = [
         {
             "id": record.get("id", ""),
@@ -383,8 +402,13 @@ def audit_report_citations(
     }
 
 
-def citation_summary(ticker: str, trade_date: str, reports: dict[str, str]) -> dict[str, Any]:
-    known = {record["id"]: record for record in get_evidence(ticker, trade_date)}
+def citation_summary(
+    ticker: str, trade_date: str, reports: dict[str, str], run_id: str = ""
+) -> dict[str, Any]:
+    known = {
+        record["id"]: record
+        for record in get_evidence(ticker, trade_date, run_id)
+    }
     cited: set[str] = set()
     unknown: set[str] = set()
     uncited_reports: list[str] = []

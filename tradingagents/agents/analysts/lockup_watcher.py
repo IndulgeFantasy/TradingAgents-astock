@@ -1,8 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_company_events,
-    get_language_instruction,
     get_lockup_expiry,
     get_news,
     get_stock_basic,
@@ -64,7 +64,7 @@ def create_lockup_watcher(llm):
             "\n5. 减持压力评级（重大压力/中等压力/轻微压力/无明显压力）"
             "\n6. 未来 3 个月潜在减持风险评估"
             "\n7. 股本历史变动及变动原因（调用 get_stock_equity_history 获取）"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("lockup")
         )
 
         prompt = ChatPromptTemplate.from_messages(

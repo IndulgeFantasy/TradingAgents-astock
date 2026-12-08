@@ -235,9 +235,11 @@ def _task_id(
     stage: str,
     tool_name: str,
     args: dict[str, Any],
+    run_id: str = "",
 ) -> str:
     raw = json.dumps(
         {
+            "run_id": run_id,
             "ticker": ticker.upper(),
             "trade_date": trade_date,
             "stage": stage,
@@ -329,15 +331,16 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
     }
 
 
-def _same_run(entry: dict[str, Any], ticker: str, trade_date: str) -> bool:
+def _same_run(entry: dict[str, Any], ticker: str, trade_date: str, run_id: str = "") -> bool:
     return (
         str(entry.get("ticker", "")).upper() == ticker.upper()
         and str(entry.get("trade_date", "")) == trade_date
+        and (not run_id or str(entry.get("run_id", "")) == run_id)
     )
 
 
 @_index_transaction
-def reset_missing_tasks_for_run(ticker: str, trade_date: str) -> None:
+def reset_missing_tasks_for_run(ticker: str, trade_date: str, run_id: str = "") -> None:
     """Clear prior active tasks when a fresh full analysis starts.
 
     Resolved retry outputs are preserved so the next full reanalysis can reuse
@@ -348,7 +351,8 @@ def reset_missing_tasks_for_run(ticker: str, trade_date: str) -> None:
     entries = [
         entry
         for entry in _load_index()
-        if not _same_run(entry, ticker, trade_date) or entry.get("status") == "resolved"
+        if not _same_run(entry, ticker, trade_date, run_id)
+        or entry.get("status") == "resolved"
     ]
     _save_index(entries)
 
@@ -364,15 +368,17 @@ def record_tool_result(
     content: Any,
     status: str = "success",
     retry_attempt: bool = False,
+    run_id: str = "",
 ) -> dict[str, Any] | None:
     """Record or resolve a missing-data task based on one tool result."""
     ticker = (ticker or "").strip().upper()
     trade_date = (trade_date or "").strip()
+    run_id = str(run_id or "").strip()
     if not ticker or not trade_date or not tool_name:
         return None
 
     normalized_args = _normalize_args(args)
-    task_id = _task_id(ticker, trade_date, stage, tool_name, normalized_args)
+    task_id = _task_id(ticker, trade_date, stage, tool_name, normalized_args, run_id)
     diagnosis = _diagnose_result(content, status=status)
     entries = _load_index()
     now = time.time()
@@ -403,6 +409,7 @@ def record_tool_result(
     existing = next((entry for entry in entries if entry.get("id") == task_id), None)
     task = existing or {
         "id": task_id,
+        "run_id": run_id,
         "ticker": ticker,
         "trade_date": trade_date,
         "stage": stage,
@@ -418,6 +425,7 @@ def record_tool_result(
     task.update(
         {
             "status": "active",
+            "run_id": run_id,
             "severity": diagnosis["severity"],
             "missing_items": diagnosis["missing_items"],
             "field_states": diagnosis.get("field_states", []),
@@ -449,6 +457,7 @@ def cached_retry_output(
     stage: str,
     tool_name: str,
     args: Any,
+    run_id: str = "",
 ) -> str | None:
     """Return a successful retry output for the exact tool call, if any."""
     ticker = (ticker or "").strip().upper()
@@ -457,7 +466,7 @@ def cached_retry_output(
         return None
 
     normalized_args = _normalize_args(args)
-    task_id = _task_id(ticker, trade_date, stage, tool_name, normalized_args)
+    task_id = _task_id(ticker, trade_date, stage, tool_name, normalized_args, run_id)
     entries = _load_index()
     for entry in entries:
         if entry.get("id") != task_id or entry.get("status") != "resolved":
@@ -470,15 +479,16 @@ def cached_retry_output(
     return None
 
 
-def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str, Any], str]:
+def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str, Any], str, str]:
     state = getattr(request, "state", None) or {}
     ticker = str(state.get("company_of_interest", "")).strip().upper()
     trade_date = str(state.get("trade_date", "")).strip()
+    run_id = str(state.get("evidence_run_id", "")).strip()
     tool_call = getattr(request, "tool_call", {}) or {}
     tool_name = str(tool_call.get("name", ""))
     args = tool_call.get("args", {})
     tool_call_id = str(tool_call.get("id", ""))
-    return ticker, trade_date, tool_name, _normalize_args(args), tool_call_id
+    return ticker, trade_date, tool_name, _normalize_args(args), tool_call_id, run_id
 
 
 def make_tool_call_recorder(stage: str):
@@ -495,7 +505,9 @@ def make_tool_call_recorder(stage: str):
             return item
 
     def _wrapper(request: Any, execute: Any) -> Any:
-        ticker, trade_date, tool_name, args, tool_call_id = _request_context(stage, request)
+        ticker, trade_date, tool_name, args, tool_call_id, run_id = _request_context(
+            stage, request
+        )
         cached = (
             cached_retry_output(
                 ticker=ticker,
@@ -503,6 +515,7 @@ def make_tool_call_recorder(stage: str):
                 stage=stage,
                 tool_name=tool_name,
                 args=args,
+                run_id=run_id,
             )
             if tool_call_id
             else None
@@ -518,6 +531,7 @@ def make_tool_call_recorder(stage: str):
                     content=cached,
                     status="success",
                     tool_call_id=tool_call_id,
+                    run_id=run_id,
                 )
             except Exception:
                 record = None
@@ -549,6 +563,7 @@ def make_tool_call_recorder(stage: str):
                         args=args,
                         content=content,
                         status=status,
+                        run_id=run_id,
                     )
                 except Exception:
                     pass
@@ -562,6 +577,7 @@ def make_tool_call_recorder(stage: str):
                         content=content,
                         status=status,
                         tool_call_id=tool_call_id,
+                        run_id=run_id,
                     )
                 except Exception:
                     record = None
@@ -580,14 +596,15 @@ def get_missing_tasks(
     trade_date: str,
     *,
     active_only: bool = True,
+    run_id: str = "",
 ) -> list[dict[str, Any]]:
-    """Return missing-data tasks for one ticker/date."""
+    """Return missing-data tasks for one ticker/date (and run, when given)."""
     ticker = ticker.strip().upper()
     trade_date = trade_date.strip()
     tasks = [
         entry
         for entry in _load_index()
-        if _same_run(entry, ticker, trade_date)
+        if _same_run(entry, ticker, trade_date, run_id)
         and (not active_only or entry.get("status") == "active")
     ]
     tasks.sort(key=lambda item: (str(item.get("stage", "")), str(item.get("tool_name", ""))))
@@ -595,7 +612,9 @@ def get_missing_tasks(
 
 
 @_index_transaction
-def mark_resolved_tasks_consumed(ticker: str, trade_date: str) -> None:
+def mark_resolved_tasks_consumed(
+    ticker: str, trade_date: str, run_id: str = ""
+) -> None:
     """Archive resolved retry outputs after a fresh full analysis completes."""
     ticker = ticker.strip().upper()
     trade_date = trade_date.strip()
@@ -605,7 +624,7 @@ def mark_resolved_tasks_consumed(ticker: str, trade_date: str) -> None:
 
     for entry in entries:
         if (
-            not _same_run(entry, ticker, trade_date)
+            not _same_run(entry, ticker, trade_date, run_id)
             or entry.get("status") != "resolved"
             or not entry.get("used_in_reanalysis_at")
         ):
@@ -630,9 +649,12 @@ def attach_missing_data_snapshot(
     trade_date: str,
     *,
     requires_reanalysis: bool = False,
+    run_id: str = "",
 ) -> dict[str, Any]:
     """Attach the current active missing-data snapshot to a final state."""
-    tasks = get_missing_tasks(ticker, trade_date, active_only=True)
+    run_id = str(run_id or "").strip()
+    tasks = get_missing_tasks(ticker, trade_date, active_only=True, run_id=run_id)
+    final_state["missing_data_run_id"] = run_id
     final_state["missing_data_tasks"] = tasks
     final_state["missing_data_complete"] = len(tasks) == 0
     final_state["missing_data_requires_reanalysis"] = bool(requires_reanalysis)
@@ -655,6 +677,7 @@ def sync_missing_snapshot_to_analysis_log(
     trade_date: str,
     *,
     requires_reanalysis: bool | None = None,
+    run_id: str = "",
 ) -> None:
     """Update an already-saved report JSON with the latest missing-data snapshot."""
     path = analysis_log_path(ticker, trade_date)
@@ -674,6 +697,7 @@ def sync_missing_snapshot_to_analysis_log(
         ticker,
         trade_date,
         requires_reanalysis=bool(requires_reanalysis),
+        run_id=run_id,
     )
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -712,6 +736,7 @@ def retry_missing_tasks(
     trade_date: str,
     *,
     task_ids: list[str] | None = None,
+    run_id: str = "",
 ) -> dict[str, Any]:
     """Retry active missing-data tool calls.
 
@@ -723,7 +748,7 @@ def retry_missing_tasks(
     selected = set(task_ids or [])
     tasks = [
         task
-        for task in get_missing_tasks(ticker, trade_date, active_only=True)
+        for task in get_missing_tasks(ticker, trade_date, active_only=True, run_id=run_id)
         if not selected or task["id"] in selected
     ]
 
@@ -749,6 +774,7 @@ def retry_missing_tasks(
                 content=output,
                 status="success",
                 retry_attempt=True,
+                run_id=run_id,
             )
             if new_task is None:
                 resolved.append({**task, "last_result_preview": _text_preview(str(output))})
@@ -764,14 +790,18 @@ def retry_missing_tasks(
                 content=f"{type(exc).__name__}: {exc}",
                 status="error",
                 retry_attempt=True,
+                run_id=run_id,
             )
             unresolved.append(new_task or task)
 
-    remaining = get_missing_tasks(ticker, trade_date, active_only=True)
+    remaining = get_missing_tasks(
+        ticker, trade_date, active_only=True, run_id=run_id
+    )
     sync_missing_snapshot_to_analysis_log(
         ticker,
         trade_date,
         requires_reanalysis=True if resolved else None,
+        run_id=run_id,
     )
     return {
         "attempted": len(tasks),

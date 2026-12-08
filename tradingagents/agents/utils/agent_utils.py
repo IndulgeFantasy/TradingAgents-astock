@@ -65,6 +65,18 @@ _EVIDENCE_INSTRUCTION = (
 )
 
 
+from tradingagents.agents.utils.prompt_library import load_skill
+
+
+def get_analyst_prompt_suffix(role: str) -> str:
+    """Language/evidence instruction plus the role's Markdown skill overlay."""
+    suffix = get_language_instruction()
+    skill = load_skill(role)
+    if skill:
+        suffix += "\n\n## 研究检查清单（可覆盖）\n" + skill
+    return suffix
+
+
 def get_language_instruction() -> str:
     """Return a prompt instruction for citations and configured output language.
 

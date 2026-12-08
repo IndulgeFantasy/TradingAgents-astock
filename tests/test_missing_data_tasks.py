@@ -56,6 +56,34 @@ def test_records_source_and_as_of_from_tool_text(missing_index):
     assert task["field_states"][0]["retryable"] is False
 
 
+def test_missing_tasks_are_run_scoped(missing_index):
+    first = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={"ticker": "600519"},
+        content="[数据缺失: 成交量]",
+        run_id="run-a",
+    )
+    second = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={"ticker": "600519"},
+        content="[数据缺失: 成交量]",
+        run_id="run-b",
+    )
+    assert first["id"] != second["id"]
+    assert [task["run_id"] for task in missing_data.get_missing_tasks("600519", "2026-12-08", run_id="run-a")] == ["run-a"]
+    assert [task["run_id"] for task in missing_data.get_missing_tasks("600519", "2026-12-08", run_id="run-b")] == ["run-b"]
+
+    missing_data.reset_missing_tasks_for_run("600519", "2026-12-08", "run-a")
+    assert missing_data.get_missing_tasks("600519", "2026-12-08", run_id="run-a") == []
+    assert len(missing_data.get_missing_tasks("600519", "2026-12-08", run_id="run-b")) == 1
+
+
 def test_news_title_starting_with_error_is_not_recorded_as_failure(missing_index):
     task = missing_data.record_tool_result(
         ticker="600602",

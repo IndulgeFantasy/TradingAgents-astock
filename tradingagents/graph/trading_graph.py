@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import json
+import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, Tuple, List, Optional
 
@@ -211,6 +212,8 @@ class TradingAgentsGraph:
         """
         self.debug = debug
         self.config = merge_config(config)
+        if not self.config.get("evidence_run_id"):
+            self.config["evidence_run_id"] = uuid.uuid4().hex
         self.config_issues = validate_config(self.config)
         for issue in self.config_issues:
             log = logger.error if issue.severity == "error" else logger.warning
@@ -930,23 +933,47 @@ class TradingAgentsGraph:
 
         # Initialize state only for fresh runs. Passing a new initial state to
         # LangGraph would start a new run and replay completed nodes.
-        reset_missing_tasks_for_run(company_name, str(trade_date))
-        reset_evidence_for_run(company_name, str(trade_date))
+        if not self.config.get("evidence_append"):
+            reset_missing_tasks_for_run(
+                company_name,
+                str(trade_date),
+                str(self.config.get("evidence_run_id") or ""),
+            )
+            reset_evidence_for_run(
+                company_name,
+                str(trade_date),
+                str(self.config.get("evidence_run_id") or ""),
+            )
         past_context = self.memory_log.get_past_context(company_name)
         init_agent_state = self.propagator.create_initial_state(
-            company_name, trade_date, past_context=past_context
+            company_name,
+            trade_date,
+            past_context=past_context,
+            evidence_run_id=str(self.config.get("evidence_run_id") or ""),
         )
         return init_agent_state, args, resume_step
 
     def finalize_graph_run(self, company_name, trade_date, final_state):
         """Persist a completed run and clear its checkpoint."""
-        attach_missing_data_snapshot(final_state, company_name, str(trade_date))
-        attach_evidence_snapshot(final_state, company_name, str(trade_date))
+        run_id = str(
+            final_state.get("evidence_run_id")
+            or self.config.get("evidence_run_id")
+            or ""
+        )
+        attach_missing_data_snapshot(
+            final_state,
+            company_name,
+            str(trade_date),
+            run_id=run_id,
+        )
+        attach_evidence_snapshot(
+            final_state, company_name, str(trade_date), run_id
+        )
         self.curr_state = final_state
 
         # Log state to disk.
         self._log_state(trade_date, final_state)
-        mark_resolved_tasks_consumed(company_name, str(trade_date))
+        mark_resolved_tasks_consumed(company_name, str(trade_date), run_id)
 
         # Store decision for deferred reflection on the next same-ticker run.
         self.memory_log.store_decision(
@@ -1008,9 +1035,11 @@ class TradingAgentsGraph:
             "missing_data_complete": final_state.get("missing_data_complete", True),
             "missing_data_requires_reanalysis": final_state.get("missing_data_requires_reanalysis", False),
             "missing_data_updated_at": final_state.get("missing_data_updated_at"),
+            "missing_data_run_id": final_state.get("missing_data_run_id", ""),
             "evidence_records": final_state.get("evidence_records", []),
             "evidence_sources": final_state.get("evidence_sources", []),
             "evidence_count": final_state.get("evidence_count", 0),
+            "evidence_run_id": final_state.get("evidence_run_id", ""),
             "investment_debate_state": {
                 "bull_history": final_state["investment_debate_state"]["bull_history"],
                 "bear_history": final_state["investment_debate_state"]["bear_history"],

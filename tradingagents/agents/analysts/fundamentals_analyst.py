@@ -1,6 +1,7 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
+    get_analyst_prompt_suffix,
     get_balance_sheet,
     get_cashflow,
     get_financial_quarterly,
@@ -8,7 +9,6 @@ from tradingagents.agents.utils.agent_utils import (
     get_income_statement,
     get_industry_comparison,
     get_company_events,
-    get_language_instruction,
     get_profit_forecast,
     get_stock_holder,
     get_stock_dividend,
@@ -77,7 +77,7 @@ def create_fundamentals_analyst(llm):
             "\n5. 资产负债率"
             "\n6. 经营性现金流与净利润比值"
             "\n7. 机构一致预期 EPS + 机构评级分布 + 研报评级明细（调用 get_profit_forecast 获取）"
-            + get_language_instruction()
+            + get_analyst_prompt_suffix("fundamentals")
         )
 
         prompt = ChatPromptTemplate.from_messages(
