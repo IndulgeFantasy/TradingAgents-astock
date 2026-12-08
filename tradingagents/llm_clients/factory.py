@@ -19,14 +19,26 @@ _OPENAI_COMPATIBLE = (
 _DEFAULT_MAX_TOKENS = 32000
 
 
-def _resolve_default_max_tokens() -> int:
-    """读取环境变量 TRADINGAGENTS_MAX_TOKENS，非法值回退到全局默认。"""
+def _resolve_default_max_tokens(model: str | None = None) -> int:
+    """Resolve the default output budget.
+
+    Precedence: explicit ``max_tokens`` kwarg (handled by ``setdefault``) >
+    ``TRADINGAGENTS_MAX_TOKENS`` > model-specific capability > 32000.  The
+    model-specific value is what bounds DeepSeek V4 reasoning chains (8192);
+    without consulting it here the global 32000 would silently override it.
+    """
     env_mt = os.environ.get("TRADINGAGENTS_MAX_TOKENS")
     if env_mt:
         try:
             return int(env_mt)
         except ValueError:
             pass
+    if model:
+        from .capabilities import get_capabilities
+
+        cap = get_capabilities(model).default_max_tokens
+        if cap is not None:
+            return cap
     return _DEFAULT_MAX_TOKENS
 
 
@@ -54,12 +66,16 @@ def create_llm_client(
     Raises:
         ValueError: If provider is not supported
     """
-    provider_lower = provider.lower()
+    # strip 与 lower 一起做，且**这里是唯一的中央边界**：provider 来自用户手写的
+    # config / role_llms / 降级配置，`" DeepSeek "` 这种带空格的写法此前会一路走到
+    # 最后一行报 `Unsupported LLM provider`，而调用方（trading_graph）那几处判据都已
+    # strip 过 —— 两边不一致 = 韧性参数算对了、客户端却建不出来。
+    provider_lower = provider.strip().lower()
 
     # 统一注入 max_tokens 默认值（显式传入的优先，setdefault 不覆盖）。
     # 没有它：anthropic 通道第三方模型被砍到 8192，OpenAI 兼容通道用 SDK 默认，
     # 报告长一点就被静默截断。
-    kwargs.setdefault("max_tokens", _resolve_default_max_tokens())
+    kwargs.setdefault("max_tokens", _resolve_default_max_tokens(model))
 
     if provider_lower in _OPENAI_COMPATIBLE:
         from .openai_client import OpenAIClient

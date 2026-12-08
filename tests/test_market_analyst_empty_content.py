@@ -23,6 +23,11 @@ import os
 import argparse
 import logging
 
+# This module is a manual reproduction script (python tests/... 002797), not a
+# pytest test.  Without this, pytest sees test_market_analyst_empty_content's
+# ``ticker`` argument and fails collection with "fixture 'ticker' not found".
+__test__ = False
+
 # Setup logging to see the debug output
 logging.basicConfig(
     level=logging.INFO,

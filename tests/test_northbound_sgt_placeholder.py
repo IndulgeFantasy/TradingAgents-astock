@@ -20,6 +20,7 @@
 import csv
 import json
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,10 @@ def test_dedupe_placeholder_rows():
 def test_disabled_returns_stopped_notice_without_fake_numbers(tmp_path, monkeypatch):
     """禁用实时分支后：输出「已停止发布」声明，不含任何伪数字/实时段。"""
     monkeypatch.setattr(a_stock, "_northbound_cache_path", lambda: str(tmp_path / "northbound_daily.csv"))
-    out = a_stock.get_northbound_flow("2026-08-09")
+    # Use today's date: this case is about the disabled realtime branch, not
+    # about a historical run (which intentionally shows the "omitted realtime"
+    # notice instead).
+    out = a_stock.get_northbound_flow(date.today().isoformat())
 
     assert _STOPPED_NOTICE in out
     assert "Realtime" not in out

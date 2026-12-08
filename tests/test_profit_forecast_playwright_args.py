@@ -40,8 +40,12 @@ def test_playwright_impl_accepts_two_positional_args(monkeypatch):
     pytest_import.importorskip("langchain_core")
     from tradingagents.agents.utils import playwright_tools
 
+    from datetime import date
+
     monkeypatch.setattr(playwright_tools, "_get_client", lambda: _make_fake_client())
-    out = playwright_tools.get_profit_forecast_playwright("600519", "2026-08-09")
+    # Use the actual current date so this test does not turn into a historical
+    # run (and therefore start asserting the future-function notice) as time passes.
+    out = playwright_tools.get_profit_forecast_playwright("600519", date.today().isoformat())
     assert "机构盈利预测" in out
     assert "贵州茅台" in out
     assert "未来函数" not in out

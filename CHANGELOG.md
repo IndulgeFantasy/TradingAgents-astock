@@ -6,6 +6,354 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.22] — 2026-10-31
+
+### 修复：历史分析混入实时北向资金（#121）
+
+`get_northbound_flow` 在历史日期调用时，此前仍会请求当前北向资金、写入实时快照，
+并输出实时金额及流入 / 流出方向信号，导致报告把今天的数据当成分析日当天的事实。
+
+- 历史分析跳过实时请求和快照写入，正文明确说明实时北向资金已略去；不再输出实时金额、
+  由其生成的方向信号或「当天与历史均值」比较。
+- 启用可选历史缓存时，先剔除分析日之后的数据，再取最近 20 条记录并计算均值；
+  没有符合日期的缓存时明确提示，避免未来数据混入历史结果。
+- 当天分析保留实时请求、快照写入及原有输出。
+
+## [0.5.21] — 2026-10-11
+
+### 修复：资产负债表 / 利润表 / 现金流量表此前一直是空表（#116，#117 by @ontheway06）
+
+新浪财报接口的结果在 `data.report_list{报告期: {publish_date, update_time, …, data: [{item_title, item_value}]}}`
+里，而 v0.2.5（2026-05-17）去掉 akshare 时写的解析只认 `data.<fzb|lrb|llb>` 行列表，
+三个取数函数于是一直返回「No … data found」这样的正常字符串——不报错，基本面分析师
+会把「该股没有财报」当成事实写进报告。近 5 个月里基本面分析拿不到三张表。
+
+- 两种结构都认（行列表的写法保留兼容），以后结构再变也先在这里报空表而不是崩（#117）。
+- 同名科目不再互相覆盖：利润表里营业总收入下、财务费用下各有一个「利息收入」，后一个
+  记作「财务费用-利息收入」。
+- 实测 600519：三张表从 44~51 字符的「No data」变成 6~10k 字符的完整报表；
+  深市（000001）、北交所（920819）同样能取到。
+
+### 修复：回看历史日期时提前看到还没公布的财报（随上一条一起修）
+
+原来按「报告期 ≤ 分析日」筛选：分析日 07-15 会拿到 8 月才公布的半年报。三张表以前是
+空表，所以这个口子一直没暴露；表一恢复就会变成未来函数。现在一份财报满足下面任一条
+才算分析日当天已公布（都是严格早于分析日）：
+
+- 新浪给的公告日早于分析日；
+- 新浪的入库时间（北京时间）早于分析日当天——多数是公布前一晚入库；
+- 两个日期都晚于报告期一年以上（或接口根本没给），说明原始日期已被后来的报表改写丢失，
+  这时才按法定披露截止日判断：一季报、三季报为报告期结束后 1 个月，半年报 2 个月，
+  年报 4 个月；非标准报告期保守按 4 个月。
+- 新浪 2020-03-13 给全市场做过一次批量入库，之前的各期共用这一个入库时间（茅台利润表
+  76 期）。这一天被 3 期及以上共用的入库时间认定为批量入库：它仍能证明这些期那时已公布，
+  但不当原始入库时间，这些期按截止日判断（否则茅台 2019 年前三季要到 2020-03-14 才看得到）。
+  只认这一天：别的日期多期共用，可能是逾期公司一次补发几期，照旧等入库时间才放行。
+- 公告日不晚于报告期的（上市前的数据有写成报告期当天的）当作没有。
+
+这两个日期都可能被后来的报表改写成更晚的日期（公告日会变成次年同期报表、或下一期报表把它
+当对比数再刊出的日期），但不会早于实际公布，所以只用来放行。逾期披露的公司两个日期都还在
+一年内，不会走截止日这条——例：300630 的 2023 年报和 2024 一季报都在 2024-07-05 才发，
+分析日 2024-05-15 看不到，07-06 起才看得到。两个日期列不放进返回给分析师的表。
+
+另外：
+
+- 三张财报表工具的 `curr_date` 改为必填，传空字符串直接要求重传，基本面分析师的提示词也
+  写明要传——原来可选，模型漏传就整段不筛。
+- 回看越早的日期取的期数越多（接口按最新在前返回，原来固定 20 期只覆盖最近 5 年，分析
+  2016 年会得到空表）；返回前按报告期从新到旧排序，不依赖接口顺序。
+- 「缺数据重试」里升级前记下的财报调用没有 `curr_date`（或是空值），重试时按该任务的分析日
+  补上，不会因为参数变成必填而一直失败，也不会不筛就记成已解决。
+
+已知限制：
+
+- 入库时间也被后来的改数改写过的报告期，会比实际公布晚才放行（例：600519 的 2021 年三季报
+  2021 年 10 月下旬已公布，两个日期都被改写到 2022 年 10 月，要过了截止日 10-31 才放行）。
+- 2020-03-13 批量入库之前的报告期只能按截止日或批量入库时间放行：比截止日早公布的会晚
+  看到（例：平安银行 2019 年报 2020 年 2 月就已公布，要到 2020-03-14 才放行），当年逾期
+  披露的则可能提前看到。之后的逾期披露公司，如果两个日期后来都在一年以后被改写，也只能
+  按截止日放行。这是接口不保留原始公布日的限制。
+- 较早报告期的数值可能是次年报表里重述后的对比数，不一定是当时公布的原值。
+
+### 修复：Web 侧栏选「Custom model ID」时把 `custom` 当模型名发给 API（#120 by @ontheway06）
+
+DeepSeek、通义千问、GLM、MiniMax 的模型下拉里有一条「Custom model ID」，CLI 会追问填写，
+Web 侧栏却把 `custom` 直接发了出去，用户拿到「you passed custom」这种和界面对不上的 400。
+现在选中它会出现输入框，填过的 ID 会被记住；没填就拦在发起分析之前并提示。校验挂在
+`start_analysis` 的唯一消费点，侧栏开始分析、未完成任务续跑、报告页重新分析、错误页继续
+这 4 条入口都覆盖。
+
+### 测试
+
+新增 51 条（`tests/test_sina_financial_report_shape.py` 29 条，`tests/test_lookahead_guard.py`
+4 条，`tests/test_missing_data_tasks.py` 4 条，`tests/test_web_model_selection.py` 14 条）。
+全量 562 passed / 14 skipped / 0 failed（Python 3.12；跳过的都是没装的可选依赖）。
+
+- 公布时间筛选、批量入库识别、科目去重、排序、取数期数、工具必填、重试补日期共做了 28 处
+  变异检查（去掉入库时间放行、公告日当天放行、截止日不看原始日期是否丢失、入库时间不换
+  北京时间、两期共用就算批量、批量不限日期、批量入库时间不再放行、去掉排序、工具收空日期等），
+  全部变红。
+- 补丁做了三次独立只读复核（Opus 5.5）：第一次指出逾期披露会漏、工具日期可选；第二次指出
+  批量入库让 2019 年报表晚放行近一年、升级前的重试任务会一直失败、上市前的公告日不可信；
+  第三次指出批量认定没限定日期（逾期公司一次补发三期会提前露出）、空字符串日期不筛。都已修。
+- 实测 600519：分析日 2026-07-15 最新一期是 2026-03-31，2026-08-20 是 2026-06-30；
+  2025-04-10 能看到 2024 年报（2025-04-02 晚入库）；现金流量表 2026-04-16 看不到、
+  04-17 看得到 2025 年报；2019-05-15 / 09-15 / 11-15 分别看到 2019 年一季报 / 半年报 / 三季报。
+  平安银行 2020-03-14 看得到 2019 年报。300630 的逾期年报如上。分析日 2016-06-01 能取到
+  2016 一季报。
+
+## [0.5.20] — 2026-09-21
+
+### 修复：`claude_agent_sdk` 订阅主路径此前完全没有超时（补上 v0.5.19 自己记下的那个缺口）
+
+v0.5.19 把 `llm_timeout` 铺到了每一个走 LangChain 客户端的 provider，同时在「已知限制」
+里写明订阅覆盖的**主路径**罩不到：`AgentSDKChatModel` 不经 LangChain，直接驱动 Agent SDK
+的异步生成器（背后是 `claude` 子进程）。子进程卡住 ⇒ `async for` 永远悬着 ⇒ 进程活着、
+零输出、永不返回。`fallback_spec` 里那份超时只在**已经降级之后**才生效，而挂死恰恰发生在
+降级之前。本版关掉这个缺口。
+
+- `ClaudeAgentSDKClient` 开始接收 `llm_timeout`（由 `trading_graph._resilience_kwargs()`
+  按目标 provider 注入，与其它 provider 同一个配置项，不新增配置键）。
+- **预算按"一次模型调用"换算**：`llm_timeout` 在别的 provider 那里是一次 HTTP 请求的超时，
+  分析师的 ReAct 循环由 LangGraph 在外面驱动，每轮各拿一份完整预算。Agent SDK 反过来，把
+  整个工具循环跑在**同一次** `.invoke()` 里（最多 `_TOOL_MAX_TURNS` 轮），所以整段预算
+  ＝ `llm_timeout × 本次允许的模型轮数`；单轮调用（deep / structured 节点）拿到的就是
+  `llm_timeout` 本身。⚠️ 整段固定 150 秒会让分析师几乎每次都超时并降级到**按 token 计费**
+  的 provider —— 正是启用订阅要避免的事。
+- 超时抛 `_SDKTimeout`，走**既有**的 `_FALLBACK_ERRORS` 通路：配了降级目标就降级，
+  没配就照常往外抛。认证失败仍然**不**在该元组里（降级 = 悄悄开始计费）。
+- 资源收尾：`_query` 在 `finally` 里显式关闭 SDK 异步生成器（连同它拉起的子进程），
+  不再依赖事件循环的 `shutdown_asyncgens` 兜底；只要配置了超时预算，无论调用方有没有
+  事件循环，都通过 daemon 工作线程 + 有界 join 兜底「SDK 连取消都不理」的情况。
+- 没配 `llm_timeout` 时行为与本版之前完全一致（不设超时）；布尔值 / `0` / 负数 /
+  解析不了的值一律落到"不设超时"，而不是"立刻超时"。
+
+### 修复：Alpha Vantage 的出站请求没有超时
+
+`alpha_vantage_common._make_api_request` 的 `requests.get` 不带 `timeout`，语义是
+**永远等下去**——与上面同一类静默卡死。新增模块级 `REQUEST_TIMEOUT = 30`（比仓内其它
+数据源的 10~15 秒宽一档：境外端点，且 `outputsize=full` 的全历史 CSV 是这里最大的响应）。
+
+### 测试
+
+新增 35 条（`tests/test_agent_sdk_timeout.py` 29 条 + `tests/test_alpha_vantage_timeout.py`
+5 条，另在 `tests/test_llm_timeout.py` 增 1 条钉配置透传）。全部不碰真实 provider：
+无网络、无子进程、无订阅额度。
+
+- ⚠️ 订阅超时的用例**刻意不挂 `requires_sdk`**：`claude-agent-sdk` 是可选 extra，干净安装
+  里装不上（现有 13 条 skip 就是它），把超时护栏挂在可选依赖上等于默认配置下一条都不跑。
+  改为用替身顶住模块里两个 SDK 名字，其余全走生产代码。
+- 9 个变异逐一验红：删掉订阅客户端的韧性注入 / `_timeout_for` 不按轮数放大 /
+  `_SDKTimeout` 退出 `_FALLBACK_ERRORS` / 去掉 `asyncio.wait_for` / 无界 `thread.join()` /
+  无事件循环主路径退回无界 `asyncio.run` / 布尔 `llm_timeout` 被当成秒数 /
+  `requests.get` 去掉 `timeout=` / `REQUEST_TIMEOUT` 写成 0。
+- 一条假绿当场修掉：`asyncio.run` 退出时会自动 `shutdown_asyncgens` 把生成器的 `finally`
+  补跑一遍，所以"超时后生成器被收尾"那条用例**删掉显式 aclose 照样绿**。补了一条手工开
+  循环、跑完不调 `shutdown_asyncgens` 的用例，才能把"`_query` 自己收的"和"循环兜底收的"分开。
+
+## [0.5.19] — 2026-09-21
+
+### 修复：LLM 请求此前没有超时，挂起的网关会让分析永久卡住（#100，by @k176060444-lgtm）
+
+langchain 的封装层在用户没给超时时，会把 `None` **显式**传给底层 SDK 再传到 httpx ——
+httpx 收到显式 `None` 的语义是「不设超时」，不是「用默认值」。对着一个接受连接但永不回应的
+socket 实测：跑满 120 秒零输出、零异常。也就是说上游网关一挂，风险辩论节点不是等得久，
+是**永远不返回**，进程活着但没有任何输出。
+
+这**不是 OpenAI 路径独有的**。实测构造出来的对象（不是底层库的默认常量）：
+
+| 封装层 | 不给 timeout | 给 timeout=150 |
+|---|---|---|
+| `ChatOpenAI` | SDK client.timeout = `None`（无限等） | `150.0` |
+| `ChatAnthropic` | SDK client.timeout = `None`（无限等） | `150.0` |
+| `AzureChatOpenAI` | SDK client.timeout = `None`（无限等） | `150.0` |
+
+所以 `llm_timeout`（默认 150 秒）**对所有走 LangChain 客户端的 provider 生效**——
+`openai` / `anthropic` / `google` / `azure` 及全部 OpenAI 兼容项，订阅撞额度后的降级客户端
+也带上。（「另几家 SDK 自带 600 秒读超时」只对**裸 SDK** 成立，本项目从不直接用裸 SDK。）
+
+⚠️ **一处例外**：`claude_agent_sdk` 订阅覆盖的**主路径**不经过 LangChain 客户端
+（`AgentSDKChatModel` 直接调 Agent SDK 子进程），因此不受 `llm_timeout` 保护 ——
+这是**本版未消除的已知缺口**，不是新引入的。它的降级客户端走正常链路，不受影响。
+
+### 修复：SDK 重试被置 0 之后，应用层漏接了 429 / 408 / 409 与连接类错误
+
+#100 把 OpenAI 兼容路径的 SDK 层 `max_retries` 置 0、改由应用层指数退避重试，但应用层
+只捕获了 5xx 与读超时。SDK 原本的可重试集合是 **408 / 409 / 429 / 5xx + 连接类异常**
+（`openai/_base_client.py::_should_retry`），而 `RateLimitError` **不是**
+`InternalServerError` 的子类（实测 `issubclass` 为 False）——结果是这个「韧性 PR」把韧性
+做没了：高峰期一个 429 就能让整轮分析当场死掉，而 SDK 从前会重试 2 次。
+
+现在按 SDK 同一套判据重试；408 / 409 没有专属异常类型（408 是裸 `APIStatusError`、
+409 是 `ConflictError`），所以按状态码判。**鉴权 / 参数错误（400 / 401 / 404 / 422）
+仍然第一次就抛**，不让用户干等三轮退避才看到「你的 key 不对」。
+
+### 修复：超时与重试改为按**目标 provider** 计算，三个调用点各自应用
+
+这份 kwargs 有三个消费方——主客户端、订阅撞额度后的降级 `fallback_spec`、分角色模型
+`role_llms`——每个都可能指向**不同的** provider。此前按 `config["llm_provider"]` 一刀切，
+于是：
+
+- **降级路径一个韧性参数都没带**。降级目标往往就是一个 OpenAI 兼容网关，也就是上面那个
+  「永不返回」的洞所在；漏带的话，这个挂死会恰好在撞额度、最需要它工作的那一刻原样复现。
+- **`role_llms` 两个方向都错**。主 `anthropic` + `bull=deepseek` 时，deepseek 角色拿不到
+  应用层重试（而它的 SDK 重试本该被置 0 并接管）；反方向则会把 `max_retries=0` 套到
+  Anthropic 头上，静默关掉它自己的 SDK 重试。
+- **`agent_sdk_fallback_provider` 的比较是全仓唯一没有 `.lower()` 的**。写成 `"DeepSeek"`
+  时同一家被判成跨厂商，`backend_url` 被扔掉、降级请求发去官方默认端点（拿自建网关的 key
+  去官方认证 = 401）。
+
+### 修复：provider 字符串的归一化统一到 `create_llm_client` 这个中央边界
+
+provider 来自用户手写的 `llm_provider` / `role_llms` / 降级配置，`"DeepSeek"`、
+`" deepseek "` 都是常见写法（README 通篇就写作 DeepSeek）。工厂此前只做 `.lower()`，
+**带首尾空格的写法会一路走到最后抛 `Unsupported LLM provider`** ——
+`role_llms: {"bull": {"provider": " DeepSeek "}}` 直接让启动失败。
+
+现在 `create_llm_client` 统一 `strip().lower()`，并让 `trading_graph` 里那四处判据
+（`base_url` 取舍 / 专属参数过滤 / 韧性参数 / role 实例缓存键）共用**同一个**归一化结果。
+口径不一致的两个具体后果：同一家被判成跨厂商而丢掉 `backend_url`；
+`"deepseek"` 与 `" deepseek "` 被当成两家、同一个 (模型, 端点) 白建第二条连接。
+拼错的 provider（如 `"deepsek"`）仍照常报错，strip 不会把它"救"成可用。
+
+### 修复：opencode.ai 网关开了流式却没开 `stream_usage`，token 统计静默归零
+
+langchain 只在非流式回复上自带 `usage_metadata`；流式下要显式
+`stream_options.include_usage`，而它的自动开启逻辑在设了 `openai_api_base` 时直接跳过
+（opencode 这条路恒定设了 base_url）。后果不报错：整轮跑完统计面板写
+`tokens_in=0 / tokens_out=0`，看起来像「这次没花钱」。现在显式开启，
+并把 `stream_usage` 加入透传参数，需要关掉的人可以显式传 `False`。
+
+### 修复：`llm_max_retries` 配成负数时 `invoke()` 静默返回 `None`
+
+`range(-1 + 1)` 让循环一次都不执行，旧代码在末尾 `return None`，调用方会在很远的地方炸在
+`result.tool_calls` 上、根因完全看不出来。现在次数夹到非负（仍执行一次），
+且那条不可达分支改为抛 `RuntimeError`。
+
+### 新增：GLM 模型表补充 GLM-5.3 / GLM-5.3-Flash / GLM-5.2（#112，by @FelixWang119）
+
+四个模型 ID 均已对照智谱官方模型总览页核实存在。quick 档新增 `glm-5.3-flash` 与 `glm-5.3`，
+deep 档新增 `glm-5.3` 与 `glm-5.2`。
+
+### 文档
+
+- 配置表补上 `llm_timeout` / `llm_max_retries` / `llm_retry_delay` 三项（中英文同步）。
+- 配置表补上远程 Ollama 的写法（#61）：`llm_provider` 选 `ollama`、`backend_url` 填
+  `http://<主机>:11434/v1`。这个能力一直都在，只是从没写进文档。
+
+### 测试
+
+新增 38 条（`tests/test_llm_timeout.py` 由 11 条增至 49 条）。全量在两套依赖上各跑一次，
+**均 0 failed**：
+
+| 环境 | Python | openai | langchain-openai | 结果 |
+|---|---|---|---|---|
+| A | 3.12.13 | 3.16.2 | 1.6.2 | 476 passed / 14 skipped / 48 subtests |
+| B | 3.13.13 | 2.48.0 | 1.4.1 | 477 passed / 13 skipped / 51 subtests |
+
+两者相差的那 1 passed / 1 skipped / 3 subtests 只来自 `tests/test_google_api_key.py`：
+环境 B 装了 `langchain-google-genai` 4.3.1，环境 A 没装（#87 的 httpx 冲突）。
+环境 A 的 476 − 38 = 438，与合并 #100+#112 后记录的基线一致。
+
+跑两套是因为本版的判据挂在 OpenAI SDK 的异常形状上：**两个大版本里
+408 → 裸 `APIStatusError`、409 → `ConflictError`、429 → `RateLimitError` 的映射都实测成立**，
+所以按状态码判这条实现是跨版本稳的。
+
+- 三个消费方的用例都走**真实构造路径**（建出 `TradingAgentsGraph` 并抓
+  `create_llm_client` 的实际入参），不在测试里照抄一遍待测的那份 kwargs。
+- provider 拼写的用例**必须打到真工厂**：只断言"被 patch 的工厂收到了什么 kwargs"
+  是假绿 —— 归一化不一致时恰恰是真工厂抛 `Unsupported LLM provider`。
+- 每条护栏都有阴性对照：降级到 anthropic 只拿超时不拿重试、role_llms 反方向、
+  400/401/404/422 第一次就抛、显式 `stream_usage=False` 要被尊重、
+  拼错的 provider 仍报错。
+- 16 个变异逐一验红（超时移进 OpenAI 门内 / 降级不带参数 / 降级按 llm_provider 算 /
+  role_llms 不重算 / 三处 provider 归一化各自退化 / 工厂 strip 过头 / 缓存键脱钩 /
+  捕获集合缩回 / 408 按类型判 / `APIStatusError` 一把梭 / 不夹负数 /
+  删 stream_usage / stream_usage 强开）。
+
+### 已知限制（本版未处理，均为既有问题，非本次引入）
+
+- **第三方网关若把错误包成非 OpenAI SDK 的异常类型**，应用层重试认不出来。
+  判据用的是 `openai` 的异常类，v0.5.18 的 `(InternalServerError, APITimeoutError)`
+  同样如此，本版只是把集合补全，没有改变这个前提。
+- **`claude_agent_sdk` 订阅覆盖的主路径不受 `llm_timeout` 保护**（见上）。
+- **降级 `fallback_spec` 不带各家私有参数**（如 google 的 `thinking_level`、
+  openai 的 `reasoning_effort`）。跨厂商降级时不带是对的；同厂商降级时会退回该
+  provider 的默认档位。这是 `fallback_spec` 自引入起的行为。
+
+## [0.5.18] — 2026-09-20
+
+### ⚠️ 兼容性：`langgraph` 最低版本提升至 1.0（#107，by @zhanghang02）
+
+缺失数据追踪在 `ToolNode` 上使用 `wrap_tool_call`，该参数从 LangGraph 1.0 起提供
+（实测 0.6.11 没有）。项目依赖由 `langgraph>=0.4.8` 提升为 `langgraph>=1.0`，
+用旧版 LangGraph 的用户需要先 `pip install -U langgraph` 再升级本项目。
+
+### 新增：缺失数据的追踪、重试与呈现（#107，by @zhanghang02）
+
+此前某个工具取不到数时，分析师只会在报告里含糊带过，用户既不知道哪一块缺、也无从重试。
+现在 `ToolNode` 外面包一层记录器，把「哪个股票 / 哪天 / 哪个阶段 / 哪个工具」写进索引，
+报告页可以看到缺失清单并单独重试，重试结果会被复用而不是重新调一遍模型。
+
+- 失败判定不只看 `status`：还认 `[数据缺失: …]` 标记和一组失败措辞。
+  其中 `Error` 开头的前缀**只在 200 字以内的短响应上**才算失败——新闻标题本身就可能以
+  `Error` 开头，早先的 `^Error\b` 会把正常新闻判成失败。
+- 记账用 `try/except` 包住并吞掉异常：这一层是辅助功能，坏了也不能弄坏分析图。
+- 新增 `tests/test_missing_data_tasks.py`、`tests/test_report_viewer_pdf_gate.py`，
+  并把 `tests/test_sentiment_data_tools.py` 里校验「图里的 ToolNode 与分析师工具表一致」
+  的正则放宽到兼容 `wrap_tool_call` 在与不在两种写法——否则加了这层包装后该校验会直接失配。
+
+### 修复：同花顺一致预期在 pandas 3.x 下恒为空（#111，by @FelixWang119）
+
+`pd.read_html(r.text)` 直接传字符串字面量的用法在 pandas 2.1 起废弃、3.0 移除，
+改为 `pd.read_html(io.StringIO(r.text))`。
+
+### 修复：百度概念板块把风控拦截说成「该股没有概念板块」（#111，by @FelixWang119）
+
+百度 PAE 被风控时回 HTTP 403 + `{"ResultCode": 0, "Result": {"code": 403, "msg": "hit risk"}}`，
+外层 `ResultCode` 是**整数** `0`，而正常响应是**字符串** `"0"`——原先的 `str(ResultCode) != "0"`
+两种都放行，于是风控响应一路走到「取不到分类」的分支，返回 `No concept/block data`。
+一个「被拦截」的事实就这样变成「这只股票没有概念板块」喂给模型。现在单独识别 403 并如实报错。
+
+> 该接口对 python-requests 的 TLS 指纹做风控（同一时刻 curl 正常），要稳定取数需要
+> `curl_cffi` 这类浏览器指纹伪装；本次只保证失败时说实话，不做伪装。
+
+### ⚠️ 修复：CLI 与 Web 连到不同站点，glm / qwen 统一到国内站（#113，by @FelixWang119）
+
+同一批 provider 的 base URL 写在两处：`cli/utils.py` 给 CLI 用、`llm_clients/openai_client.py`
+的 `_PROVIDER_CONFIG` 给客户端兜底（Web 侧栏 Base URL 留空时生效）。v0.2.4 引入时就没对齐——
+glm 一边 `open.bigmodel.cn`（国内）一边 `api.z.ai`（海外），qwen 一边 `dashscope.aliyuncs.com`
+一边 `dashscope-intl`。两站互认同一个 key 且返回同一份模型列表，所以**从不报错**，
+只是从 CLI 跑和从 Web 跑会静默走不同网络路径。其余 provider 一直是一致的。
+
+统一到国内站：这是 A 股特化 fork，README 中英文都让用户去 `open.bigmodel.cn` 申请 key，
+代码理应回到文档已声明的意图上。
+
+> **可能影响你**：此前依赖 Web 侧默认走海外站的用户，现在会走国内站（国内站同样对海外可用，
+> 不会坏掉，只是路径不同）。要指定端点请用 `backend_url` 或 Web 侧栏的 Base URL 显式覆盖。
+
+新增 `tests/test_provider_endpoint_consistency.py` 钉住两处一致——这两个值此前零测试覆盖，
+所以分裂了三个版本没人发现。
+
+### 优化：辩论历史去重与滚动窗口压缩（#109，by @SummerCaptain）
+
+多空 / 风险辩手每轮把完整 `history` 注入 prompt，同时再单独注入一次「最后一条发言」，
+而那恰恰就是 `history` 的最后一条（五个 agent 的状态写回里，两者是同一个 `argument` 变量）——
+等于每轮都把最新发言塞两遍，注入 token 随轮数平方增长。去掉重复注入，零信息损失。
+
+同时新增 `compact_history`：超过 4 条发言时，早期发言压成「角色: 首句」一行，最近 4 条保留全文。
+**默认配置不触发**（`max_debate_rounds=1` → 多空 2 条、`max_risk_discuss_rounds=1` → 风险 3 条），
+只有调大轮数才生效，现有用户行为不变。
+
+### 修复：DeepSeek V4 不设输出上限会把网关拖到空闲超时（#103，by @k176060444-lgtm）
+
+V4 thinking 系不给 `max_tokens` 时，后端的长 reasoning 链会一直写下去，撞上网关约 3 分钟的
+idle timeout 导致进程挂起。`ModelCapabilities` 新增 `default_max_tokens`，只对**已实测的 V4 家族**
+（`^deepseek-v4` 匹配）兜底 8192，且仅在用户没有显式指定 `max_tokens` 时生效。
+
+> 这是 #100 review 结论的落地：全局 8192 会误伤 Claude / Gemini 等原生上限更高的模型，
+> 所以预算必须挂在 capabilities 上按模型给，而不是在客户端一刀切。
+
 ## [0.5.17] — 2026-09-05
 
 ### 新增：Web UI 记住 LLM 配置（#96，by @WenhuaXia）

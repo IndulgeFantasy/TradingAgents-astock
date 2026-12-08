@@ -18,6 +18,7 @@ from typing import Annotated
 from datetime import date, datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
 import contextlib
+import io
 import json as _json
 import os
 import logging
@@ -618,7 +619,7 @@ def _ths_eps_forecast(code: str) -> pd.DataFrame:
     }
     r = _requests.get(url, headers=headers, timeout=15)
     r.encoding = "gbk"
-    dfs = pd.read_html(r.text)
+    dfs = pd.read_html(io.StringIO(r.text))
     # Find the table containing EPS data
     for df in dfs:
         cols = [str(c) for c in df.columns]
@@ -1239,11 +1240,12 @@ def get_fundamentals(
 
 # ---- 4. get_balance_sheet / get_cashflow / get_income_statement ----
 #
-# ⚠️ 新浪直连已禁用（2026-08）：getFinanceReport2022 接口结构改版为
-# result.data.report_list（按报告期嵌套），旧解析逻辑返回空数据。
-# 三大报表全量明细改走同花顺F10 playwright 端点（/api/financial-quarterly，
-# finance.html 自定义指标面板 + getFinanceEdit.php，102 期全量科目）。
-# 下方 _get_financial_report_sina 保留仅供追溯，不再被调用。
+# 三张财报表以新浪直连为主：v0.5.21 的新解析认 result.data.report_list
+# （按报告期嵌套的新结构），并按公告日 / 入库时间做 point-in-time 过滤，
+# 回看历史日期时不会提前看到尚未公布的财报。
+# 新浪失败或返回空表时，回退到同花顺 F10 playwright 全量明细
+# （/api/financial-quarterly，finance.html 自定义指标面板 + getFinanceEdit.php）。
+# playwright 兜底没有公告日，只能按报告期 + 法定披露截止日保守截断。
 
 
 def _sina_stock_code(code: str) -> str:
@@ -1251,10 +1253,40 @@ def _sina_stock_code(code: str) -> str:
     return f"{_get_prefix(code)}{code}"
 
 
+# 新浪每期报表附带的公告日 / 入库时间，只在内部判断是否已公布，不返回
+_SINA_PUBLISHED = "_公告日"
+_SINA_UPDATED = "_入库时间"
+# 新浪给全市场做批量入库的那一天，之前的各期共用这一天的一个入库时间（见下面的筛选）
+_SINA_BATCH_IMPORT_DAY = pd.Timestamp("2020-03-13")
+
+# 定期报告法定披露截止：一季报、三季报在报告期结束后 1 个月内，半年报 2 个月内，年报 4 个月内
+_REPORT_DEADLINE_MONTHS = {3: 1, 6: 2, 9: 1, 12: 4}
+
+
+def _report_deadline(report_date: pd.Series) -> pd.Series:
+    """报告期 → 法定披露截止日（报告期都是月末，按月末顺延）；非标准报告期保守按 4 个月。"""
+    deadline = report_date + pd.offsets.MonthEnd(4)
+    for month, lag in _REPORT_DEADLINE_MONTHS.items():
+        hit = report_date.dt.month == month
+        deadline[hit] = report_date[hit] + pd.offsets.MonthEnd(lag)
+    return deadline
+
+
+def _sina_report_num(curr_date: str = None) -> int:
+    """要取的期数：接口按最新在前返回，20 期只覆盖最近 5 年，回看越早要取得越多，否则过滤后是空表。"""
+    if not curr_date:
+        return 20
+    try:
+        days_back = (pd.Timestamp.now() - pd.to_datetime(curr_date)).days
+    except (ValueError, TypeError):
+        return 20
+    return min(120, 20 + max(0, days_back) // 91)
+
+
 def _get_financial_report_sina(
     code: str, report_type: str, freq: str, curr_date: str = None,
 ) -> pd.DataFrame:
-    """⚠️ 已禁用（新浪接口结构改版，返回空）。保留仅供追溯。"""
+    """Fetch a financial statement from Sina with point-in-time filtering."""
     _report_type_map = {
         "资产负债表": "fzb",
         "利润表": "lrb",
@@ -1270,30 +1302,118 @@ def _get_financial_report_sina(
         "source": source_type,
         "type": "0",
         "page": "1",
-        "num": "20",
+        "num": str(_sina_report_num(curr_date)),
     }
     r = _requests.get(url, params=params, headers={"User-Agent": _UA}, timeout=15)
     d = r.json()
 
     result = d.get("result", {}).get("data", {})
     items = result.get(source_type, [])
+
+    # 这个接口的财报在 data.report_list{报告期: {publish_date, update_time, ...,
+    # data: [{item_title, item_value}]}} 里；v0.2.5 起的解析只认 data.<fzb|lrb|llb>
+    # 行列表，三张财报表因此一直静默返回空表（"No balance sheet data found"，#116）。
+    # 行列表的写法保留兼容。
     if not isinstance(items, list) or not items:
+        report_list = result.get("report_list")
+        rows = []
+        if isinstance(report_list, dict):
+            for report_date, payload in report_list.items():
+                if not isinstance(payload, dict):
+                    continue
+                row = {"报告日": report_date}
+                parent = None
+                for item in payload.get("data") or []:
+                    if not isinstance(item, dict) or not item.get("item_title"):
+                        continue
+                    title = item["item_title"]
+                    # 同名科目不能互相覆盖：利润表里营业总收入下、财务费用下各有一个「利息收入」
+                    if item.get("item_display") != "缩进":
+                        parent = title
+                    elif title in row and parent:
+                        title = f"{parent}-{title}"
+                    if title in row:
+                        title = f"{title}（{item.get('item_field') or len(row)}）"
+                    row[title] = item.get("item_value")
+                if len(row) > 1:
+                    # 这两列只用于下面按分析日判断是否已公布，返回前去掉
+                    row[_SINA_PUBLISHED] = payload.get("publish_date")
+                    row[_SINA_UPDATED] = payload.get("update_time")
+                    rows.append(row)
+        elif isinstance(report_list, list):
+            rows = [x for x in report_list if isinstance(x, dict)]
+        items = rows
+
+    if not items:
         return pd.DataFrame()
 
     df = pd.DataFrame(items)
 
-    # Filter by curr_date
-    if curr_date and "报告日" in df.columns:
-        df["报告日"] = pd.to_datetime(df["报告日"], errors="coerce")
+    # Filter by curr_date：报告期在分析日之前还不够，财报还得在分析日之前已经公布。
+    # 例：分析日 07-15 时 06-30 的半年报要到 8 月才公布，只按报告期筛会提前看到它。
+    # 新浪每期给两个日期，都不会早于这期数字公布的时间，但都可能被后来的报表改写：
+    # publish_date 是最近一次刊出这期数字的报表日期（次年同期报表把它当对比数再刊出
+    # 时会改写），update_time 是入库 / 最近改数的时间（多数是公布前一晚）。所以：
+    # - 公告日早于分析日，或入库时间早于分析日当天 → 已公布（公告日当天收盘后才发的也有，
+    #   所以要严格早于）；
+    # - 两个日期都晚于报告期一年以上（或都没有，如行列表）→ 原始公布日已被改写丢失，只能
+    #   假定按时披露，过了法定截止日才算已公布。逾期披露的公司两个日期都还在一年内，
+    #   不走这条，否则截止日一过就提前看到它还没发的财报。
+    # - 新浪 2020-03-13 给全市场做过一次批量入库，之前的各期共用这一个入库时间（茅台利润表
+    #   76 期）。它能证明这些期那时已公布，但不是原始入库时间，判断原始日期是否丢失时不算数，
+    #   否则 2019 年前三季的报表要到 2020-03-14 才放行。只认这一天、且 3 期及以上共用：
+    #   正常情况下共用同一入库时间的最多两期（年报和一季报同一天发、重述对比数）；别的日期
+    #   多期共用可能是逾期公司一次补发几期，按截止日放行会提前露出，宁可等入库时间。
+    # - 公告日不晚于报告期的（上市前的数据有写成报告期当天的）不可信，当作没有。
+    if curr_date:
+        if "报告日" not in df.columns:
+            logger.warning(
+                "新浪财报 %s %s 没有报告日列，无法判断分析日 %s 时是否已公布，按无数据处理",
+                code, report_type, curr_date,
+            )
+            return pd.DataFrame()
         cutoff = pd.to_datetime(curr_date)
-        df = df[df["报告日"] <= cutoff]
+        report = pd.to_datetime(df["报告日"], errors="coerce")
+        df["报告日"] = report
+        nat = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+        published = (
+            pd.to_datetime(df[_SINA_PUBLISHED], errors="coerce", format="%Y%m%d")
+            if _SINA_PUBLISHED in df.columns else nat
+        )
+        updated = (
+            pd.to_datetime(pd.to_numeric(df[_SINA_UPDATED], errors="coerce"), unit="s", utc=True)
+            .dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
+            if _SINA_UPDATED in df.columns else nat
+        )
+        published = published.where(published > report)
+        batch = (updated.dt.normalize() == _SINA_BATCH_IMPORT_DAY) & (
+            updated.map(updated.value_counts()) >= 3
+        )
+        year_later = report + pd.DateOffset(years=1)
+        original_lost = (published.isna() | (published >= year_later)) & (
+            updated.isna() | (updated >= year_later) | batch
+        )
+        available = (
+            (published < cutoff)
+            | (updated < cutoff)
+            | (original_lost & (_report_deadline(report) < cutoff))
+        )
+        df = df[available]
+
+    # 最新的报告期在前（不依赖接口返回的顺序），下面只取前 8 期
+    if "报告日" in df.columns:
+        order = pd.to_datetime(df["报告日"], errors="coerce").sort_values(
+            ascending=False, na_position="last"
+        )
+        df = df.loc[order.index]
 
     # Filter by frequency (annual = month 12 reports only)
     if freq.lower() == "annual" and "报告日" in df.columns:
         months = pd.to_datetime(df["报告日"], errors="coerce").dt.month
         df = df[months == 12]
 
-    return df.head(8)
+    # 两个日期列只用于上面的筛选；较早报告期的日期是后来改写的，放进表里会误导分析师
+    return df.drop(columns=[_SINA_PUBLISHED, _SINA_UPDATED], errors="ignore").head(8)
 
 
 def _statement_time_line(result: dict) -> str:
@@ -1307,7 +1427,58 @@ def _statement_time_line(result: dict) -> str:
     return f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
 
 
-def _fetch_statement_playwright(code: str, key: str, label: str) -> str:
+def _filter_statement_periods(
+    st: dict, freq: str, curr_date: str | None,
+) -> dict:
+    """Conservatively truncate playwright statement periods.
+
+    The F10 payload has report periods but no publication dates.  For a
+    historical run we therefore keep only periods whose statutory disclosure
+    deadline is strictly before the analysis date; this deliberately drops a
+    report published just before the analysis date when its deadline is later.
+    Sina is the primary source and does the precise publication-date filtering;
+    this is only the fallback.
+    """
+    periods = list(st.get("periods") or [])
+    items = st.get("items") or {}
+    if not periods:
+        return st
+    parsed = pd.to_datetime(pd.Series(periods), errors="coerce")
+    keep = list(range(len(periods)))
+    if freq.lower() == "annual":
+        keep = [
+            i for i in keep
+            if pd.notna(parsed.iloc[i]) and parsed.iloc[i].month == 12
+        ]
+    if curr_date:
+        cutoff = pd.to_datetime(curr_date)
+        deadline = _report_deadline(parsed)
+        keep = [
+            i for i in keep
+            if pd.notna(deadline.iloc[i]) and deadline.iloc[i] < cutoff
+        ]
+    if len(keep) == len(periods):
+        return st
+    filtered = dict(st)
+    filtered["periods"] = [periods[i] for i in keep]
+    filtered["items"] = {
+        name: (
+            [vals[i] for i in keep]
+            if isinstance(vals, list) and len(vals) == len(periods)
+            else vals
+        )
+        for name, vals in items.items()
+    }
+    return filtered
+
+
+def _fetch_statement_playwright(
+    code: str,
+    key: str,
+    label: str,
+    freq: str = "quarterly",
+    curr_date: str | None = None,
+) -> str:
     """三大报表全量明细（同花顺F10 playwright，单位亿元，报告期由新到旧）。"""
     try:
         from playwright_service.client import PlaywrightClient
@@ -1321,17 +1492,28 @@ def _fetch_statement_playwright(code: str, key: str, label: str) -> str:
         st = result.get(key)
         if not st:
             return f"No {label} data found for A-stock '{code}'"
+        st = _filter_statement_periods(st, freq, curr_date)
         periods = st.get("periods") or []
         items = st.get("items") or {}
-        if not items:
-            return f"No {label} data found for A-stock '{code}'"
+        if not items or not periods:
+            return (
+                f"No {label} data found for A-stock '{code}' "
+                f"on or before {curr_date}" if curr_date
+                else f"No {label} data found for A-stock '{code}'"
+            )
         lines = [
             f"# {label} for {code} (A-stock)",
-            "# Data source: 同花顺F10 (playwright)",
+            "# Data source: 同花顺F10 (playwright fallback)",
             _statement_time_line(result),
             f"# 单位: 亿元 | {len(items)} 科目 × {len(periods)} 期 (报告期由新到旧)",
             "",
         ]
+        if curr_date:
+            lines.insert(
+                3,
+                f"# point-in-time: 仅保留法定披露截止日早于 {curr_date} 的报告期"
+                "（playwright 无公告日，保守截断）",
+            )
         lines.append("报告期: " + ", ".join(str(p) for p in periods))
         for name, vals in items.items():
             if isinstance(vals, list) and vals:
@@ -1347,14 +1529,33 @@ def _fetch_statement_playwright(code: str, key: str, label: str) -> str:
         return f"Error retrieving {label} for {code}: {str(e)}"
 
 
+def _format_sina_statement(
+    df: pd.DataFrame, code: str, label: str, freq: str,
+) -> str:
+    header = (
+        f"# {label} for {code} (A-stock, {freq})\n"
+        "# Data source: sina direct HTTP (point-in-time filtered)\n"
+        f"# Data retrieved on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+    )
+    return header + df.to_csv(index=False)
+
+
 def get_balance_sheet(
     ticker: Annotated[str, "A-stock code"],
     freq: Annotated[str, "frequency: 'annual' or 'quarterly'"] = "quarterly",
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None,
 ) -> str:
-    """Get balance sheet (同花顺F10 playwright, 全量科目×期数)."""
+    """Get balance sheet: Sina point-in-time first, playwright fallback."""
     code = _normalize_ticker(ticker)
-    return _fetch_statement_playwright(code, "balance_sheet", "balance sheet")
+    try:
+        df = _get_financial_report_sina(code, "资产负债表", freq, curr_date)
+        if df is not None and not df.empty:
+            return _format_sina_statement(df, code, "Balance Sheet", freq)
+    except Exception as e:
+        logger.warning("Sina balance sheet failed for %s: %s", code, str(e)[:200])
+    return _fetch_statement_playwright(
+        code, "balance_sheet", "balance sheet", freq, curr_date,
+    )
 
 
 # ---- 5. get_cashflow ----
@@ -1365,9 +1566,17 @@ def get_cashflow(
     freq: Annotated[str, "frequency: 'annual' or 'quarterly'"] = "quarterly",
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None,
 ) -> str:
-    """Get cash flow statement (同花顺F10 playwright, 全量科目×期数)."""
+    """Get cash flow: Sina point-in-time first, playwright fallback."""
     code = _normalize_ticker(ticker)
-    return _fetch_statement_playwright(code, "cash_flow", "cash flow")
+    try:
+        df = _get_financial_report_sina(code, "现金流量表", freq, curr_date)
+        if df is not None and not df.empty:
+            return _format_sina_statement(df, code, "Cash Flow", freq)
+    except Exception as e:
+        logger.warning("Sina cash flow failed for %s: %s", code, str(e)[:200])
+    return _fetch_statement_playwright(
+        code, "cash_flow", "cash flow", freq, curr_date,
+    )
 
 
 # ---- 6. get_income_statement ----
@@ -1378,9 +1587,17 @@ def get_income_statement(
     freq: Annotated[str, "frequency: 'annual' or 'quarterly'"] = "quarterly",
     curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None,
 ) -> str:
-    """Get income statement (同花顺F10 playwright, 全量科目×期数)."""
+    """Get income statement: Sina point-in-time first, playwright fallback."""
     code = _normalize_ticker(ticker)
-    return _fetch_statement_playwright(code, "income_statement", "income statement")
+    try:
+        df = _get_financial_report_sina(code, "利润表", freq, curr_date)
+        if df is not None and not df.empty:
+            return _format_sina_statement(df, code, "Income Statement", freq)
+    except Exception as e:
+        logger.warning("Sina income statement failed for %s: %s", code, str(e)[:200])
+    return _fetch_statement_playwright(
+        code, "income_statement", "income statement", freq, curr_date,
+    )
 
 
 # ---- 7. get_news ----
@@ -2009,8 +2226,8 @@ def _save_northbound_snapshot(date_str: str, hgt: float, sgt: float) -> None:
             writer.writerow([d, existing[d][0], existing[d][1]])
 
 
-def _load_northbound_history(n: int = 20) -> list[tuple[str, float, float]]:
-    """Load last N days of northbound close data from local cache."""
+def _load_northbound_history(n: int = 20, curr_date=None) -> list[tuple[str, float, float]]:
+    """Load last N cached northbound closes on or before curr_date."""
     import csv
 
     path = _northbound_cache_path()
@@ -2022,6 +2239,8 @@ def _load_northbound_history(n: int = 20) -> list[tuple[str, float, float]]:
         next(reader, None)
         for row in reader:
             if len(row) >= 3:
+                if curr_date and row[0] > str(curr_date)[:10]:
+                    continue
                 try:
                     rows.append((row[0], float(row[1]), float(row[2])))
                 except ValueError:
@@ -2061,25 +2280,40 @@ def get_northbound_flow(
     NOTE: 实时净买入已于 2026-08 起暂停抓取（上游仅返回占位快照）。
     """
     if NORTHBOUND_REALTIME_DISABLED:
-        lines = [
-            f"# Northbound Capital Flow ({curr_date})",
-            "# Source: 同花顺 hsgtApi (沪深股通) + local cache",
-            "",
-            "北向资金净买入已停止发布：交易所自 2024-08-16 起停止公布北向实时净买入，"
-            "上游接口仅返回疑似缓存占位快照，实时抓取已暂停，净买入数据不可用。",
-            "可参考：南向资金净买入（本工具历史数据）与北向资金成交额合计（get_market_context）。",
-        ]
+        historical = _is_historical(curr_date)
+        if historical:
+            lines = [
+                f"# Northbound Capital Flow ({curr_date})",
+                "# Source: 同花顺 hsgtApi (沪深股通) + local cache",
+                "",
+                "历史分析已略去实时北向资金：上游仅提供当前快照，不能作为分析日当天的事实。",
+            ]
+        else:
+            lines = [
+                f"# Northbound Capital Flow ({curr_date})",
+                "# Source: 同花顺 hsgtApi (沪深股通) + local cache",
+                "",
+                "北向资金净买入已停止发布：交易所自 2024-08-16 起停止公布北向实时净买入，"
+                "上游接口仅返回疑似缓存占位快照，实时抓取已暂停，净买入数据不可用。",
+                "可参考：南向资金净买入（本工具历史数据）与北向资金成交额合计（get_market_context）。",
+            ]
         if include_history:
-            history = _dedupe_placeholder_rows(_load_northbound_history(20))
+            history = _dedupe_placeholder_rows(
+                _load_northbound_history(20, curr_date=curr_date)
+            )
             if history:
                 lines.append("\n## Historical Daily Close (local cache, 亿元)")
                 lines.append("Date       | HGT(沪股通) | SGT(深股通) | Total")
                 for date, h, s in history:
                     lines.append(f"  {date}: HGT={h:.2f} SGT={s:.2f} Total={h + s:.2f}")
+                avg_total = sum(h + s for _, h, s in history) / len(history)
+                lines.append(
+                    f"\n{len(history)}-day avg net flow: {avg_total:.2f}亿"
+                )
             else:
                 lines.append(
-                    "\n## Historical Daily: No cached data yet. "
-                    "History accumulates only while realtime fetch is enabled."
+                    "\n## Historical Daily: No cached data on or before the analysis date. "
+                    "History accumulates automatically with each call."
                 )
         return "\n".join(lines)
 
@@ -2105,46 +2339,51 @@ def get_northbound_flow(
     got_realtime = False
 
     try:
-        url_rt = "https://data.hexin.cn/market/hsgtApi/method/dayChart/"
-        r = requests.get(url_rt, headers=hsgt_headers, timeout=10)
-        d = r.json()
-
-        times = d.get("time", [])
-        hgt = d.get("hgt", [])
-        sgt = d.get("sgt", [])
-
-        if times:
-            lines.append("## Realtime (cumulative net buying, 亿元)")
-            n = len(times)
-            start_idx = max(0, n - 10)
-            for i in range(start_idx, n):
-                t = times[i]
-                h = hgt[i] if i < len(hgt) else "N/A"
-                s = sgt[i] if i < len(sgt) else "N/A"
-                lines.append(f"  {t}: HGT={h} SGT={s}")
-
-            hgt_close = float(hgt[-1]) if hgt else 0
-            sgt_close = float(sgt[-1]) if sgt else 0
-            total = hgt_close + sgt_close
+        if _is_historical(curr_date):
             lines.append(
-                f"\nClose: HGT(沪股通)={hgt_close:.2f}亿 "
-                f"SGT(深股通)={sgt_close:.2f}亿 "
-                f"Total={total:.2f}亿"
+                "历史分析已略去实时北向资金：上游仅提供当前快照，不能作为分析日当天的事实。"
             )
-            if total > 0:
-                lines.append("Signal: Net northbound INFLOW (bullish)")
-            elif total < 0:
-                lines.append("Signal: Net northbound OUTFLOW (bearish)")
-            got_realtime = True
         else:
-            lines.append("No realtime data (non-trading hours or holiday)")
+            url_rt = "https://data.hexin.cn/market/hsgtApi/method/dayChart/"
+            r = requests.get(url_rt, headers=hsgt_headers, timeout=10)
+            d = r.json()
 
-        if got_realtime:
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            _save_northbound_snapshot(today_str, hgt_close, sgt_close)
+            times = d.get("time", [])
+            hgt = d.get("hgt", [])
+            sgt = d.get("sgt", [])
+
+            if times:
+                lines.append("## Realtime (cumulative net buying, 亿元)")
+                n = len(times)
+                start_idx = max(0, n - 10)
+                for i in range(start_idx, n):
+                    t = times[i]
+                    h = hgt[i] if i < len(hgt) else "N/A"
+                    s = sgt[i] if i < len(sgt) else "N/A"
+                    lines.append(f"  {t}: HGT={h} SGT={s}")
+
+                hgt_close = float(hgt[-1]) if hgt else 0
+                sgt_close = float(sgt[-1]) if sgt else 0
+                total = hgt_close + sgt_close
+                lines.append(
+                    f"\nClose: HGT(沪股通)={hgt_close:.2f}亿 "
+                    f"SGT(深股通)={sgt_close:.2f}亿 "
+                    f"Total={total:.2f}亿"
+                )
+                if total > 0:
+                    lines.append("Signal: Net northbound INFLOW (bullish)")
+                elif total < 0:
+                    lines.append("Signal: Net northbound OUTFLOW (bearish)")
+                got_realtime = True
+            else:
+                lines.append("No realtime data (non-trading hours or holiday)")
+
+            if got_realtime:
+                today_str = datetime.now().strftime("%Y-%m-%d")
+                _save_northbound_snapshot(today_str, hgt_close, sgt_close)
 
         if include_history:
-            history = _load_northbound_history(20)
+            history = _load_northbound_history(20, curr_date=curr_date)
             if history:
                 lines.append("\n## Historical Daily Close (local cache, 亿元)")
                 lines.append("Date       | HGT(沪股通) | SGT(深股通) | Total")
@@ -2163,7 +2402,7 @@ def get_northbound_flow(
                     )
             else:
                 lines.append(
-                    "\n## Historical Daily: No cached data yet. "
+                    "\n## Historical Daily: No cached data on or before the analysis date. "
                     "History accumulates automatically with each call."
                 )
 
@@ -2205,12 +2444,12 @@ def get_concept_blocks(
     code = _normalize_ticker(ticker)
 
     try:
-        url = (
-            "https://finance.pae.baidu.com/api/getrelatedblock"
-            f'?stock=[{{"code":"{code}","market":"ab","type":"stock"}}]'
-            "&finClientType=pc"
-        )
-        r = requests.get(url, headers=_BAIDU_PAE_HEADERS, timeout=10)
+        url = "https://finance.pae.baidu.com/api/getrelatedblock"
+        params = {
+            "stock": f'[{{"code":"{code}","market":"ab","type":"stock"}}]',
+            "finClientType": "pc",
+        }
+        r = requests.get(url, params=params, headers=_BAIDU_PAE_HEADERS, timeout=10)
         d = r.json()
 
         if str(d.get("ResultCode", -1)) != "0":
@@ -2220,6 +2459,16 @@ def get_concept_blocks(
             )
 
         result = d.get("Result", {})
+        # 百度风控会回 HTTP 403 + {"ResultCode": 0(整数), "Result": {"code": 403,
+        # "isCaptchaEnabled": true, "msg": "hit risk"}}。外层 ResultCode 是**整数** 0，
+        # 上面那句 str() 比较放它过关，于是被风控当成"该股没有概念板块"——一个错的事实
+        # 喂给模型。这里必须单独识别，把失败如实报出来。
+        if isinstance(result, dict) and result.get("code") == 403:
+            return (
+                f"Baidu PAE 风控拦截（hit risk），{code} 的概念板块本次取不到。"
+                "该接口会对 python-requests 的 TLS 指纹做风控（同一时刻 curl 正常），"
+                "需 curl_cffi 浏览器指纹伪装才能稳定取数。"
+            )
         categories = result.get(code, [])
         if not categories:
             return f"No concept/block data for {code}"
