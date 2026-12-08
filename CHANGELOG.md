@@ -18,6 +18,19 @@ Breaking changes within the 0.x line are called out explicitly.
 - market / social / hot_money / fundamentals 分析师提示词统一要求传 `curr_date`，并说明历史
   日期下的截断/告警行为。
 
+### 重构：去重与结构清理
+
+- 7 个分析师的 `id / stage_name / report_key / quality_label / viewer_title / pdf_title / icon`
+  集中到 `tradingagents/analysis_stages.py`；quality gate、missing data、Web 进度、报告页、
+  PDF 导出和股票显示全部从这份注册表派生。
+- 失败特征集中到 `tradingagents/dataflows/data_quality.py`，`quality_gate` 与 `missing_data`
+  共用同一套词表。
+- `missing_data` 的工具注册表只维护一份 `_REGISTERED_TOOL_NAMES`，通过 `agent_utils`
+  延迟解析工具对象，避免 import 列表和 tools 列表两处漂移。
+- 清理 `agent_utils` 重复 logger；筹码分布的代码校验改走 `_normalize_ticker`。
+- 报告页把“数据质量”展开区明确为“报告质量审核”，缺失按钮改为“取数缺口”，避免与
+  取数重试面板混淆。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

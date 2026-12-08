@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from tradingagents.analysis_stages import ANALYST_STAGES
+
 # fpdf2 (maintained fork) and the abandoned pyfpdf 1.x BOTH import as `fpdf`, and
 # installing both leaves whichever was installed last on disk. pyfpdf 1.x encodes
 # every page as latin-1, so any Chinese character raises a cryptic
@@ -348,13 +350,7 @@ def _missing_data_warning(final_state: dict[str, Any]) -> str | None:
 
 
 _REPORT_SECTIONS = [
-    ("market_report", "技术分析报告"),
-    ("sentiment_report", "市场情绪报告"),
-    ("news_report", "新闻舆情报告"),
-    ("fundamentals_report", "基本面报告"),
-    ("policy_report", "政策分析报告"),
-    ("hot_money_report", "游资追踪报告"),
-    ("lockup_report", "解禁/减持报告"),
+    (s["report_key"], s["pdf_title"]) for s in ANALYST_STAGES
 ]
 
 

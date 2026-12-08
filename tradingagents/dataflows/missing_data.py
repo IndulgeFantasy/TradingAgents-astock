@@ -18,7 +18,13 @@ from typing import Any
 
 from langchain_core.messages import ToolMessage
 
+from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.data_quality import (
+    ERROR_PREFIX_RE as _ERROR_PREFIX_RE,
+    EXPLICIT_MISSING_RE as _EXPLICIT_MISSING_RE,
+    FAILURE_PATTERNS as _FAILURE_PATTERNS,
+)
 from tradingagents.dataflows.utils import safe_ticker_component
 
 
@@ -33,13 +39,7 @@ _INDEX_CACHE: dict[Path, tuple[tuple[int, int] | None, list[dict[str, Any]]]] = 
 
 
 STAGE_LABELS = {
-    "market": ("技术分析", "market_report"),
-    "social": ("情绪分析", "sentiment_report"),
-    "news": ("新闻舆情", "news_report"),
-    "fundamentals": ("基本面", "fundamentals_report"),
-    "policy": ("政策分析", "policy_report"),
-    "hot_money": ("游资追踪", "hot_money_report"),
-    "lockup": ("解禁监控", "lockup_report"),
+    s["id"]: (s["stage_name"], s["report_key"]) for s in ANALYST_STAGES
 }
 
 TOOL_LABELS = {
@@ -83,32 +83,51 @@ TOOL_LABELS = {
     "verify_stock_valuation": "估值验算",
 }
 
-_EXPLICIT_MISSING_RE = re.compile(r"\[数据缺失:\s*([^\]]+?)\s*\]")
-
-_ERROR_PREFIX_RE = re.compile(
-    r"^Error\s*(?:[:：]|(?:retrieving|fetching|loading|reading|requesting|"
-    r"calling|connecting|getting|accessing)\b)",
-    re.IGNORECASE,
+# Registry order is also the retry/display order. Keep names (not tool objects)
+# here so adding a tool only touches one list; the actual callables are looked
+# up lazily from agent_utils to avoid an import cycle at module load.
+_REGISTERED_TOOL_NAMES: tuple[str, ...] = (
+    "get_stock_data",
+    "get_indicators",
+    "get_fundamentals",
+    "get_balance_sheet",
+    "get_cashflow",
+    "get_income_statement",
+    "get_news",
+    "get_global_news",
+    "get_company_events",
+    "get_profit_forecast",
+    "get_hot_stocks",
+    "get_northbound_flow",
+    "get_concept_blocks",
+    "get_fund_flow",
+    "get_dragon_tiger_board",
+    "get_lockup_expiry",
+    "get_industry_comparison",
+    "get_chip_distribution",
+    "get_limit_up_pool",
+    "get_stock_basic",
+    "get_stock_homepage",
+    "get_stock_industry_peers",
+    "get_stock_holder",
+    "get_stock_dividend",
+    "get_stock_equity_history",
+    "get_stock_position",
+    "get_market_context",
+    "get_stock_kline_full",
+    "get_financial_quarterly",
+    "get_stock_levels",
+    "get_industry_hotmap",
+    "get_web_search",
+    "get_article_content",
+    "get_stock_news",
+    "get_f10_news",
+    "analyze_pattern",
+    "verify_stock_valuation",
 )
 
-_FAILURE_PATTERNS = [
-    re.compile(r"\bError (?:retrieving|fetching)\b", re.IGNORECASE),
-    re.compile(r"\bNo data found\b", re.IGNORECASE),
-    re.compile(r"\bNo \w+ data found\b", re.IGNORECASE),
-    re.compile(r"\bNo data from\b", re.IGNORECASE),
-    re.compile(r"\bNo realtime data\b", re.IGNORECASE),
-    re.compile(r"\bNo OHLCV data\b", re.IGNORECASE),
-    re.compile(r"\bAPI error\b", re.IGNORECASE),
-    re.compile(r"查询失败"),
-    re.compile(r"获取失败"),
-    re.compile(r"获取为空"),
-    re.compile(r"工具调用失败"),
-    re.compile(r"无法获取"),
-    re.compile(r"无法连接"),
-    re.compile(r"接口返回失败"),
-    re.compile(r"数据源不可用"),
-    re.compile(r"playwright_service 不可用"),
-]
+# Failure patterns / explicit-missing regex live in data_quality.py so
+# quality_gate and missing_data share the same vocabulary.
 
 
 def _index_transaction(func):
@@ -568,86 +587,15 @@ def sync_missing_snapshot_to_analysis_log(
 
 
 def _tool_registry() -> dict[str, Any]:
-    from tradingagents.agents.utils.agent_utils import (
-        analyze_pattern,
-        get_article_content,
-        get_balance_sheet,
-        get_cashflow,
-        get_chip_distribution,
-        get_company_events,
-        get_concept_blocks,
-        get_dragon_tiger_board,
-        get_f10_news,
-        get_financial_quarterly,
-        get_fund_flow,
-        get_fundamentals,
-        get_global_news,
-        get_hot_stocks,
-        get_income_statement,
-        get_indicators,
-        get_industry_comparison,
-        get_industry_hotmap,
-        get_limit_up_pool,
-        get_lockup_expiry,
-        get_market_context,
-        get_news,
-        get_northbound_flow,
-        get_profit_forecast,
-        get_stock_basic,
-        get_stock_data,
-        get_stock_dividend,
-        get_stock_equity_history,
-        get_stock_holder,
-        get_stock_homepage,
-        get_stock_industry_peers,
-        get_stock_kline_full,
-        get_stock_levels,
-        get_stock_news,
-        get_stock_position,
-        get_web_search,
-        verify_stock_valuation,
-    )
+    from tradingagents.agents.utils import agent_utils
 
-    tools = [
-        get_stock_data,
-        get_indicators,
-        get_fundamentals,
-        get_balance_sheet,
-        get_cashflow,
-        get_income_statement,
-        get_news,
-        get_global_news,
-        get_company_events,
-        get_profit_forecast,
-        get_hot_stocks,
-        get_northbound_flow,
-        get_concept_blocks,
-        get_fund_flow,
-        get_dragon_tiger_board,
-        get_lockup_expiry,
-        get_industry_comparison,
-        get_chip_distribution,
-        get_limit_up_pool,
-        get_stock_basic,
-        get_stock_homepage,
-        get_stock_industry_peers,
-        get_stock_holder,
-        get_stock_dividend,
-        get_stock_equity_history,
-        get_stock_position,
-        get_market_context,
-        get_stock_kline_full,
-        get_financial_quarterly,
-        get_stock_levels,
-        get_industry_hotmap,
-        get_web_search,
-        get_article_content,
-        get_stock_news,
-        get_f10_news,
-        analyze_pattern,
-        verify_stock_valuation,
-    ]
-    return {tool.name: tool for tool in tools}
+    missing = [name for name in _REGISTERED_TOOL_NAMES if not hasattr(agent_utils, name)]
+    if missing:
+        raise ImportError(
+            "missing_data tool registry references names not exported by "
+            f"agent_utils: {', '.join(missing)}"
+        )
+    return {name: getattr(agent_utils, name) for name in _REGISTERED_TOOL_NAMES}
 
 
 def _with_required_date(tool: Any, args: Any, trade_date: str) -> Any:

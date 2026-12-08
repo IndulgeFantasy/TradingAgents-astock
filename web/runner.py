@@ -7,6 +7,7 @@ import threading
 import traceback
 from typing import Any
 
+from tradingagents.analysis_stages import ANALYST_REPORT_KEYS
 from web.history import clear_incomplete_task, record_incomplete_task
 from web.progress import PIPELINE_STAGES, ProgressTracker
 from web.stock_display import normalize_report_state_mentions, normalize_stock_mentions
@@ -14,10 +15,7 @@ from web.stock_display import normalize_report_state_mentions, normalize_stock_m
 
 _REPORT_KEY_TO_STAGE = {s["report_key"]: s["id"] for s in PIPELINE_STAGES}
 
-_ANALYST_REPORT_KEYS = [
-    "market_report", "sentiment_report", "news_report",
-    "fundamentals_report", "policy_report", "hot_money_report", "lockup_report",
-]
+_ANALYST_REPORT_KEYS = list(ANALYST_REPORT_KEYS)
 
 
 def _discard_stopped_run(

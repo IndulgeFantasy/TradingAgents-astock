@@ -1,0 +1,51 @@
+"""Shared data-quality / failure detection patterns.
+
+`quality_gate` does substring counting/stripping on analyst reports, while
+`missing_data` matches tool results with regular expressions.  The two have
+different APIs on purpose, but they must agree on the underlying vocabulary.
+Keep the vocabulary here.
+"""
+
+from __future__ import annotations
+
+import re
+
+
+# Substring markers used by quality_gate._hard_check_report.
+FAILURE_MARKERS: tuple[str, ...] = (
+    "无法获取",
+    "I cannot retrieve",
+    "I don't have access",
+    "unable to fetch",
+    "工具调用失败",
+)
+
+
+# Regex patterns used by missing_data._diagnose_result.
+FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bError (?:retrieving|fetching)\b", re.IGNORECASE),
+    re.compile(r"\bNo data found\b", re.IGNORECASE),
+    re.compile(r"\bNo \w+ data found\b", re.IGNORECASE),
+    re.compile(r"\bNo .+? data found\b", re.IGNORECASE),
+    re.compile(r"\bNo data from\b", re.IGNORECASE),
+    re.compile(r"\bNo realtime data\b", re.IGNORECASE),
+    re.compile(r"\bNo OHLCV data\b", re.IGNORECASE),
+    re.compile(r"\bAPI error\b", re.IGNORECASE),
+    re.compile(r"查询失败"),
+    re.compile(r"获取失败"),
+    re.compile(r"获取为空"),
+    re.compile(r"工具调用失败"),
+    re.compile(r"无法获取"),
+    re.compile(r"无法连接"),
+    re.compile(r"接口返回失败"),
+    re.compile(r"数据源不可用"),
+    re.compile(r"playwright_service 不可用"),
+)
+
+EXPLICIT_MISSING_RE = re.compile(r"\[数据缺失:\s*([^\]]+?)\s*\]")
+
+ERROR_PREFIX_RE = re.compile(
+    r"^Error\s*(?:[:：]|(?:retrieving|fetching|loading|reading|requesting|"
+    r"calling|connecting|getting|accessing)\b)",
+    re.IGNORECASE,
+)

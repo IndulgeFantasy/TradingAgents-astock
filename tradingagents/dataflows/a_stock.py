@@ -3258,7 +3258,7 @@ def get_astock_chip_distribution(
     curr_date: 分析日期 yyyy-mm-dd。历史复盘时只使用该日及之前的前复权K线，
     不把分析日之后的筹码分布喂给模型。
     """
-    code = safe_ticker_component(ticker)
+    code = _normalize_ticker(ticker)
     lines = [f"# 筹码分布 | {code}"]
     if curr_date:
         try:

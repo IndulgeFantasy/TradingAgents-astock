@@ -183,7 +183,7 @@ def test_pdf_is_generated_and_downloadable_when_missing_data_remains(monkeypatch
         and download["data"] == b"%PDF-current-report"
         for download in fake_st.downloads
     )
-    missing_buttons = [button for button in fake_st.buttons if button["label"] == "缺失项 (1)"]
+    missing_buttons = [button for button in fake_st.buttons if button["label"] == "取数缺口 (1)"]
     assert missing_buttons
     assert missing_buttons[0].get("disabled") is False
     assert any("PDF 会按当前已有内容生成" in caption for caption in fake_st.captions)
@@ -225,7 +225,7 @@ def test_no_missing_data_shows_disabled_clean_status(monkeypatch):
     )
 
     assert any(
-        button["label"] == "✅ 无缺失项" and button.get("disabled") is True
+        button["label"] == "✅ 无取数缺口" and button.get("disabled") is True
         for button in fake_st.buttons
     )
     assert any(download["label"] == "📄 下载 PDF" for download in fake_st.downloads)

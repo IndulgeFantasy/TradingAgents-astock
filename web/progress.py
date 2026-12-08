@@ -7,15 +7,18 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from tradingagents.analysis_stages import ANALYST_STAGES
+
 
 PIPELINE_STAGES: list[dict[str, str]] = [
-    {"id": "market", "name": "技术分析", "icon": "📊", "report_key": "market_report"},
-    {"id": "social", "name": "情绪分析", "icon": "💬", "report_key": "sentiment_report"},
-    {"id": "news", "name": "新闻舆情", "icon": "📰", "report_key": "news_report"},
-    {"id": "fundamentals", "name": "基本面", "icon": "📋", "report_key": "fundamentals_report"},
-    {"id": "policy", "name": "政策分析", "icon": "🏛️", "report_key": "policy_report"},
-    {"id": "hot_money", "name": "游资追踪", "icon": "🔥", "report_key": "hot_money_report"},
-    {"id": "lockup", "name": "解禁监控", "icon": "🔒", "report_key": "lockup_report"},
+    {
+        "id": s["id"],
+        "name": s["stage_name"],
+        "icon": s["icon"],
+        "report_key": s["report_key"],
+    }
+    for s in ANALYST_STAGES
+] + [
     {"id": "quality_gate", "name": "质量门控", "icon": "✅", "report_key": "data_quality_summary"},
     {"id": "debate", "name": "多空辩论", "icon": "⚔️", "report_key": "investment_plan"},
     {"id": "trader", "name": "交易决策", "icon": "💹", "report_key": "trader_investment_plan"},

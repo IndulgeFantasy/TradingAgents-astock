@@ -1,34 +1,13 @@
 from typing import Annotated
 
-REPORT_FIELDS = {
-    "market": "market_report",
-    "social": "sentiment_report",
-    "news": "news_report",
-    "fundamentals": "fundamentals_report",
-    "policy": "policy_report",
-    "hot_money": "hot_money_report",
-    "lockup": "lockup_report",
-}
+from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.dataflows.data_quality import FAILURE_MARKERS
 
-ANALYST_NAMES = {
-    "market": "技术分析师",
-    "social": "情绪分析师",
-    "news": "新闻分析师",
-    "fundamentals": "基本面分析师",
-    "policy": "政策分析师",
-    "hot_money": "游资追踪师",
-    "lockup": "解禁监控师",
-}
+REPORT_FIELDS = {s["id"]: s["report_key"] for s in ANALYST_STAGES}
+
+ANALYST_NAMES = {s["id"]: s["quality_label"] for s in ANALYST_STAGES}
 
 MIN_REPORT_LENGTH = 200
-
-FAILURE_MARKERS = [
-    "无法获取",
-    "I cannot retrieve",
-    "I don't have access",
-    "unable to fetch",
-    "工具调用失败",
-]
 
 
 def _hard_check_report(analyst_type: str, report: str) -> tuple:

@@ -6,6 +6,8 @@ import re
 from functools import lru_cache
 from typing import Any
 
+from tradingagents.analysis_stages import ANALYST_REPORT_KEYS
+
 
 def _clean_stock_name(name: str) -> str:
     return "".join(ch for ch in str(name) if ch.isprintable()).strip()
@@ -216,13 +218,7 @@ def normalize_stock_mentions(text: str, ticker: str, final_state: dict | None = 
 
 
 _REPORT_TEXT_KEYS = (
-    "market_report",
-    "sentiment_report",
-    "news_report",
-    "fundamentals_report",
-    "policy_report",
-    "hot_money_report",
-    "lockup_report",
+    *ANALYST_REPORT_KEYS,
     "data_quality_summary",
     "trader_investment_plan",
     "trader_investment_decision",

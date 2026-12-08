@@ -8,6 +8,7 @@ from typing import Any
 
 import streamlit as st
 
+from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.dataflows.missing_data import (
     get_missing_tasks,
     retry_missing_tasks,
@@ -30,13 +31,8 @@ def _signal_style(signal: str) -> tuple[str, str]:
 
 
 _ANALYST_SECTIONS = [
-    ("market_report", "📊 技术分析"),
-    ("sentiment_report", "💬 市场情绪"),
-    ("news_report", "📰 新闻舆情"),
-    ("fundamentals_report", "📋 基本面"),
-    ("policy_report", "🏛️ 政策分析"),
-    ("hot_money_report", "🔥 游资追踪"),
-    ("lockup_report", "🔒 解禁/减持"),
+    (s["report_key"], f"{s['icon']} {s['viewer_title']}")
+    for s in ANALYST_STAGES
 ]
 
 
@@ -241,13 +237,13 @@ def render_report(
 
     with col_missing:
         if missing_count:
-            missing_label = f"缺失项 ({missing_count})"
+            missing_label = f"取数缺口 ({missing_count})"
             disabled = False
         elif requires_reanalysis:
             missing_label = "需重新分析"
             disabled = False
         else:
-            missing_label = "✅ 无缺失项"
+            missing_label = "✅ 无取数缺口"
             disabled = True
         if st.button(
             missing_label,
@@ -313,5 +309,5 @@ def render_report(
 
     dqs = final_state.get("data_quality_summary", "")
     if dqs:
-        with st.expander("✅ 数据质量", expanded=False):
+        with st.expander("✅ 报告质量审核", expanded=False):
             st.markdown(_display_report_text(dqs, ticker, final_state))
