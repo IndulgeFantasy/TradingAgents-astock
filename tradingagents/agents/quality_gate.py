@@ -2,6 +2,12 @@ from typing import Annotated
 
 from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.dataflows.data_quality import FAILURE_MARKERS
+from tradingagents.dataflows.evidence import (
+    citation_summary,
+    evidence_sources,
+    get_evidence,
+    source_line,
+)
 
 REPORT_FIELDS = {s["id"]: s["report_key"] for s in ANALYST_STAGES}
 
@@ -60,10 +66,17 @@ def _build_review_prompt(
         report_sections.append(f"### {name} ({analyst_type})\n{content}")
 
     all_reports = "\n\n".join(report_sections)
+    sources = evidence_sources(get_evidence(ticker, trade_date))[:40]
+    source_text = "\n".join(source_line(source) for source in sources) or "（本次没有记录证据）"
 
     return f"""你是数据质量审核员。以下是 7 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
 
 {all_reports}
+
+---
+
+可引用证据（报告中的 [eN] 应来自这里）：
+{source_text}
 
 ---
 
@@ -129,6 +142,24 @@ def create_quality_gate(llm):
             1 for _, (g, _) in hard_results.items() if g in ("F", "D")
         )
 
+        citations = citation_summary(ticker, trade_date, reports)
+        citation_lines = [
+            f"- 证据记录: {citations['evidence_count']} 条",
+            f"- 报告引用: {citations['cited_count']} 个 id"
+            + (f"（{', '.join(citations['cited_ids'])}）" if citations["cited_ids"] else ""),
+        ]
+        if citations["unknown_ids"]:
+            citation_lines.append(
+                f"- ⚠️ 未知引用: {', '.join(citations['unknown_ids'])}"
+            )
+        if citations["uncited_reports"]:
+            citation_lines.append(
+                f"- ⚠️ 未引用任何证据的报告: {', '.join(citations['uncited_reports'])}"
+            )
+        if citations["evidence_count"] == 0:
+            citation_lines.append("- ⚠️ 本次没有记录任何工具证据")
+        citation_summary_text = "\n".join(citation_lines)
+
         llm_review = ""
         if fail_count < 4:
             try:
@@ -142,6 +173,7 @@ def create_quality_gate(llm):
             f"## 数据质量门控结果\n\n"
             f"**标的**: {ticker} | **交易日**: {trade_date}\n\n"
             f"### 硬检查结果\n{hard_summary}\n\n"
+            f"### 证据引用\n{citation_summary_text}\n\n"
             f"### LLM 复审\n"
             f"{llm_review if llm_review else '（跳过 — 多数报告未通过硬检查）'}\n"
         )

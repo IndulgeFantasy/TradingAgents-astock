@@ -68,7 +68,11 @@ Breaking changes within the 0.x line are called out explicitly.
   auth 仍不触发订阅 fallback。
 - `sessions.py` 增加跨进程文件锁、重复会话保护、`latest_incomplete()`；Web 侧栏新增
   “归档会话”入口，可在原 session 上继续追加事件。
-- 全量测试基线更新为 **740 passed / 34 skipped**。
+- `dataflows/evidence.py`：每个工具结果分配 `eN` 证据 id，ToolMessage 自动带
+  来源/时点/缺失字段；分析师提示词要求按 `[eN]` 引用；质量门控新增证据引用统计；
+  Web/PDF 增加“证据来源”列表；完整结果存 `~/.tradingagents/evidence/`。
+- 缺失数据任务增加 `field_states`（字段、原因、是否可重试）以及 `source/as_of/revision`。
+- 全量测试基线更新为 **747 passed / 34 skipped**。
 
 ## [0.5.22] — 2026-10-31
 

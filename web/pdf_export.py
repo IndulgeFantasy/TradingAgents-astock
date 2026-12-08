@@ -33,6 +33,7 @@ except ImportError as exc:
     _FPDF_IMPORT_ERROR = exc
 
 from web.stock_display import normalize_stock_mentions, stock_display_label
+from tradingagents.dataflows.evidence import source_line
 
 
 _FPDF_VERSION = getattr(_fpdf_mod, "__version__", None) or getattr(_fpdf_mod, "FPDF_VERSION", "0")
@@ -343,7 +344,20 @@ def _missing_data_warning(final_state: dict[str, Any]) -> str | None:
         else 0
     )
     if active_count:
-        return f"⚠️ 数据不完整：仍有 {active_count} 个取数缺口，本报告按当前已有内容生成。"
+        fields = sorted(
+            {
+                str(state.get("field", "")).strip()
+                for task in tasks
+                if isinstance(task, dict) and task.get("status", "active") == "active"
+                for state in (task.get("field_states") or [])
+                if isinstance(state, dict) and str(state.get("field", "")).strip()
+            }
+        )
+        detail = f"（缺失字段：{', '.join(fields[:8])}）" if fields else ""
+        return (
+            f"⚠️ 数据不完整：仍有 {active_count} 个取数缺口{detail}，"
+            "本报告按当前已有内容生成。"
+        )
     if final_state.get("missing_data_requires_reanalysis"):
         return "⚠️ 数据已补齐但尚未重新分析：本报告仍基于补数前的分析结果。"
     return None
@@ -641,6 +655,15 @@ def _collect_sections(
         if ticker:
             text = normalize_stock_mentions(text, ticker, final_state)
         sections.append(("最终决策", text))
+
+    evidence = final_state.get("evidence_sources") or []
+    if evidence:
+        lines = []
+        for source in evidence[:120]:
+            if isinstance(source, dict):
+                lines.append(source_line(source))
+        if lines:
+            sections.append(("证据来源", "\n".join(lines)))
 
     return sections
 

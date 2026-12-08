@@ -13,6 +13,7 @@ from tradingagents.dataflows.missing_data import (
     get_missing_tasks,
     retry_missing_tasks,
 )
+from tradingagents.dataflows.evidence import source_line
 from web.pdf_export import generate_markdown, generate_pdf
 from web.stock_display import normalize_stock_mentions, stock_display_label
 
@@ -154,6 +155,20 @@ def _render_missing_data_panel(
             st.caption(f"调用参数：{_format_task_args(task.get('args', {}))}")
             if missing_text:
                 st.markdown(f"- 缺失内容：{missing_text}")
+            field_states = task.get("field_states") or []
+            if isinstance(field_states, list):
+                for state in field_states:
+                    if not isinstance(state, dict):
+                        continue
+                    field_name = state.get("field", "")
+                    reason = state.get("reason", "")
+                    retryable = "可重试" if state.get("retryable") else "不可重试"
+                    st.caption(f"- 字段 `{field_name}`：{reason}（{retryable}）")
+            if task.get("source") or task.get("as_of"):
+                st.caption(
+                    f"来源：{task.get('source') or '未知'}"
+                    f" | 时点：{task.get('as_of') or '未知'}"
+                )
             if task.get("message"):
                 st.markdown(f"- 返回信息：{task['message']}")
             retry_attempts = int(task.get("retry_attempts", 0) or 0)
@@ -306,6 +321,15 @@ def render_report(
             st.markdown(_display_report_text(risk.get("neutral_history", "") or "无数据", ticker, final_state))
         with tab_rj:
             st.markdown(_display_report_text(risk.get("judge_decision", "") or "无数据", ticker, final_state))
+
+    evidence = final_state.get("evidence_sources") or []
+    if evidence:
+        with st.expander(f"🔗 证据来源（{len(evidence)}）", expanded=False):
+            for source in evidence[:80]:
+                if isinstance(source, dict):
+                    st.markdown(f"- `{source_line(source)}`")
+            if len(evidence) > 80:
+                st.caption(f"另有 {len(evidence) - 80} 条证据未显示，详见导出文件/会话归档。")
 
     dqs = final_state.get("data_quality_summary", "")
     if dqs:

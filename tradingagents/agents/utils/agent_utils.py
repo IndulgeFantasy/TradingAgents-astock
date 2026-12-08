@@ -58,18 +58,24 @@ from tradingagents.agents.utils.financial_rigor import (
 )
 
 
-def get_language_instruction() -> str:
-    """Return a prompt instruction for the configured output language.
+_EVIDENCE_INSTRUCTION = (
+    " When a tool result starts with an evidence id such as [e7], cite it as [e7] "
+    "immediately after any claim or figure taken from it; use only ids that appear "
+    "in the tool results, never invent one."
+)
 
-    Returns empty string when English (default), so no extra tokens are used.
-    Only applied to user-facing agents (analysts, portfolio manager).
-    Internal debate agents stay in English for reasoning quality.
+
+def get_language_instruction() -> str:
+    """Return a prompt instruction for citations and configured output language.
+
+    The evidence sentence is always present: reports without evidence ids cannot
+    be audited.  The language sentence is omitted for English to save tokens.
     """
     from tradingagents.dataflows.config import get_config
     lang = get_config().get("output_language", "English")
     if lang.strip().lower() == "english":
-        return ""
-    return f" Write your entire response in {lang}."
+        return _EVIDENCE_INSTRUCTION
+    return _EVIDENCE_INSTRUCTION + f" Write your entire response in {lang}."
 
 
 _logger = logging.getLogger(__name__)

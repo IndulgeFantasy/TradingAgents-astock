@@ -31,6 +31,11 @@ from rich.rule import Rule
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.evidence import (
+    attach_evidence_snapshot,
+    reset_evidence_for_run,
+    source_line,
+)
 from cli.models import AnalystType
 from cli.utils import *
 from cli.announcements import fetch_announcements, display_announcements
@@ -774,6 +779,14 @@ def save_report_to_disk(final_state, ticker: str, save_path: Path):
             (portfolio_dir / "decision.md").write_text(risk["judge_decision"], encoding="utf-8")
             sections.append(f"## V. Portfolio Manager Decision\n\n### Portfolio Manager\n{risk['judge_decision']}")
 
+    evidence = final_state.get("evidence_sources") or []
+    if evidence:
+        evidence_lines = [
+            source_line(source) for source in evidence if isinstance(source, dict)
+        ]
+        if evidence_lines:
+            sections.append("## VI. Evidence Sources\n\n" + "\n".join(evidence_lines))
+
     # Write consolidated report
     header = f"# Trading Analysis Report: {ticker}\n\nGenerated: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n> ⚠️ 免责声明：本报告由 AI 自动生成，仅供学习研究与技术演示，不构成任何投资建议。投资有风险，决策请咨询持牌专业机构。\n\n"
     (save_path / "complete_report.md").write_text(header + "\n\n".join(sections), encoding="utf-8")
@@ -1005,6 +1018,10 @@ def run_analysis(checkpoint: bool = False):
     # Create stats callback handler for tracking LLM/tool calls
     stats_handler = StatsCallbackHandler()
 
+    # A fresh interactive run starts a new evidence ledger; ids must not collide
+    # with an earlier run for the same ticker/date.
+    reset_evidence_for_run(selections["ticker"], selections["analysis_date"])
+
     # Normalize analyst selection to predefined order (selection is a 'set', order is fixed)
     selected_set = {analyst.value for analyst in selections["analysts"]}
     selected_analyst_keys = [a for a in ANALYST_ORDER if a in selected_set]
@@ -1211,6 +1228,9 @@ def run_analysis(checkpoint: bool = False):
 
         # Get final state and decision
         final_state = trace[-1]
+        attach_evidence_snapshot(
+            final_state, selections["ticker"], selections["analysis_date"]
+        )
         decision = graph.process_signal(final_state["final_trade_decision"])
 
         # Update all agent statuses to completed

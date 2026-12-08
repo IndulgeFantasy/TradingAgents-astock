@@ -242,6 +242,8 @@ def _run(
                 signal=signal,
                 final_trade_decision=reports["final_trade_decision"],
                 reports=reports,
+                evidence_sources=last_chunk.get("evidence_sources", []),
+                missing_data=last_chunk.get("missing_data_tasks", []),
                 usage=stats.get_stats(),
             )
     finally:

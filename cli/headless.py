@@ -311,6 +311,8 @@ def run_headless(
             signal=signal,
             final_trade_decision=reports["final_trade_decision"],
             reports=reports,
+            evidence_sources=final_state.get("evidence_sources", []),
+            missing_data=final_state.get("missing_data_tasks", []),
             usage=stats.get_stats(),
             duration_ms=int((time.time() - started) * 1000),
             session=resolved.id,

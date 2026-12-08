@@ -30,6 +30,10 @@ from tradingagents.dataflows.missing_data import (
     make_tool_call_recorder,
     reset_missing_tasks_for_run,
 )
+from tradingagents.dataflows.evidence import (
+    attach_evidence_snapshot,
+    reset_evidence_for_run,
+)
 
 # Import the new abstract tool methods from agent_utils
 from tradingagents.agents.utils.agent_utils import (
@@ -927,6 +931,7 @@ class TradingAgentsGraph:
         # Initialize state only for fresh runs. Passing a new initial state to
         # LangGraph would start a new run and replay completed nodes.
         reset_missing_tasks_for_run(company_name, str(trade_date))
+        reset_evidence_for_run(company_name, str(trade_date))
         past_context = self.memory_log.get_past_context(company_name)
         init_agent_state = self.propagator.create_initial_state(
             company_name, trade_date, past_context=past_context
@@ -936,6 +941,7 @@ class TradingAgentsGraph:
     def finalize_graph_run(self, company_name, trade_date, final_state):
         """Persist a completed run and clear its checkpoint."""
         attach_missing_data_snapshot(final_state, company_name, str(trade_date))
+        attach_evidence_snapshot(final_state, company_name, str(trade_date))
         self.curr_state = final_state
 
         # Log state to disk.
@@ -1002,6 +1008,9 @@ class TradingAgentsGraph:
             "missing_data_complete": final_state.get("missing_data_complete", True),
             "missing_data_requires_reanalysis": final_state.get("missing_data_requires_reanalysis", False),
             "missing_data_updated_at": final_state.get("missing_data_updated_at"),
+            "evidence_records": final_state.get("evidence_records", []),
+            "evidence_sources": final_state.get("evidence_sources", []),
+            "evidence_count": final_state.get("evidence_count", 0),
             "investment_debate_state": {
                 "bull_history": final_state["investment_debate_state"]["bull_history"],
                 "bear_history": final_state["investment_debate_state"]["bear_history"],

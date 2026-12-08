@@ -35,9 +35,25 @@ def test_records_explicit_missing_items(missing_index):
     assert task["stage_label"] == "基本面"
     assert task["tool_label"] == "综合基本面"
     assert task["missing_items"] == ["ROE", "机构一致预期EPS"]
+    assert [state["field"] for state in task["field_states"]] == ["ROE", "机构一致预期EPS"]
 
     tasks = missing_data.get_missing_tasks("300476", "2026-06-03")
     assert [t["id"] for t in tasks] == [task["id"]]
+
+
+def test_records_source_and_as_of_from_tool_text(missing_index):
+    task = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={"ticker": "600519"},
+        content="数据源: 通达信\n分析日: 2026-12-08\n[数据缺失: 成交量]",
+    )
+    assert task is not None
+    assert task["source"] == "通达信"
+    assert task["as_of"] == "2026-12-08"
+    assert task["field_states"][0]["retryable"] is False
 
 
 def test_news_title_starting_with_error_is_not_recorded_as_failure(missing_index):

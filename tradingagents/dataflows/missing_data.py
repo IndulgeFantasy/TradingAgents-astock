@@ -25,6 +25,10 @@ from tradingagents.dataflows.data_quality import (
     EXPLICIT_MISSING_RE as _EXPLICIT_MISSING_RE,
     FAILURE_PATTERNS as _FAILURE_PATTERNS,
 )
+from tradingagents.dataflows.evidence import (
+    evidence_header,
+    record_tool_evidence,
+)
 from tradingagents.dataflows.utils import safe_ticker_component
 
 
@@ -280,9 +284,26 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
         markers = ["接口返回失败或空数据"]
 
     severity = "failed" if failed and not _EXPLICIT_MISSING_RE.search(text) else "partial"
+    from tradingagents.dataflows.evidence import parse_metadata
+
+    metadata = parse_metadata(text, status=status)
+    field_states = [
+        {
+            "field": item,
+            "state": "missing",
+            "severity": severity,
+            "retryable": severity == "failed",
+            "reason": _text_preview(text, limit=160),
+        }
+        for item in markers
+    ]
     return {
         "severity": severity,
         "missing_items": markers,
+        "field_states": field_states,
+        "source": metadata.get("source", ""),
+        "as_of": metadata.get("as_of", ""),
+        "revision": metadata.get("revision"),
         "message": _text_preview(text) or "工具调用没有返回可用内容",
     }
 
@@ -378,6 +399,10 @@ def record_tool_result(
             "status": "active",
             "severity": diagnosis["severity"],
             "missing_items": diagnosis["missing_items"],
+            "field_states": diagnosis.get("field_states", []),
+            "source": diagnosis.get("source", ""),
+            "as_of": diagnosis.get("as_of", ""),
+            "revision": diagnosis.get("revision"),
             "message": diagnosis["message"],
             "updated_at": now,
             "resolved_at": None,
@@ -436,7 +461,17 @@ def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str,
 
 
 def make_tool_call_recorder(stage: str):
-    """Create a ToolNode wrapper that records missing data after execution."""
+    """Create a ToolNode wrapper that records evidence and missing data."""
+
+    def _prefix(item: Any, record: dict[str, Any] | None) -> Any:
+        if record is None or not isinstance(item, ToolMessage):
+            return item
+        try:
+            return item.model_copy(
+                update={"content": evidence_header(record, content=str(item.content or ""))}
+            )
+        except Exception:
+            return item
 
     def _wrapper(request: Any, execute: Any) -> Any:
         ticker, trade_date, tool_name, args, tool_call_id = _request_context(stage, request)
@@ -452,8 +487,26 @@ def make_tool_call_recorder(stage: str):
             else None
         )
         if cached is not None and tool_call_id:
+            try:
+                record = record_tool_evidence(
+                    ticker=ticker,
+                    trade_date=trade_date,
+                    stage=stage,
+                    tool_name=tool_name,
+                    args=args,
+                    content=cached,
+                    status="success",
+                    tool_call_id=tool_call_id,
+                )
+            except Exception:
+                record = None
+            content = (
+                evidence_header(record, content=str(cached))
+                if record is not None
+                else cached
+            )
             return ToolMessage(
-                content=cached,
+                content=content,
                 name=tool_name,
                 tool_call_id=tool_call_id,
                 status="success",
@@ -461,20 +514,41 @@ def make_tool_call_recorder(stage: str):
 
         response = execute(request)
         try:
-            for item in response if isinstance(response, list) else [response]:
-                record_tool_result(
-                    ticker=ticker,
-                    trade_date=trade_date,
-                    stage=stage,
-                    tool_name=tool_name,
-                    args=args,
-                    content=getattr(item, "content", ""),
-                    status=getattr(item, "status", "success"),
-                )
+            items = response if isinstance(response, list) else [response]
+            updated = []
+            for item in items:
+                content = getattr(item, "content", "")
+                status = getattr(item, "status", "success")
+                try:
+                    record_tool_result(
+                        ticker=ticker,
+                        trade_date=trade_date,
+                        stage=stage,
+                        tool_name=tool_name,
+                        args=args,
+                        content=content,
+                        status=status,
+                    )
+                except Exception:
+                    pass
+                try:
+                    record = record_tool_evidence(
+                        ticker=ticker,
+                        trade_date=trade_date,
+                        stage=stage,
+                        tool_name=tool_name,
+                        args=args,
+                        content=content,
+                        status=status,
+                        tool_call_id=tool_call_id,
+                    )
+                except Exception:
+                    record = None
+                updated.append(_prefix(item, record))
+            return updated if isinstance(response, list) else updated[0]
         except Exception:
-            # Missing-data bookkeeping must never break the analysis graph.
-            pass
-        return response
+            # Bookkeeping must never break the analysis graph.
+            return response
 
     return _wrapper
 
