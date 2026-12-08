@@ -152,7 +152,10 @@ def run_headless(
             quick_model=quick_model,
             deep_model=deep_model,
             depth=depth,
-            checkpoint=checkpoint,
+            # Resuming an archived session should also resume its LangGraph
+            # checkpoint when one exists; a completed/cleared run simply starts
+            # fresh under the same session id.
+            checkpoint=checkpoint or bool(resume),
         )
     except (TypeError, ValueError) as exc:
         error_console.print(f"[red]{redact(exc)}[/red]")

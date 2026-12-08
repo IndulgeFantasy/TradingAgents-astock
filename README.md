@@ -283,7 +283,7 @@ tradingagents sessions list
 tradingagents sessions show <session-id> --events --json
 tradingagents sessions delete <session-id> --yes
 
-# 继续一个已有会话（ticker/date/analysts 从归档读取）
+# 继续一个已有会话（ticker/date/analysts 从归档读取；有 checkpoint 时会续跑）
 tradingagents analyze --resume <session-id> --json
 ```
 
