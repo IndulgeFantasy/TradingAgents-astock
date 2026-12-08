@@ -303,7 +303,9 @@ tradingagents analyze --resume <session-id> --json
 `~/.tradingagents/evidence/<run_id>/`，分析 JSON 只保存来源元数据。
 
 分析师还可通过 Markdown 检查清单扩展研究方法：内置在 `tradingagents/skills/`，
-用户覆盖放 `~/.tradingagents/skills/<role>.md` 或 `<role>/SKILL.md`。
+用户覆盖放 `~/.tradingagents/skills/<role>.md` 或 `<role>/SKILL.md`。需要整段替换
+分析师提示词时，把 `<role>.md` 放到 `~/.tradingagents/prompts/analysts/`（支持
+`{{current_date}}` / `{{ticker}}` 占位符）；没有文件时继续使用 Python 内置提示词。
 
 ### 5. 决策绩效统计（v0.5.2 新增）
 

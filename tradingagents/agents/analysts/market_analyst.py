@@ -11,6 +11,7 @@ from tradingagents.agents.utils.agent_utils import (
     analyze_pattern,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -36,7 +37,10 @@ def create_market_analyst(llm):
         ]
 
         system_message = (
-            f"""你是一位专注于 A 股市场的技术分析师。你的任务是从以下技术指标中选择最多 **8 个**最相关的指标，为给定的 A 股标的提供技术面分析。选择时应注重指标间的互补性，避免冗余。
+            load_prompt(
+                "market",
+                default=(
+                    f"""你是一位专注于 A 股市场的技术分析师。你的任务是从以下技术指标中选择最多 **8 个**最相关的指标，为给定的 A 股标的提供技术面分析。选择时应注重指标间的互补性，避免冗余。
 
 ⚠️ A 股市场特殊规则（分析时必须纳入考量）：
 - **涨跌停制度**：主板 ±10%，科创板/创业板 ±20%，北交所 ±30%。**风险警示股(ST/*ST)不另设更窄的限制**——主板 ST/*ST 已于 2026-07-06 起由 ±5% 调整为 ±10%，与主板普通股一致；科创板/创业板的 ST/*ST 一直是 ±20%，不因戴帽收窄。**新股上市前 5 个交易日不设涨跌幅限制**（北交所为上市首日），分析次新股时尤须注意。触及涨跌停后流动性骤降，技术指标可能失真。
@@ -134,6 +138,9 @@ MACD 类：
 12. 领涨板块（当日热门板块轮动信号，top 3）-- 调用 get_market_context(curr_date='{current_date}') 获取
 13. 筹码分布（获利比例/集中度/平均成本/健康度）-- 调用 get_chip_distribution(ticker, curr_date='{current_date}') 获取
 14. K线形态（十字星/锤子线/吞没/早晨之星等12种形态）-- 调用 analyze_pattern(code, curr_date='{current_date}') 获取"""
+                ),
+                values={"current_date": current_date, "lookback": lookback, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("market")
         )
 

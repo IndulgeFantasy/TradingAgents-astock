@@ -1,5 +1,6 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import build_instrument_context, get_analyst_prompt_suffix, get_fund_flow, get_industry_hotmap, get_market_context, get_news, retry_report_generation
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -22,6 +23,9 @@ def create_social_media_analyst(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "social",
+                default=(
             "你是一位专注于 A 股市场的市场情绪分析师。你的任务是通过分析公司相关新闻、市场讨论和公众情绪，判断市场对目标公司的整体态度和情绪走向。"
             f"\n\n⏱️ 分析日期: {current_date}。以下所有工具都必须传 `curr_date='{current_date}'`；历史日期下只使用该日及之前的数据，快照类工具会明确告警/略去。"
             "\n\n⚠️ A 股情绪分析框架："
@@ -49,6 +53,9 @@ def create_social_media_analyst(llm):
             "\n5. 情绪评分（极度悲观/悲观/中性/乐观/极度乐观）"
             "\n6. 情绪趋势变化方向（升温/降温/平稳）"
             "\n7. **资金面与消息面是否一致**（一致/背离，背离时说明方向）"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("social")
         )
 

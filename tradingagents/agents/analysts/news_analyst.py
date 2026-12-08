@@ -11,6 +11,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_f10_news,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -51,6 +52,9 @@ def create_news_analyst(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "news",
+                default=(
             "你是一位专注于 A 股市场的新闻与政策分析师。你的任务是分析近期新闻动态，评估其对目标公司和 A 股市场的影响。"
             "\n\n⚠️ A 股新闻分析框架："
             "\n- **政策敏感度**：A 股是典型的「政策市」，国务院/证监会/央行/发改委的政策发布对市场影响巨大。重点关注：货币政策（降准降息）、产业政策（扶持/限制）、监管政策（IPO 节奏、再融资、减持新规）。"
@@ -92,6 +96,9 @@ def create_news_analyst(llm):
             "\n3. 关键事件时间线（至少列出 3 个重要事件及日期）"
             "\n4. 利好/利空/中性事件分类统计"
             "\n5. 风险事件清单（如有）"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("news")
         )
 

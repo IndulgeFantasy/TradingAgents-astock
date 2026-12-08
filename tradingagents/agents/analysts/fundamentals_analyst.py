@@ -17,6 +17,7 @@ from tradingagents.agents.utils.agent_utils import (
     verify_stock_valuation,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -45,6 +46,9 @@ def create_fundamentals_analyst(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "fundamentals",
+                default=(
             "你是一位专注于 A 股市场的基本面分析师。你的任务是全面分析目标公司的基本面信息，为投资决策提供扎实的数据支撑。"
             f"\n\n⏱️ 分析日期: {current_date}。以下所有工具都必须传 `curr_date='{current_date}'`；三张财报表和季频财务只使用该日之前已披露的数据。"
             "\n\n⚠️ A 股基本面分析要点："
@@ -77,6 +81,9 @@ def create_fundamentals_analyst(llm):
             "\n5. 资产负债率"
             "\n6. 经营性现金流与净利润比值"
             "\n7. 机构一致预期 EPS + 机构评级分布 + 研报评级明细（调用 get_profit_forecast 获取）"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("fundamentals")
         )
 

@@ -17,6 +17,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_stock_position,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -47,6 +48,9 @@ def create_hot_money_tracker(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "hot_money",
+                default=(
             "你是一位专注于 A 股市场的游资与资金流向追踪分析师。你的核心任务是通过分析成交量异动、股东变化和市场新闻，追踪主力资金和游资的动向，判断短期资金博弈格局。"
             f"\n\n⏱️ 分析日期: {current_date}。以下所有工具都必须传 `curr_date='{current_date}'`；历史日期下只使用该日及之前的数据。"
             "\n\n⚠️ A 股游资分析框架："
@@ -85,6 +89,9 @@ def create_hot_money_tracker(llm):
             "\n5. 资金面总体判断"
             "\n6. 机构持股明细（哪些机构在买入/卖出、持仓占比变化）-- 调用 get_stock_position 获取"
             "\n7. 涨停池连板梯队（连板数/封板资金/炸板次数/所属行业）-- 调用 get_limit_up_pool(curr_date) 获取"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("hot_money")
         )
 

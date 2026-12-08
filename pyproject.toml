@@ -80,7 +80,7 @@ include = ["tradingagents*", "cli*", "web*"]
 
 [tool.setuptools.package-data]
 cli = ["static/*"]
-tradingagents = ["skills/*.md", "skills/*/SKILL.md"]
+tradingagents = ["skills/*.md", "skills/*/SKILL.md", "prompts/*.md", "prompts/*/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

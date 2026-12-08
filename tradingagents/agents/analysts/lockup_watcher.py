@@ -10,6 +10,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_stock_holder,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -33,6 +34,9 @@ def create_lockup_watcher(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "lockup",
+                default=(
             "你是一位专注于 A 股市场的解禁与减持监控分析师。你的核心任务是追踪目标公司的限售股解禁计划、大股东减持动态和股权结构变化，评估供给端压力对股价的影响。"
             "\n\n⚠️ A 股解禁/减持分析框架："
             "\n- **限售股类型**：首发原股东限售(IPO 后 1-3 年)、定增限售(6-18 个月)、股权激励限售、战略配售限售。不同类型的减持意愿和节奏差异很大。"
@@ -64,6 +68,9 @@ def create_lockup_watcher(llm):
             "\n5. 减持压力评级（重大压力/中等压力/轻微压力/无明显压力）"
             "\n6. 未来 3 个月潜在减持风险评估"
             "\n7. 股本历史变动及变动原因（调用 get_stock_equity_history 获取）"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("lockup")
         )
 

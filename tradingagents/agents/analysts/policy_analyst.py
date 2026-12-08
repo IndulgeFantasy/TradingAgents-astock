@@ -6,6 +6,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_news,
     retry_report_generation,
 )
+from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -25,6 +26,9 @@ def create_policy_analyst(llm):
         ]
 
         system_message = (
+            load_prompt(
+                "policy",
+                default=(
             "你是一位专注于 A 股市场的政策分析师。你的核心任务是追踪和解读影响目标公司及所在行业的政策动态，评估政策对股价的潜在影响方向和力度。"
             "\n\nA 股是全球最典型的「政策市」，政策分析是投资决策中权重最高的因子之一。"
             "\n\n⚠️ 政策分析框架："
@@ -48,6 +52,9 @@ def create_policy_analyst(llm):
             "\n3. 政策影响力度评级（强/中/弱）"
             "\n4. 政策影响时间窗口估算"
             "\n5. 政策面总体评级"
+                ),
+                values={"current_date": current_date, "ticker": state["company_of_interest"]},
+            )
             + get_analyst_prompt_suffix("policy")
         )
 
