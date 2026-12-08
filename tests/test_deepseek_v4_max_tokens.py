@@ -5,7 +5,7 @@ thinking models via capabilities.py — not as a global DEFAULT_CONFIG cap.
 See #100 review, #1204 and PR #100 boundary note.
 
 Must cover:
-1) V4 models (flash/pro/reasoner and pattern variants) get 8192
+1) V4 models (flash/pro/reasoner and pattern variants) get 16384
 2) non-V4 models keep provider default (None)
 3) V3.x not mis-matched
 4) explicit max_tokens overrides the capability default
@@ -27,21 +27,21 @@ from tradingagents.graph.trading_graph import TradingAgentsGraph
 
 @pytest.mark.unit
 class TestV4GetsMaxTokens:
-    def test_v4_exact_ids_get_8192(self):
+    def test_v4_exact_ids_get_16384(self):
         for model in ("deepseek-v4-flash", "deepseek-v4-pro", "deepseek-reasoner"):
             cap = get_capabilities(model)
             assert cap.default_max_tokens == _DEEPSEEK_V4_DEFAULT_MAX_TOKENS
 
-    def test_v4_pattern_variants_get_8192(self):
+    def test_v4_pattern_variants_get_16384(self):
         for model in ("deepseek-v4", "deepseek-v4.1", "deepseek-v4-turbo"):
             assert get_capabilities(model).default_max_tokens == _DEEPSEEK_V4_DEFAULT_MAX_TOKENS
 
-    def test_reasoner_pattern_gets_8192(self):
+    def test_reasoner_pattern_gets_16384(self):
         assert get_capabilities("deepseek-reasoner-v2").default_max_tokens == _DEEPSEEK_V4_DEFAULT_MAX_TOKENS
 
-    def test_constant_is_8192(self):
-        # Single source of truth — matches anthropic third-party fallback (#91).
-        assert _DEEPSEEK_V4_DEFAULT_MAX_TOKENS == 8192
+    def test_constant_is_16384(self):
+        # Single source of truth for the V4 output budget.
+        assert _DEEPSEEK_V4_DEFAULT_MAX_TOKENS == 16384
 
 
 @pytest.mark.unit

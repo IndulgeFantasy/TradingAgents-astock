@@ -31,6 +31,13 @@ Breaking changes within the 0.x line are called out explicitly.
 - 报告页把“数据质量”展开区明确为“报告质量审核”，缺失按钮改为“取数缺口”，避免与
   取数重试面板混淆。
 
+### 变更：默认模型与 DeepSeek V4 输出预算
+
+- Web 端新用户默认供应商改为 **OpenCode Go**，快速/深度模型默认 **DeepSeek V4 Flash**
+  （`deepseek-v4-flash`）。已保存过 LLM 配置的用户仍优先恢复自己的选择，可在侧栏切换。
+- DeepSeek V4 thinking 系的默认输出预算从 `8192` 提到 `16384`（reasoning + content 共用），
+  仍只作用于明确识别的 V4 模型；如仍截断，可用 `TRADINGAGENTS_MAX_TOKENS=32768` 覆盖。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

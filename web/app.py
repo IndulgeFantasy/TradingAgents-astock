@@ -28,7 +28,12 @@ from tradingagents.default_config import DEFAULT_CONFIG  # noqa: E402
 
 from web.components.progress_panel import render_progress  # noqa: E402
 from web.components.report_viewer import render_report  # noqa: E402
-from web.components.sidebar import render_sidebar, validate_model_selection  # noqa: E402
+from web.components.sidebar import (  # noqa: E402
+    DEFAULT_WEB_MODEL,
+    DEFAULT_WEB_PROVIDER,
+    render_sidebar,
+    validate_model_selection,
+)
 from web.history import clear_incomplete_task, extract_signal, load_analysis  # noqa: E402
 from web.progress import ProgressTracker  # noqa: E402
 from web.runner import run_analysis_in_thread  # noqa: E402
@@ -164,9 +169,9 @@ st.markdown(
 
 def _build_config() -> dict:
     config = DEFAULT_CONFIG.copy()
-    config["llm_provider"] = st.session_state.get("llm_provider", "commandcode")
-    config["deep_think_llm"] = st.session_state.get("deep_think_llm", "deepseek/deepseek-v4-flash")
-    config["quick_think_llm"] = st.session_state.get("quick_think_llm", "deepseek/deepseek-v4-flash")
+    config["llm_provider"] = st.session_state.get("llm_provider", DEFAULT_WEB_PROVIDER)
+    config["deep_think_llm"] = st.session_state.get("deep_think_llm", DEFAULT_WEB_MODEL)
+    config["quick_think_llm"] = st.session_state.get("quick_think_llm", DEFAULT_WEB_MODEL)
     # Optional third-party / proxy endpoint. Sidebar input wins, else .env BACKEND_URL.
     backend_url = (st.session_state.get("llm_base_url") or os.getenv("BACKEND_URL") or "").strip()
     config["backend_url"] = backend_url or None

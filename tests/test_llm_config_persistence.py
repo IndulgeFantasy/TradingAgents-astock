@@ -59,11 +59,11 @@ def test_load_does_not_override_in_session_choice(fake_st):
 
 
 @pytest.mark.unit
-def test_unknown_scope_or_provider_falls_back_to_first(fake_st):
+def test_unknown_scope_or_provider_falls_back_to_default(fake_st):
     sidebar._LLM_CONFIG_PATH.parent.mkdir(parents=True)
     sidebar._LLM_CONFIG_PATH.write_text(json.dumps({"llm_provider": "gone", "subscription_scope": "weird"}))
     sidebar._load_saved_llm_config()
-    assert fake_st.session_state["llm_provider_idx"] == 0
+    assert sidebar._PROVIDER_KEYS[fake_st.session_state["llm_provider_idx"]] == sidebar.DEFAULT_WEB_PROVIDER
     assert fake_st.session_state["subscription_scope_idx"] == 0
 
 

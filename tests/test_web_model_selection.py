@@ -146,6 +146,20 @@ def test_validation_of_explicit_config_passes():
 
 
 @pytest.mark.unit
+def test_web_defaults_use_opencodego_and_deepseek_v4_flash():
+    """新用户默认走 OpenCode Go + DeepSeek V4 Flash。
+
+    保存过 LLM 配置的用户仍优先恢复自己的选择；这里只锁代码里的兜底默认。
+    """
+    assert sidebar.DEFAULT_WEB_PROVIDER == "opencodego"
+    assert sidebar.DEFAULT_WEB_MODEL == "deepseek-v4-flash"
+    for mode in ("quick", "deep"):
+        options = MODEL_OPTIONS[sidebar.DEFAULT_WEB_PROVIDER][mode]
+        idx = sidebar._default_model_index(options)
+        assert options[idx][1] == sidebar.DEFAULT_WEB_MODEL
+
+
+@pytest.mark.unit
 def test_app_guards_at_the_consumption_point():
     """结构性回归：模型校验必须挂在 `start_analysis` 的**消费点**。
 

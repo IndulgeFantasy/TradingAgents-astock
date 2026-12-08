@@ -32,6 +32,11 @@ _LLM_CONFIG_PATH = Path(os.path.expanduser("~")) / ".tradingagents" / "llm_confi
 # 恢复时必须写这个索引，只写派生值 subscription_scope 会在渲染时被覆盖回默认。
 _SCOPE_VALUES = ["off", "deep", "all"]
 
+# Web 端默认供应商/模型。只影响未保存过 LLM 配置的新用户；侧栏仍可随时切换，
+# 一旦用户点过「开始分析」，选择会持久化到 ~/.tradingagents/llm_config.json 并优先恢复。
+DEFAULT_WEB_PROVIDER = "opencodego"
+DEFAULT_WEB_MODEL = "deepseek-v4-flash"
+
 # `MODEL_OPTIONS` 里每个供应商都带一条哨兵项 `("Custom model ID", "custom")`，含义是
 # "自己填模型 ID"。CLI 会就此追问输入（cli/utils.py::_select_model），Web 却把这个
 # 字符串**当成模型名直接发给 API**，于是用户拿到的是一句看不懂的服务端错误：
@@ -96,7 +101,7 @@ def _load_saved_llm_config() -> None:
     try:
         idx = _PROVIDER_KEYS.index(provider_key)
     except ValueError:
-        idx = 0
+        idx = _PROVIDER_KEYS.index(DEFAULT_WEB_PROVIDER)
     st.session_state.setdefault("llm_provider_idx", idx)
     st.session_state.setdefault("quick_model_idx", cfg.get("quick_model_idx", 0))
     st.session_state.setdefault("deep_model_idx", cfg.get("deep_model_idx", 0))
@@ -116,7 +121,7 @@ def _load_saved_llm_config() -> None:
 def _save_llm_config() -> None:
     """Persist current LLM config to disk (called before analysis)."""
     cfg = {
-        "llm_provider": st.session_state.get("llm_provider", "minimax"),
+        "llm_provider": st.session_state.get("llm_provider", DEFAULT_WEB_PROVIDER),
         "quick_model_idx": st.session_state.get("quick_model_idx", 0),
         "deep_model_idx": st.session_state.get("deep_model_idx", 0),
         "llm_base_url": st.session_state.get("llm_base_url", ""),
@@ -156,6 +161,19 @@ _PROVIDERS: list[tuple[str, str]] = [
 
 _PROVIDER_DISPLAY = [name for name, _ in _PROVIDERS]
 _PROVIDER_KEYS = [key for _, key in _PROVIDERS]
+
+
+def _default_model_index(options: list[tuple[str, str]]) -> int:
+    """Return the index of the preferred Web default model, else 0.
+
+    ``st.selectbox(index=...)`` only applies when the widget key has no saved
+    session value, so this picks the initial model without overriding a user's
+    previous choice.
+    """
+    for idx, (_, value) in enumerate(options):
+        if value == DEFAULT_WEB_MODEL:
+            return idx
+    return 0
 
 
 def _resolve_user_input(raw: str) -> tuple[str, str | None]:
@@ -264,7 +282,7 @@ def _render_llm_config() -> None:
         "LLM 供应商",
         range(len(_PROVIDERS)),
         format_func=lambda i: _PROVIDER_DISPLAY[i],
-        index=_PROVIDER_KEYS.index("commandcode"),
+        index=_PROVIDER_KEYS.index(DEFAULT_WEB_PROVIDER),
         key="llm_provider_idx",
         help="选择你配置了 API Key 的供应商",
     )
@@ -284,7 +302,7 @@ def _render_llm_config() -> None:
             "快速思考模型",
             range(len(quick_options)),
             format_func=lambda i: quick_labels[i],
-            index=0,
+            index=_default_model_index(quick_options),
             key="quick_model_idx",
             help="用于常规分析任务，速度优先",
         )
@@ -296,7 +314,7 @@ def _render_llm_config() -> None:
             "深度思考模型",
             range(len(deep_options)),
             format_func=lambda i: deep_labels[i],
-            index=0,
+            index=_default_model_index(deep_options),
             key="deep_model_idx",
             help="用于辩论/决策等需要深度推理的任务",
         )
