@@ -99,3 +99,56 @@ def test_attach_snapshot_omits_full_content(ledger):
     assert state["evidence_sources"][0]["id"] == record["id"]
     assert "content" not in state["evidence_records"][0]
     assert state["evidence_records"][0]["preview"]
+
+
+def test_evidence_content_can_be_read_back(ledger):
+    record = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="[e1] header\nfull content",
+    )
+    assert evidence.get_evidence_record("600519", "2026-12-08", "E1")["id"] == "e1"
+    assert "full content" in evidence.get_evidence_content("600519", "2026-12-08", record["id"])
+    assert evidence.get_evidence_content("600519", "2026-12-08", "e99") is None
+
+
+def test_parse_metadata_extracts_table_missing_fields():
+    metadata = evidence.parse_metadata(
+        "数据源: 东财\n分析日: 2026-12-08\n"
+        "| 字段 | 值 |\n|---|---|\n| ROE | -- |\n| PE | 12.3 |\n| EPS | 缺失 |"
+    )
+    assert metadata["source"] == "东财"
+    assert metadata["as_of"] == "2026-12-08"
+    assert [state["field"] for state in metadata["field_states"]] == ["ROE", "EPS"]
+    assert metadata["missing_items"] == ["EPS", "ROE"]
+
+
+def test_audit_report_citations_flags_uncited_numbers(ledger):
+    evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="kline",
+    )
+    audit = evidence.audit_report_citations(
+        "收盘 10.5 元 [e1]，成交额 2.3 亿，日期 2026-12-08，PE 12 倍。",
+        known_ids={"e1"},
+    )
+    assert audit["numbers"] >= 3
+    assert audit["cited_numbers"] >= 1
+    assert audit["uncited_numbers"] >= 1
+    assert 0 < audit["coverage"] < 1
+
+
+def test_audit_skips_dates_and_times(ledger):
+    audit = evidence.audit_report_citations(
+        "2026-12-08 12:30 发布，2026 年数据。",
+        known_ids={"e1"},
+    )
+    assert audit["numbers"] == 0
+    assert audit["coverage"] == 1.0

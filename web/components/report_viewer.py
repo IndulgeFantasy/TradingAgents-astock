@@ -13,7 +13,7 @@ from tradingagents.dataflows.missing_data import (
     get_missing_tasks,
     retry_missing_tasks,
 )
-from tradingagents.dataflows.evidence import source_line
+from tradingagents.dataflows.evidence import get_evidence_content, source_line
 from web.pdf_export import generate_markdown, generate_pdf
 from web.stock_display import normalize_stock_mentions, stock_display_label
 
@@ -330,6 +330,17 @@ def render_report(
                     st.markdown(f"- `{source_line(source)}`")
             if len(evidence) > 80:
                 st.caption(f"另有 {len(evidence) - 80} 条证据未显示，详见导出文件/会话归档。")
+            lookup = st.text_input(
+                "查看证据全文（输入 eN）",
+                key=f"evidence_lookup_{ticker}_{trade_date}",
+                placeholder="例: e3",
+            ).strip()
+            if lookup:
+                content = get_evidence_content(ticker, trade_date, lookup)
+                if content:
+                    st.code(content, language="text")
+                else:
+                    st.warning(f"未找到证据 {lookup}")
 
     dqs = final_state.get("data_quality_summary", "")
     if dqs:

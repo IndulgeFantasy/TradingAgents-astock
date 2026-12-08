@@ -287,19 +287,40 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
     from tradingagents.dataflows.evidence import parse_metadata
 
     metadata = parse_metadata(text, status=status)
-    field_states = [
-        {
-            "field": item,
-            "state": "missing",
-            "severity": severity,
-            "retryable": severity == "failed",
-            "reason": _text_preview(text, limit=160),
-        }
-        for item in markers
-    ]
+    field_states = []
+    seen_fields: set[str] = set()
+    for state in metadata.get("field_states", []):
+        if not isinstance(state, dict):
+            continue
+        field = str(state.get("field", "")).strip()
+        if not field or field in seen_fields:
+            continue
+        seen_fields.add(field)
+        field_states.append(
+            {
+                "field": field,
+                "state": "missing",
+                "severity": severity,
+                "retryable": severity == "failed",
+                "reason": state.get("reason") or _text_preview(text, limit=160),
+            }
+        )
+    for item in markers:
+        if item in seen_fields:
+            continue
+        seen_fields.add(item)
+        field_states.append(
+            {
+                "field": item,
+                "state": "missing",
+                "severity": severity,
+                "retryable": severity == "failed",
+                "reason": _text_preview(text, limit=160),
+            }
+        )
     return {
         "severity": severity,
-        "missing_items": markers,
+        "missing_items": sorted(set(markers) | set(metadata.get("missing_items", []))),
         "field_states": field_states,
         "source": metadata.get("source", ""),
         "as_of": metadata.get("as_of", ""),

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -56,6 +57,13 @@ def _with_content(message: BaseMessage, text: str) -> BaseMessage:
     clone = copy.copy(message)
     clone.content = text
     return clone
+
+
+def _shorten(text: str, marker: str) -> str:
+    """Keep an evidence header visible when shortening a tool result."""
+    head = text.split("\n", 1)[0]
+    prefix = f"{head}\n" if re.match(r"^\[e[1-9]\d*\]", head) else ""
+    return f"{prefix}{text[:MIN_TRUNCATED_CHARS]}{marker}"
 
 
 @dataclass(frozen=True)
@@ -109,8 +117,10 @@ class ContextBudget:
             if len(text) > MIN_TRUNCATED_CHARS:
                 result[index] = _with_content(
                     message,
-                    text[:MIN_TRUNCATED_CHARS]
-                    + "\n[older tool result shortened to fit the context window]",
+                    _shorten(
+                        text,
+                        "\n[older tool result shortened to fit the context window]",
+                    ),
                 )
 
         # Pass 2: shorten old assistant/user prose, keeping the latest human
@@ -128,8 +138,10 @@ class ContextBudget:
             if len(text) > MIN_TRUNCATED_CHARS:
                 result[index] = _with_content(
                     message,
-                    text[:MIN_TRUNCATED_CHARS]
-                    + "\n[older message shortened to fit the context window]",
+                    _shorten(
+                        text,
+                        "\n[older message shortened to fit the context window]",
+                    ),
                 )
 
         # Pass 3: the latest tool result may itself be huge.  Shorten it only
@@ -144,8 +156,10 @@ class ContextBudget:
                 if len(text) > MIN_TRUNCATED_CHARS:
                     result[index] = _with_content(
                         message,
-                        text[:MIN_TRUNCATED_CHARS]
-                        + "\n[tool result shortened to fit the context window]",
+                        _shorten(
+                            text,
+                            "\n[tool result shortened to fit the context window]",
+                        ),
                     )
 
         # Pass 4: last resort.  Keep role/tool-call structure; shorten text
@@ -160,8 +174,10 @@ class ContextBudget:
                 if len(text) > MIN_TRUNCATED_CHARS:
                     result[index] = _with_content(
                         message,
-                        text[:MIN_TRUNCATED_CHARS]
-                        + "\n[message shortened to fit the context window]",
+                        _shorten(
+                            text,
+                            "\n[message shortened to fit the context window]",
+                        ),
                     )
 
         logger.warning(

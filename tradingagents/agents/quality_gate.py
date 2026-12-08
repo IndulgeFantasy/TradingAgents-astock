@@ -3,6 +3,7 @@ from typing import Annotated
 from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.dataflows.data_quality import FAILURE_MARKERS
 from tradingagents.dataflows.evidence import (
+    audit_report_citations,
     citation_summary,
     evidence_sources,
     get_evidence,
@@ -127,9 +128,27 @@ def create_quality_gate(llm):
         for analyst_type, field in REPORT_FIELDS.items():
             reports[field] = state.get(field, "")
 
+        evidence_records = get_evidence(ticker, trade_date)
+        known_ids = {str(record.get("id", "")) for record in evidence_records}
+        audits = {
+            analyst_type: audit_report_citations(
+                reports[field], known_ids=known_ids
+            )
+            for analyst_type, field in REPORT_FIELDS.items()
+        }
+
         hard_results = {}
         for analyst_type, field in REPORT_FIELDS.items():
             grade, detail = _hard_check_report(analyst_type, reports[field])
+            audit = audits[analyst_type]
+            if (
+                grade == "A"
+                and known_ids
+                and audit["numbers"] >= 2
+                and audit["cited_numbers"] == 0
+            ):
+                grade = "B"
+                detail = f"{detail}；数字未引用证据"
             hard_results[analyst_type] = (grade, detail)
 
         hard_summary_lines = []
@@ -156,6 +175,13 @@ def create_quality_gate(llm):
             citation_lines.append(
                 f"- ⚠️ 未引用任何证据的报告: {', '.join(citations['uncited_reports'])}"
             )
+        for analyst_type, audit in audits.items():
+            if audit["numbers"] and audit["coverage"] < 1:
+                citation_lines.append(
+                    f"- {ANALYST_NAMES[analyst_type]}: 数字 {audit['numbers']} 个，"
+                    f"带证据引用 {audit['cited_numbers']} 个"
+                    f"（{audit['coverage']:.0%}）"
+                )
         if citations["evidence_count"] == 0:
             citation_lines.append("- ⚠️ 本次没有记录任何工具证据")
         citation_summary_text = "\n".join(citation_lines)

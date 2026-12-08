@@ -26,6 +26,9 @@ _EVIDENCE_LOCK = threading.RLock()
 _EVIDENCE_CACHE: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
 _CITATION_RE = re.compile(r"\[(e[1-9]\d*)\]", re.IGNORECASE)
+_NUMBER_RE = re.compile(
+    r"(?<![\w.-])(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:%|％|倍|亿|万)?(?![\w.-])"
+)
 _SOURCE_RE = re.compile(r"(?:数据源|来源|source)\s*[:：]\s*([^\n\r]{1,200})", re.IGNORECASE)
 _AS_OF_RE = re.compile(
     r"(?:分析日|数据日期|截至|报告期|as\s+of|date)\s*[:：]?\s*(\d{4}-\d{2}-\d{2})",
@@ -33,6 +36,38 @@ _AS_OF_RE = re.compile(
 )
 _REVISION_RE = re.compile(r"(最终|final|预估|preliminary|provisional)", re.IGNORECASE)
 _MAX_CONTENT = 200_000
+_MISSING_VALUES = {
+    "",
+    "--",
+    "-",
+    "—",
+    "–",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "nan",
+    "暂无",
+    "缺失",
+    "未披露",
+    "无数据",
+}
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+_FIELD_LINE_RE = re.compile(
+    r"^\s*[-*]?\s*([^:：|\n]{1,40}?)\s*[:：]\s*"
+    r"(--|—|–|-|n/a|na|none|null|nan|暂无|缺失|未披露|无数据)\s*$",
+    re.IGNORECASE,
+)
+_TABLE_HEADER_WORDS = {
+    "字段",
+    "项目",
+    "指标",
+    "名称",
+    "field",
+    "item",
+    "metric",
+    "name",
+}
 
 
 def _safe(value: str) -> str:
@@ -88,24 +123,56 @@ def reset_evidence_for_run(ticker: str, trade_date: str) -> None:
             pass
 
 
+def _is_missing_value(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return text in _MISSING_VALUES or text.startswith("数据缺失")
+
+
+def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
+    """Extract field-level missing states from explicit markers and tables."""
+    states: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(field: str, reason: str) -> None:
+        field = str(field).strip().strip("*` ")
+        if not field or field.lower() in _TABLE_HEADER_WORDS or field in seen:
+            return
+        seen.add(field)
+        states.append(
+            {
+                "field": field,
+                "state": "missing",
+                "reason": reason,
+                "retryable": status == "error",
+            }
+        )
+
+    for item in EXPLICIT_MISSING_RE.findall(text):
+        add(item, "tool reported a missing value")
+
+    for line in text.splitlines():
+        if "|" in line and not _TABLE_SEPARATOR_RE.match(line):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) >= 2 and _is_missing_value(cells[1]):
+                add(cells[0], "table cell has no value")
+            continue
+        match = _FIELD_LINE_RE.match(line)
+        if match:
+            add(match.group(1), "field has no value")
+
+    return states
+
+
 def parse_metadata(content: Any, *, status: str = "success") -> dict[str, Any]:
     text = "" if content is None else str(content)
     source_match = _SOURCE_RE.search(text)
     as_of_match = _AS_OF_RE.search(text)
     revision_match = _REVISION_RE.search(text[:2000])
-    missing = sorted({item.strip() for item in EXPLICIT_MISSING_RE.findall(text) if item.strip()})
+    field_states = _field_states_from_text(text, status=status)
+    missing = sorted({state["field"] for state in field_states})
     revision = None
     if revision_match:
         revision = "provisional" if revision_match.group(1).lower().startswith(("预估", "preliminary", "provisional")) else "final"
-    field_states = [
-        {
-            "field": item,
-            "state": "missing",
-            "reason": "tool reported a missing value",
-            "retryable": status == "error",
-        }
-        for item in missing
-    ]
     return {
         "source": source_match.group(1).strip() if source_match else "",
         "as_of": as_of_match.group(1) if as_of_match else "",
@@ -168,6 +235,23 @@ def record_tool_evidence(
 def get_evidence(ticker: str, trade_date: str) -> list[dict[str, Any]]:
     with _EVIDENCE_LOCK:
         return _load_unlocked(ticker, trade_date)
+
+
+def get_evidence_record(
+    ticker: str, trade_date: str, evidence_id: str
+) -> dict[str, Any] | None:
+    wanted = str(evidence_id).strip().lower()
+    for record in get_evidence(ticker, trade_date):
+        if str(record.get("id", "")).lower() == wanted:
+            return record
+    return None
+
+
+def get_evidence_content(
+    ticker: str, trade_date: str, evidence_id: str
+) -> str | None:
+    record = get_evidence_record(ticker, trade_date, evidence_id)
+    return str(record.get("content")) if record and record.get("content") is not None else None
 
 
 def evidence_sources(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -253,6 +337,50 @@ def evidence_header(record: dict[str, Any], *, content: str) -> str:
 
 def citation_ids(text: str) -> list[str]:
     return list(dict.fromkeys(match.group(1).lower() for match in _CITATION_RE.finditer(text or "")))
+
+
+def _looks_like_date_or_time(text: str, start: int, end: int, token: str) -> bool:
+    prev = text[start - 1] if start > 0 else ""
+    nxt = text[end] if end < len(text) else ""
+    tail = text[end: end + 3]
+    if prev in "-/.:" or nxt in "-/.:":
+        return True
+    if token.isdigit() and len(token) == 4 and 1900 <= int(token) <= 2100:
+        if prev == "年" or "年" in tail:
+            return True
+    return False
+
+
+def audit_report_citations(
+    text: str,
+    *,
+    known_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Check whether numeric claims are followed/preceded by a known evidence id."""
+    known = {str(item).lower() for item in (known_ids or ())}
+    numbers = 0
+    cited = 0
+    uncited: list[str] = []
+    for match in _NUMBER_RE.finditer(text or ""):
+        token = match.group(0)
+        if _looks_like_date_or_time(text, match.start(), match.end(), token):
+            continue
+        numbers += 1
+        after = text[match.end(): min(len(text), match.end() + 70)]
+        ids = [item.lower() for item in _CITATION_RE.findall(after)]
+        valid = any(item in known for item in ids) if known else bool(ids)
+        if valid:
+            cited += 1
+        elif len(uncited) < 5:
+            snippet = re.sub(r"\s+", " ", text[max(0, match.start() - 30): match.end() + 30]).strip()
+            uncited.append(snippet[:160])
+    return {
+        "numbers": numbers,
+        "cited_numbers": cited,
+        "uncited_numbers": numbers - cited,
+        "coverage": (cited / numbers) if numbers else 1.0,
+        "uncited_samples": uncited,
+    }
 
 
 def citation_summary(ticker: str, trade_date: str, reports: dict[str, str]) -> dict[str, Any]:

@@ -34,8 +34,8 @@ def test_records_explicit_missing_items(missing_index):
     assert task["ticker"] == "300476"
     assert task["stage_label"] == "基本面"
     assert task["tool_label"] == "综合基本面"
-    assert task["missing_items"] == ["ROE", "机构一致预期EPS"]
-    assert [state["field"] for state in task["field_states"]] == ["ROE", "机构一致预期EPS"]
+    assert task["missing_items"] == ["EPS", "ROE", "机构一致预期EPS"]
+    assert [state["field"] for state in task["field_states"]] == ["ROE", "机构一致预期EPS", "EPS"]
 
     tasks = missing_data.get_missing_tasks("300476", "2026-06-03")
     assert [t["id"] for t in tasks] == [task["id"]]

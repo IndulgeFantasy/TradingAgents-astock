@@ -50,6 +50,18 @@ def test_budget_shortens_old_tool_outputs_without_dropping_messages():
     assert len(messages[3].content) == len("tool data " * 1000)
 
 
+def test_budget_keeps_evidence_header_when_shortening():
+    budget = ContextBudget(context_window=1_200, max_output_tokens=200, reserve_tokens=100)
+    messages = [
+        SystemMessage(content="system"),
+        ToolMessage(content="[e7] get_stock_kline_full | as of 2026-12-08\n" + "data " * 1000, tool_call_id="c1"),
+        HumanMessage(content="latest"),
+    ]
+    fitted = budget.fit_messages(messages)
+    assert fitted[1].content.startswith("[e7] get_stock_kline_full")
+    assert "shortened" in fitted[1].content
+
+
 def test_budget_without_window_returns_input_unchanged():
     budget = ContextBudget(context_window=None)
     messages = _messages()
