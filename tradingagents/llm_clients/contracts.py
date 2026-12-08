@@ -1,0 +1,107 @@
+"""Provider-neutral contracts for the model adapter layer.
+
+The LangChain chat-model classes stay the execution engine; these types give
+callers one vocabulary for failures, usage and capabilities so they do not
+have to import every provider SDK.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Optional
+
+
+class ModelErrorKind(str, Enum):
+    AUTH = "auth"
+    RATE_LIMITED = "rate_limited"
+    CONTEXT = "context"
+    QUOTA = "quota"
+    INVALID_REQUEST = "invalid_request"
+    PROVIDER = "provider"
+    ABORTED = "aborted"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class ModelError:
+    kind: ModelErrorKind
+    message: str
+    provider: str = ""
+    model: str = ""
+    status_code: Optional[int] = None
+    retryable: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind.value,
+            "message": self.message,
+            "provider": self.provider,
+            "model": self.model,
+            "status_code": self.status_code,
+            "retryable": self.retryable,
+        }
+
+
+class ModelInvocationError(RuntimeError):
+    """A normalized model failure that keeps the original exception chained."""
+
+    def __init__(self, error: ModelError, original: BaseException | None = None):
+        super().__init__(error.message)
+        self.error = error
+        self.original = original
+
+
+@dataclass
+class ModelUsage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    def add(self, other: "ModelUsage") -> None:
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.reasoning_tokens += other.reasoning_tokens
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cache_write_tokens += other.cache_write_tokens
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+        }
+
+    @classmethod
+    def from_message(cls, message: Any) -> "ModelUsage":
+        metadata = getattr(message, "usage_metadata", None) or {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        return cls(
+            input_tokens=int(metadata.get("input_tokens") or 0),
+            output_tokens=int(metadata.get("output_tokens") or 0),
+            reasoning_tokens=int(metadata.get("reasoning_tokens") or 0),
+            cache_read_tokens=int(metadata.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(metadata.get("cache_write_tokens") or 0),
+        )
+
+
+@dataclass(frozen=True)
+class ModelDescriptor:
+    """What a runtime knows about its provider/model without calling it."""
+
+    provider: str
+    model: str
+    base_url: Optional[str] = None
+    context_window: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+    supports_tools: bool = True
+    supports_structured_output: bool = True
+    supports_streaming: bool = True
+    supports_reasoning: bool = False
+    supports_replay: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)

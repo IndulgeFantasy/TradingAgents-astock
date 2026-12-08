@@ -33,6 +33,13 @@ class ModelCapabilities:
     requires_reasoning_content_roundtrip: bool = False
     supports_reasoning_split: bool = False
     default_max_tokens: Optional[int] = None
+    # Provider-neutral metadata.  Context windows live in registry.py so there
+    # is one place to correct a number; these flags describe behaviour.
+    supports_streaming: bool = True
+    supports_reasoning: bool = False
+    supports_replay: bool = False
+    supports_parallel_tool_calls: bool = True
+    supports_structured_output: bool = True
 
 
 # DeepSeek V4 thinking 系的默认输出预算（reasoning + content 共用）。
@@ -52,6 +59,8 @@ _DEEPSEEK_THINKING = ModelCapabilities(
     preferred_structured_method="function_calling",
     requires_reasoning_content_roundtrip=True,
     default_max_tokens=_DEEPSEEK_V4_DEFAULT_MAX_TOKENS,
+    supports_reasoning=True,
+    supports_replay=True,
 )
 
 _DEEPSEEK_CHAT = ModelCapabilities(
@@ -67,6 +76,7 @@ _MINIMAX_THINKING = ModelCapabilities(
     supports_json_schema=False,
     preferred_structured_method="function_calling",
     supports_reasoning_split=True,
+    supports_reasoning=True,
 )
 
 _DEFAULT = ModelCapabilities(

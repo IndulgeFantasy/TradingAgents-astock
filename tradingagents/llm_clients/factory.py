@@ -2,16 +2,14 @@ from typing import Optional
 import os
 
 from .base_client import BaseLLMClient
+from .registry import OPENAI_COMPATIBLE_PROVIDERS, get_provider_spec
 
 # Providers that use the OpenAI-compatible chat completions API.
 # "openai_compatible" is the generic pass-through for any relay/gateway that
 # speaks the OpenAI Chat Completions API (9Router, AI Router, self-hosted
 # proxies, …): the user supplies base_url + model + a generic API key, with no
 # hard-coded vendor defaults (#77 / #81).
-_OPENAI_COMPATIBLE = (
-    "openai", "xai", "deepseek", "qwen", "glm", "ollama", "openrouter", "minimax",
-    "volcengine", "opencodego", "commandcode", "openai_compatible",
-)
+_OPENAI_COMPATIBLE = OPENAI_COMPATIBLE_PROVIDERS
 
 # 全局默认单次回复输出上限（max output tokens）。模型可能只支持更小值，
 # 但 32000 足够覆盖完整分析报告，避免"报告写到一半被掐断"（#91）。
@@ -77,23 +75,25 @@ def create_llm_client(
     # 报告长一点就被静默截断。
     kwargs.setdefault("max_tokens", _resolve_default_max_tokens(model))
 
-    if provider_lower in _OPENAI_COMPATIBLE:
+    spec = get_provider_spec(provider_lower)
+
+    if spec.kind == "openai_compatible":
         from .openai_client import OpenAIClient
         return OpenAIClient(model, base_url, provider=provider_lower, **kwargs)
 
-    if provider_lower == "anthropic":
+    if spec.kind == "anthropic":
         from .anthropic_client import AnthropicClient
         return AnthropicClient(model, base_url, **kwargs)
 
-    if provider_lower == "claude_agent_sdk":
+    if spec.kind == "claude_agent_sdk":
         from .claude_agent_sdk_client import ClaudeAgentSDKClient
         return ClaudeAgentSDKClient(model, base_url, **kwargs)
 
-    if provider_lower == "google":
+    if spec.kind == "google":
         from .google_client import GoogleClient
         return GoogleClient(model, base_url, **kwargs)
 
-    if provider_lower == "azure":
+    if spec.kind == "azure":
         from .azure_client import AzureOpenAIClient
         return AzureOpenAIClient(model, base_url, **kwargs)
 

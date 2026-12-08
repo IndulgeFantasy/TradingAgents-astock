@@ -14,6 +14,7 @@ from openai import (
 
 from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
 from .capabilities import get_capabilities
+from .registry import PROVIDER_SPECS
 from .validators import validate_model
 
 logger = logging.getLogger(__name__)
@@ -226,18 +227,12 @@ _PASSTHROUGH_KWARGS = (
     "stream_usage",
 )
 
-# Provider base URLs and API key env vars
+# Provider base URLs and API key env vars, derived from the shared registry so
+# the CLI, Web and client cannot drift onto different endpoints.
 _PROVIDER_CONFIG = {
-    "xai": ("https://api.x.ai/v1", "XAI_API_KEY"),
-    "deepseek": ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
-    "qwen": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "DASHSCOPE_API_KEY"),
-    "glm": ("https://open.bigmodel.cn/api/paas/v4/", "ZHIPU_API_KEY"),
-    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
-    "ollama": ("http://localhost:11434/v1", None),
-    "minimax": ("https://api.minimax.chat/v1", "MINIMAX_API_KEY"),
-    "volcengine": ("https://ark.cn-beijing.volces.com/api/coding/v3", "VOLCENGINE_API_KEY"),
-    "opencodego": ("https://opencode.ai/zen/go/v1", "OPENCODEGO_API_KEY"),
-    "commandcode": ("https://api.commandcode.ai/provider/v1", "COMMANDCODE_API_KEY"),
+    name: (spec.default_base_url, spec.env_key)
+    for name, spec in PROVIDER_SPECS.items()
+    if spec.kind == "openai_compatible" and spec.default_base_url
 }
 
 

@@ -11,11 +11,12 @@ logger = logging.getLogger(__name__)
 
 from langgraph.prebuilt import ToolNode
 
-from tradingagents.llm_clients import create_llm_client
+from tradingagents.llm_clients import ModelRuntime, create_llm_client
 
 from tradingagents.agents import *
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import TradingMemoryLog
+from tradingagents.config_validation import validate_config
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.agents.utils.agent_states import (
     AgentState,
@@ -72,7 +73,7 @@ from tradingagents.agents.utils.agent_utils import (
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
-from .setup import ROLE_KEYS, GraphSetup
+from .setup import DEEP_ROLES, ROLE_KEYS, GraphSetup
 from .propagation import Propagator
 from .reflection import Reflector
 from .signal_processing import SignalProcessor
@@ -206,6 +207,10 @@ class TradingAgentsGraph:
         """
         self.debug = debug
         self.config = merge_config(config)
+        self.config_issues = validate_config(self.config)
+        for issue in self.config_issues:
+            log = logger.error if issue.severity == "error" else logger.warning
+            log("config %s: %s", issue.field, issue.message)
         self.callbacks = callbacks or []
 
         # Update the interface's config
@@ -323,10 +328,34 @@ class TradingAgentsGraph:
         self.deep_thinking_llm = deep_client.get_llm()
         self.quick_thinking_llm = quick_client.get_llm()
 
+        # Normalized runtime metadata for new callers (CLI --json, smoke,
+        # future budget/compaction code).  Agents still receive the LangChain
+        # model below, so bind_tools / with_structured_output / ToolNode keep
+        # working exactly as before.
+        self.deep_runtime = ModelRuntime.from_client(
+            deep_client,
+            provider="claude_agent_sdk" if deep_on else self.config["llm_provider"],
+            model=self.config["agent_sdk_model"] if deep_on else self.config["deep_think_llm"],
+            base_url=self.config.get("backend_url"),
+            langchain_model=self.deep_thinking_llm,
+        )
+        self.quick_runtime = ModelRuntime.from_client(
+            quick_client,
+            provider="claude_agent_sdk" if quick_on else self.config["llm_provider"],
+            model=self.config["agent_sdk_quick_model"] if quick_on else self.config["quick_think_llm"],
+            base_url=self.config.get("backend_url"),
+            langchain_model=self.quick_thinking_llm,
+        )
+        self.model_runtimes = {
+            "deep": self.deep_runtime,
+            "quick": self.quick_runtime,
+        }
+
         # 可选：给单个角色指定模型（#39）。不配 = 完全维持 quick/deep 两档的原行为。
         self.role_llms = self._build_role_llms(
             llm_kwargs, deep_on or quick_on, selected_analysts
         )
+        self.role_runtimes = self._build_role_runtimes()
 
         self.memory_log = TradingMemoryLog(self.config)
 
@@ -475,6 +504,50 @@ class TradingAgentsGraph:
             len(resolved), len(cache),
         )
         return resolved
+
+    def _build_role_runtimes(self) -> Dict[str, ModelRuntime]:
+        """Wrap already-built role LLMs with provider/model metadata.
+
+        ``_build_role_llms`` deliberately returns plain LangChain models so
+        existing graph code and tests stay unchanged.  This method only adds
+        the normalized descriptor; it never calls ``get_llm`` again.
+        """
+        role_llms = getattr(self, "role_llms", None) or {}
+        if not role_llms:
+            return {}
+        specs = self.config.get("role_llms") or {}
+        main_provider = str(self.config.get("llm_provider") or "").strip().lower()
+        runtimes: Dict[str, ModelRuntime] = {}
+        for role, llm in role_llms.items():
+            spec = specs.get(role) or {}
+            provider = str(spec.get("provider") or self.config.get("llm_provider") or "").strip().lower()
+            model = str(spec.get("model") or "")
+            if not provider or not model:
+                continue
+            if "backend_url" in spec:
+                base_url = spec.get("backend_url")
+            elif provider == main_provider:
+                base_url = self.config.get("backend_url")
+            else:
+                base_url = None
+            try:
+                runtimes[role] = ModelRuntime.from_client(
+                    None,  # metadata-only; the LangChain model is supplied below
+                    provider=provider,
+                    model=model,
+                    base_url=base_url,
+                    langchain_model=llm,
+                )
+            except Exception as exc:  # noqa: BLE001 - metadata must not block startup
+                logger.debug("Could not build runtime descriptor for role %s: %s", role, exc)
+        return runtimes
+
+    def runtime_for(self, role: str) -> ModelRuntime:
+        """Return the normalized runtime for a role (falls back to quick/deep)."""
+        role_runtimes = getattr(self, "role_runtimes", None) or {}
+        if role in role_runtimes:
+            return role_runtimes[role]
+        return self.model_runtimes["deep" if role in DEEP_ROLES else "quick"]
 
     def _resilience_kwargs(self, target_provider: Any) -> Dict[str, Any]:
         """超时与重试参数 —— 按**目标 provider** 算，而不是按 `llm_provider`。

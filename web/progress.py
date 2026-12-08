@@ -7,24 +7,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.analysis_stages import PIPELINE_STAGES as _PIPELINE_STAGES
 
 
-PIPELINE_STAGES: list[dict[str, str]] = [
-    {
-        "id": s["id"],
-        "name": s["stage_name"],
-        "icon": s["icon"],
-        "report_key": s["report_key"],
-    }
-    for s in ANALYST_STAGES
-] + [
-    {"id": "quality_gate", "name": "质量门控", "icon": "✅", "report_key": "data_quality_summary"},
-    {"id": "debate", "name": "多空辩论", "icon": "⚔️", "report_key": "investment_plan"},
-    {"id": "trader", "name": "交易决策", "icon": "💹", "report_key": "trader_investment_plan"},
-    {"id": "risk", "name": "风控评估", "icon": "🛡️", "report_key": "risk_debate_state"},
-    {"id": "pm", "name": "最终决策", "icon": "👔", "report_key": "final_trade_decision"},
-]
+PIPELINE_STAGES: list[dict[str, str]] = [dict(s) for s in _PIPELINE_STAGES]
 
 STAGE_IDS = [s["id"] for s in PIPELINE_STAGES]
 
@@ -35,6 +21,7 @@ class ProgressTracker:
 
     ticker: str = ""
     trade_date: str = ""
+    session_id: str = ""
     start_time: float = field(default_factory=time.time)
 
     is_running: bool = False

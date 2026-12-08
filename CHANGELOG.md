@@ -38,6 +38,24 @@ Breaking changes within the 0.x line are called out explicitly.
 - DeepSeek V4 thinking 系的默认输出预算从 `8192` 提到 `16384`（reasoning + content 共用），
   仍只作用于明确识别的 V4 模型；如仍截断，可用 `TRADINGAGENTS_MAX_TOKENS=32768` 覆盖。
 
+### 新增：事件协议、会话归档、模型适配层与 CI smoke
+
+- `tradingagents/events.py`：版本化 JSON 事件（`v/seq/ts/session/type/payload`）和阶段
+  检测；CLI `--json` 与 Web 后台分析共用同一套事件。
+- `tradingagents/sessions.py`：append-only 会话归档（`~/.tradingagents/sessions/*.jsonl`），
+  支持 `sessions list/show/delete` 和 `analyze --resume`；归档自动剔除密钥字段。
+- `cli/headless.py`：无头运行 `analyze --ticker/--date/--analysts/--depth/--json`，
+  支持 `--provider/--model/--quick-model/--deep-model`、`--session-id` 和 `--resume`。
+- `tradingagents/llm_clients/contracts.py` / `errors.py` / `registry.py` / `runtime.py`：
+  统一模型错误分类、provider 注册表、上下文窗口和 `ModelRuntime` 薄适配层；现有
+  LangChain `bind_tools` / `with_structured_output` / ToolNode 行为不变。
+- `tradingagents/utils/redaction.py`：日志、事件和错误消息统一脱敏；日志 handler 改用
+  `RedactingFormatter`。
+- `tradingagents/config_validation.py`：字段级配置校验，错误只报字段不报值；
+  `TradingAgentsGraph` 启动时记录问题，无头模式遇到 error 会以退出码 2 结束。
+- `.github/workflows/ci.yml` + `scripts/smoke_stub_provider.py`：CI 跑全量测试，并用
+  本地 stub OpenAI-compatible server 真实走一遍 invoke/stream/usage/错误分类。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

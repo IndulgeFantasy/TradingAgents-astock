@@ -83,3 +83,52 @@ ANALYST_STAGE_BY_ID: dict[str, dict[str, Any]] = {s["id"]: s for s in ANALYST_ST
 REPORT_KEY_TO_ANALYST: dict[str, dict[str, Any]] = {
     s["report_key"]: s for s in ANALYST_STAGES
 }
+
+# The full pipeline shown by the Web progress panel, the CLI event stream and
+# the session archive. Analyst stages come from ANALYST_STAGES; the five fixed
+# stages stay here so every consumer agrees on ids and labels.
+PIPELINE_STAGES: tuple[dict[str, str], ...] = tuple(
+    {
+        "id": s["id"],
+        "name": s["stage_name"],
+        "icon": s["icon"],
+        "report_key": s["report_key"],
+    }
+    for s in ANALYST_STAGES
+) + (
+    {
+        "id": "quality_gate",
+        "name": "质量门控",
+        "icon": "✅",
+        "report_key": "data_quality_summary",
+    },
+    {
+        "id": "debate",
+        "name": "多空辩论",
+        "icon": "⚔️",
+        "report_key": "investment_plan",
+    },
+    {
+        "id": "trader",
+        "name": "交易决策",
+        "icon": "💹",
+        "report_key": "trader_investment_plan",
+    },
+    {
+        "id": "risk",
+        "name": "风控评估",
+        "icon": "🛡️",
+        "report_key": "risk_debate_state",
+    },
+    {
+        "id": "pm",
+        "name": "最终决策",
+        "icon": "👔",
+        "report_key": "final_trade_decision",
+    },
+)
+
+PIPELINE_STAGE_IDS: tuple[str, ...] = tuple(s["id"] for s in PIPELINE_STAGES)
+PIPELINE_STAGE_BY_ID: dict[str, dict[str, str]] = {
+    s["id"]: s for s in PIPELINE_STAGES
+}

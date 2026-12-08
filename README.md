@@ -266,6 +266,33 @@ tradingagents performance     # 决策绩效统计（见下）
 tradingagents --help          # 查看所有选项
 ```
 
+#### 无头运行、JSON 事件与会话归档
+
+适合批量、CI、上层 agent 编排：
+
+```bash
+# 一条命令跑完，stdout 只输出 JSONL 事件（日志走 stderr）
+tradingagents analyze --ticker 600519 --date 2026-12-08 --json
+
+# 指定分析师、模型和辩论轮数
+tradingagents analyze --ticker 600519 --analysts market,news,fundamentals \
+  --provider opencodego --model deepseek-v4-flash --depth 2
+
+# 会话归档：列表 / 查看 / 删除
+tradingagents sessions list
+tradingagents sessions show <session-id> --events --json
+tradingagents sessions delete <session-id> --yes
+
+# 继续一个已有会话（ticker/date/analysts 从归档读取）
+tradingagents analyze --resume <session-id> --json
+```
+
+事件是版本化 JSON 信封：`v / seq / ts / session / type / payload`，包括
+`analysis.started`、`stage.started`、`stage.completed`、`llm.usage`、
+`analysis.completed`、`analysis.failed`、`analysis.cancelled`。Web UI 的后台分析
+也会写入同一份会话归档。CLI 退出码：`0` 成功、`1` 失败、`2` 参数/配置错误、
+`130` 取消。
+
 ### 5. 决策绩效统计（v0.5.2 新增）
 
 想知道**这套流程过往的判断准不准**，跑：

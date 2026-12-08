@@ -44,6 +44,9 @@ app = typer.Typer(
     add_completion=True,  # Enable shell completion
 )
 
+sessions_app = typer.Typer(help="Inspect and manage archived analysis sessions.")
+app.add_typer(sessions_app, name="sessions")
+
 
 # Create a deque to store recent messages with a maximum length
 class MessageBuffer:
@@ -1288,7 +1291,21 @@ def _default(
     """
     if ctx.invoked_subcommand is not None:
         return
-    analyze(checkpoint=checkpoint, clear_checkpoints=clear_checkpoints)
+    analyze(
+        checkpoint=checkpoint,
+        clear_checkpoints=clear_checkpoints,
+        ticker=None,
+        trade_date=None,
+        analysts=None,
+        depth=1,
+        provider=None,
+        model=None,
+        quick_model=None,
+        deep_model=None,
+        json_out=False,
+        session_id=None,
+        resume=None,
+    )
 
 
 @app.command()
@@ -1303,12 +1320,78 @@ def analyze(
         "--clear-checkpoints",
         help="Delete all saved checkpoints before running (force fresh start).",
     ),
+    ticker: Optional[str] = typer.Option(
+        None,
+        "--ticker",
+        help="Run without prompts for this ticker (implies headless).",
+    ),
+    trade_date: Optional[str] = typer.Option(
+        None,
+        "--date",
+        help="Analysis date (YYYY-MM-DD); defaults to today in headless mode.",
+    ),
+    analysts: Optional[str] = typer.Option(
+        None,
+        "--analysts",
+        help="Comma-separated analysts; defaults to all seven.",
+    ),
+    depth: int = typer.Option(1, "--depth", min=1, help="Debate rounds (>=1)."),
+    provider: Optional[str] = typer.Option(
+        None, "--provider", help="LLM provider for this run."
+    ),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="Use one model for both quick and deep nodes."
+    ),
+    quick_model: Optional[str] = typer.Option(
+        None, "--quick-model", help="Override the quick-thinking model."
+    ),
+    deep_model: Optional[str] = typer.Option(
+        None, "--deep-model", help="Override the deep-thinking model."
+    ),
+    json_out: bool = typer.Option(
+        False, "--json", help="Emit versioned JSONL events on stdout."
+    ),
+    session_id: Optional[str] = typer.Option(
+        None, "--session-id", help="Continue an existing session archive."
+    ),
+    resume: Optional[str] = typer.Option(
+        None, "--resume", help="Resume a session by id (ticker/date/analysts come from it)."
+    ),
 ):
     if clear_checkpoints:
         from tradingagents.graph.checkpointer import clear_all_checkpoints
         n = clear_all_checkpoints(DEFAULT_CONFIG["data_cache_dir"])
         console.print(f"[yellow]Cleared {n} checkpoint(s).[/yellow]")
-    run_analysis(checkpoint=checkpoint)
+
+    headless = any(
+        value is not None
+        for value in (ticker, trade_date, analysts, provider, model, quick_model, deep_model, session_id, resume)
+    ) or json_out
+    if not headless:
+        run_analysis(checkpoint=checkpoint)
+        return
+
+    if json_out and not (ticker or resume or session_id):
+        raise typer.BadParameter("--json requires --ticker, --session-id or --resume")
+
+    from cli.headless import run_headless
+
+    code = run_headless(
+        ticker=ticker,
+        trade_date=trade_date,
+        analysts=analysts,
+        depth=depth,
+        provider=provider,
+        model=model,
+        quick_model=quick_model,
+        deep_model=deep_model,
+        json_mode=json_out,
+        checkpoint=checkpoint,
+        session_id=session_id,
+        resume=resume,
+    )
+    if code:
+        raise typer.Exit(code=code)
 
 
 @app.command()
@@ -1332,6 +1415,93 @@ def performance(
         console.print_json(_json.dumps(summary, ensure_ascii=False))
         return
     console.print(Markdown(format_report(summary)))
+
+
+@sessions_app.command("list")
+def sessions_list(
+    limit: int = typer.Option(20, "--limit", min=1, help="Maximum sessions to show."),
+    json_out: bool = typer.Option(False, "--json", help="Print JSON instead of a table."),
+):
+    """List archived sessions, newest first."""
+    import json as _json
+
+    from tradingagents.sessions import SessionStore
+
+    entries = SessionStore().list(limit=limit)
+    if json_out:
+        console.print_json(_json.dumps(entries, ensure_ascii=False))
+        return
+    if not entries:
+        console.print("[dim]No archived sessions yet.[/dim]")
+        return
+    table = Table(title="Archived sessions", box=box.SIMPLE)
+    table.add_column("Session", style="cyan", no_wrap=True)
+    table.add_column("Ticker")
+    table.add_column("Date")
+    table.add_column("Status")
+    table.add_column("Events", justify="right")
+    table.add_column("Updated")
+    for entry in entries:
+        table.add_row(
+            str(entry.get("id", "")),
+            str(entry.get("ticker", "")),
+            str(entry.get("trade_date", "")),
+            str(entry.get("status", "")),
+            str(entry.get("events", 0)),
+            str(entry.get("updated_at", "")),
+        )
+    console.print(table)
+
+
+@sessions_app.command("show")
+def sessions_show(
+    session_id: str = typer.Argument(..., help="Session id."),
+    events: bool = typer.Option(False, "--events", help="Include every event."),
+    json_out: bool = typer.Option(False, "--json", help="Print JSON."),
+):
+    """Show one archived session."""
+    import json as _json
+
+    from tradingagents.sessions import SessionStore
+
+    store = SessionStore()
+    summary = store.summary(session_id)
+    if summary is None:
+        console.print(f"[red]Session not found: {session_id}[/red]")
+        raise typer.Exit(code=1)
+    payload = dict(summary)
+    if events:
+        payload["event_log"] = store.load(session_id)
+    if json_out:
+        console.print_json(_json.dumps(payload, ensure_ascii=False))
+        return
+    console.print(f"[bold]{summary['id']}[/bold]")
+    console.print(
+        f"{summary.get('ticker', '')} {summary.get('trade_date', '')} "
+        f"| {summary.get('status', '')} | {summary.get('events', 0)} events"
+    )
+    console.print(f"[dim]{summary.get('path', '')}[/dim]")
+    if events:
+        for event in payload["event_log"]:
+            console.print(
+                f"[dim]{event.get('seq', '')}[/dim] {event.get('type', '')}"
+            )
+
+
+@sessions_app.command("delete")
+def sessions_delete(
+    session_id: str = typer.Argument(..., help="Session id."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+):
+    """Delete one session archive (checkpoints are separate)."""
+    from tradingagents.sessions import SessionStore
+
+    if not yes and not typer.confirm(f"Delete session {session_id}?"):
+        raise typer.Exit(code=0)
+    if not SessionStore().delete(session_id):
+        console.print(f"[red]Session not found: {session_id}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]Deleted {session_id}[/green]")
 
 
 if __name__ == "__main__":

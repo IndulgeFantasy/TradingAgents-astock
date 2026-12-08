@@ -12,6 +12,8 @@ import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from tradingagents.utils.redaction import RedactingFormatter
+
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 _MAX_BYTES = 10 * 1024 * 1024
 _BACKUP_COUNT = 5
@@ -60,7 +62,7 @@ def setup_file_logging(
         handler = RotatingFileHandler(
             log_path, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT, encoding="utf-8"
         )
-        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        handler.setFormatter(RedactingFormatter(_LOG_FORMAT))
         root.addHandler(handler)
     # 终端输出 (stderr): 与文件同级双输出, 便于排查。
     # 注意: FileHandler 是 StreamHandler 的子类, 必须排除它,
@@ -71,7 +73,7 @@ def setup_file_logging(
         for h in root.handlers
     ):
         stream = logging.StreamHandler()
-        stream.setFormatter(logging.Formatter(_LOG_FORMAT))
+        stream.setFormatter(RedactingFormatter(_LOG_FORMAT))
         root.addHandler(stream)
     root.setLevel(level)
     return log_path
