@@ -66,23 +66,40 @@ _PROVIDER_MARKERS = (
     "504",
 )
 _ABORT_MARKERS = ("cancelled", "canceled", "aborted")
-_RETRYABLE_NAMES = (
-    "ratelimiterror",
-    "apiconnectionerror",
-    "apitimeouterror",
-    "internalservererror",
-    "serviceunavailableerror",
-    "timeout",
-    "connection",
-)
 _AUTH_NAMES = (
     "authenticationerror",
     "permissiondeniederror",
     "permissionerror",
+    "permissiondenied",
+    "unauthenticated",
     "unauthorized",
 )
-_QUOTA_NAMES = ("quotaexceedederror", "insufficientquotaerror")
-_INVALID_NAMES = ("badrequesterror", "invalidrequesterror", "unprocessableentity")
+_QUOTA_NAMES = (
+    "quotaexceedederror",
+    "insufficientquotaerror",
+    "quotaexceeded",
+)
+_INVALID_NAMES = (
+    "badrequesterror",
+    "invalidrequesterror",
+    "invalidargument",
+    "failedprecondition",
+    "unprocessableentity",
+)
+_RATE_NAMES = (
+    "ratelimiterror",
+    "resourceexhausted",
+    "toomanyrequests",
+)
+_PROVIDER_NAMES = (
+    "internalservererror",
+    "serviceunavailableerror",
+    "serviceunavailable",
+    "unavailable",
+    "deadlineexceeded",
+    "apiconnectionerror",
+    "apitimeouterror",
+)
 
 
 def _status_code(exc: BaseException) -> int | None:
@@ -129,7 +146,7 @@ def classify_exception(
     elif name in _QUOTA_NAMES or _contains(message, _QUOTA_MARKERS):
         kind = ModelErrorKind.QUOTA
         retryable = False
-    elif status == 429 or name == "ratelimiterror" or _contains(message, _RATE_MARKERS):
+    elif status == 429 or name in _RATE_NAMES or _contains(message, _RATE_MARKERS):
         kind = ModelErrorKind.RATE_LIMITED
         retryable = True
     elif _contains(message, _ABORT_MARKERS):
@@ -141,7 +158,7 @@ def classify_exception(
     elif status in (408, 409, 425) or (status is not None and status >= 500):
         kind = ModelErrorKind.PROVIDER
         retryable = True
-    elif name in _RETRYABLE_NAMES:
+    elif name in _PROVIDER_NAMES:
         kind = ModelErrorKind.PROVIDER
         retryable = True
     elif status in (400, 404, 405, 415, 422) or name in _INVALID_NAMES:

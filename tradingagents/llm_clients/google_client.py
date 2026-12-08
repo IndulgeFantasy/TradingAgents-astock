@@ -20,6 +20,7 @@ except ImportError as exc:  # pragma: no cover - depends on optional install
     ) from exc
 
 from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
+from .reasoning import capture_reasoning
 from .validators import validate_model
 
 
@@ -33,7 +34,7 @@ class NormalizedChatGoogleGenerativeAI(ChatGoogleGenerativeAI):
     def invoke(self, input, config=None, **kwargs):
         response = super().invoke(input, config, **kwargs)
         warn_if_truncated(response, self.model)
-        return normalize_content(response)
+        return normalize_content(capture_reasoning(response))
 
 
 class GoogleClient(BaseLLMClient):

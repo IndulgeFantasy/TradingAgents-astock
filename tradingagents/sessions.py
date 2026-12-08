@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from tradingagents.events import EVENT_SCHEMA_VERSION, EventType, utc_now
+from tradingagents.utils.file_lock import file_lock
 from tradingagents.utils.redaction import redact_obj
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
@@ -135,11 +136,14 @@ class SessionStore:
             "payload": redact_obj(payload),
         }
         with self._lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
+            with file_lock(path.with_suffix(".lock")):
+                if path.exists():
+                    raise FileExistsError(f"session already exists: {sid}")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
         return SessionInfo(
             id=sid,
             path=path,
@@ -155,10 +159,11 @@ class SessionStore:
         path = self.path(session_id)
         with self._lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
+            with file_lock(path.with_suffix(".lock")):
+                with open(path, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
 
     def load(self, session_id: str) -> list[dict[str, Any]]:
         path = self.path(session_id)
@@ -252,7 +257,11 @@ class SessionStore:
     def delete(self, session_id: str) -> bool:
         path = self.path(session_id)
         with self._lock:
-            if not path.exists():
-                return False
-            path.unlink()
-            return True
+            with file_lock(path.with_suffix(".lock")):
+                if not path.exists():
+                    return False
+                path.unlink()
+                return True
+
+    def latest_incomplete(self, *, ticker: str | None = None) -> dict[str, Any] | None:
+        return self.latest(ticker=ticker, incomplete=True)

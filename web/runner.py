@@ -256,6 +256,7 @@ def run_analysis_in_thread(
     trade_date: str,
     config: dict,
     tracker: ProgressTracker,
+    session_id: str | None = None,
 ) -> threading.Thread:
     """Launch the pipeline in a daemon thread. Returns the thread handle."""
     tracker.ticker = ticker
@@ -266,19 +267,30 @@ def run_analysis_in_thread(
     emitter: EventEmitter | None = None
     try:
         store = SessionStore()
-        analysts = list(config.get("selected_analysts") or ANALYST_STAGE_IDS)
-        info = store.create(
-            ticker,
-            trade_date,
-            analysts=analysts,
-            provider=str(config.get("llm_provider", "")),
-            quick_model=str(config.get("quick_think_llm", "")),
-            deep_model=str(config.get("deep_think_llm", "")),
-            depth=int(config.get("max_debate_rounds", 1) or 1),
-            config=config,
-        )
-        tracker.session_id = info.id
-        emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
+        summary = store.summary(session_id) if session_id else None
+        if summary:
+            analysts = list(summary.get("analysts") or ANALYST_STAGE_IDS)
+            tracker.session_id = session_id or ""
+            emitter = EventEmitter(
+                summary["id"],
+                store=store,
+                start_seq=int(summary.get("next_seq", 2)),
+            )
+        else:
+            analysts = list(config.get("selected_analysts") or ANALYST_STAGE_IDS)
+            info = store.create(
+                ticker,
+                trade_date,
+                analysts=analysts,
+                provider=str(config.get("llm_provider", "")),
+                quick_model=str(config.get("quick_think_llm", "")),
+                deep_model=str(config.get("deep_think_llm", "")),
+                depth=int(config.get("max_debate_rounds", 1) or 1),
+                config=config,
+                session_id=session_id,
+            )
+            tracker.session_id = info.id
+            emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
         emitter.emit(
             EventType.ANALYSIS_STARTED,
             ticker=ticker,

@@ -4,6 +4,7 @@ from typing import Any, Optional
 from langchain_openai import AzureChatOpenAI
 
 from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
+from .reasoning import capture_reasoning
 from .validators import validate_model
 
 _PASSTHROUGH_KWARGS = (
@@ -18,7 +19,7 @@ class NormalizedAzureChatOpenAI(AzureChatOpenAI):
     def invoke(self, input, config=None, **kwargs):
         response = super().invoke(input, config, **kwargs)
         warn_if_truncated(response, self.model_name)
-        return normalize_content(response)
+        return normalize_content(capture_reasoning(response))
 
 
 class AzureOpenAIClient(BaseLLMClient):

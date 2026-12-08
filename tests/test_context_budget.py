@@ -1,0 +1,102 @@
+"""Context-window budget: shorten before the provider rejects the request."""
+
+from __future__ import annotations
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableLambda
+
+from tradingagents.llm_clients.budget import BudgetedRunnable, ContextBudget
+from tradingagents.llm_clients.runtime import ModelRuntime
+
+
+class _RecordingModel:
+    def __init__(self):
+        self.inputs = []
+
+    def invoke(self, input, config=None, **kwargs):
+        self.inputs.append(input)
+        return AIMessage(content="ok")
+
+    def bind_tools(self, tools, **kwargs):
+        return RunnableLambda(lambda value: value)
+
+
+def _messages():
+    return [
+        SystemMessage(content="system instructions"),
+        HumanMessage(content="old question " * 100),
+        AIMessage(content="old answer " * 100),
+        ToolMessage(content="tool data " * 1000, tool_call_id="c1"),
+        HumanMessage(content="latest question"),
+    ]
+
+
+def test_budget_shortens_old_tool_outputs_without_dropping_messages():
+    budget = ContextBudget(context_window=2_000, max_output_tokens=200, reserve_tokens=200)
+    messages = _messages()
+    fitted = budget.fit_messages(messages)
+
+    assert len(fitted) == len(messages)
+    assert all(type(a) is type(b) for a, b in zip(fitted, messages))
+    assert isinstance(fitted[3], ToolMessage)
+    assert fitted[3].tool_call_id == "c1"
+    assert len(fitted[3].content) < len(messages[3].content)
+    assert "shortened" in fitted[3].content
+    assert sum(len(str(m.content)) for m in fitted) < sum(
+        len(str(m.content)) for m in messages
+    )
+    # The original conversation is not mutated.
+    assert len(messages[3].content) == len("tool data " * 1000)
+
+
+def test_budget_without_window_returns_input_unchanged():
+    budget = ContextBudget(context_window=None)
+    messages = _messages()
+    assert budget.fit_messages(messages) is messages
+
+
+def test_budgeted_runnable_works_in_a_prompt_chain():
+    budget = ContextBudget(context_window=1_000, max_output_tokens=100, reserve_tokens=100)
+    seen = {}
+
+    def echo(value):
+        seen["value"] = value
+        return value
+
+    bound = BudgetedRunnable(RunnableLambda(echo), budget)
+    prompt = ChatPromptTemplate.from_messages(
+        [("system", "s"), ("human", "{question}")]
+    )
+    result = (prompt | bound).invoke({"question": "hello"})
+    assert result is not None
+    assert seen["value"][-1].content == "hello"
+
+
+def test_runtime_applies_budget_before_invoke():
+    model = _RecordingModel()
+    runtime = ModelRuntime(
+        provider="openai",
+        model="gpt-5.4",
+        langchain_model=model,
+        budget=ContextBudget(
+            context_window=2_000,
+            max_output_tokens=200,
+            reserve_tokens=200,
+        ),
+    )
+    runtime.invoke(_messages())
+    assert len(model.inputs) == 1
+    assert sum(len(str(m.content)) for m in model.inputs[0]) < 2_000
+
+
+def test_runtime_wraps_bound_tools_with_budget():
+    model = _RecordingModel()
+    runtime = ModelRuntime(
+        provider="openai",
+        model="gpt-5.4",
+        langchain_model=model,
+        budget=ContextBudget(context_window=2_000, max_output_tokens=200),
+    )
+    bound = runtime.bind_tools(["tool"])
+    assert isinstance(bound, BudgetedRunnable)

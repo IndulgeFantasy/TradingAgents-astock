@@ -5,6 +5,7 @@ from typing import Any, Optional
 from langchain_anthropic import ChatAnthropic
 
 from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
+from .reasoning import capture_reasoning
 from .validators import validate_model
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ class NormalizedChatAnthropic(ChatAnthropic):
     def invoke(self, input, config=None, **kwargs):
         response = super().invoke(input, config, **kwargs)
         warn_if_truncated(response, self.model)
-        return normalize_content(response)
+        return normalize_content(capture_reasoning(response))
 
 
 class AnthropicClient(BaseLLMClient):

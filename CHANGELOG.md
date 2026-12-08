@@ -56,6 +56,20 @@ Breaking changes within the 0.x line are called out explicitly.
 - `.github/workflows/ci.yml` + `scripts/smoke_stub_provider.py`：CI 跑全量测试，并用
   本地 stub OpenAI-compatible server 真实走一遍 invoke/stream/usage/错误分类。
 
+### P0 收尾：上下文预算、reasoning/replay、错误分类与会话归档
+
+- `llm_clients/budget.py`：按已知 `context_window` 估算请求大小，超限时先缩短旧工具结果、
+  再缩短旧对话文本，保留消息/工具调用结构；未知窗口不猜。`ModelRuntime` 已接入
+  quick/deep/角色模型，`bind_tools` / `with_structured_output` 也走同一预算。
+- `llm_clients/reasoning.py`：在 `normalize_content` 之前保留 reasoning 文本和 provider
+  原始块（Anthropic thinking / Gemini thought / DeepSeek reasoning），并记录
+  `provider|endpoint|model` 的 replay scope，禁止跨厂商复用 replay 数据。
+- provider 错误分类补齐 Anthropic / Google / Azure / Agent SDK 的异常形状；
+  auth 仍不触发订阅 fallback。
+- `sessions.py` 增加跨进程文件锁、重复会话保护、`latest_incomplete()`；Web 侧栏新增
+  “归档会话”入口，可在原 session 上继续追加事件。
+- 全量测试基线更新为 **740 passed / 34 skipped**。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

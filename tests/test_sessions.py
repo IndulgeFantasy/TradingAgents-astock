@@ -72,3 +72,29 @@ def test_invalid_session_id_is_rejected(tmp_path):
         store.path("../escape")
     with pytest.raises(ValueError):
         store.create("600519", "2026-12-08", analysts=[], session_id="../escape")
+
+
+def test_duplicate_create_is_rejected(tmp_path):
+    store = SessionStore(tmp_path)
+    info = store.create("600519", "2026-12-08", analysts=["market"])
+    with pytest.raises(FileExistsError):
+        store.create("600519", "2026-12-08", analysts=["market"], session_id=info.id)
+
+
+def test_latest_incomplete_skips_completed_sessions(tmp_path):
+    import time
+
+    store = SessionStore(tmp_path)
+    done = store.create("600519", "2026-12-08", analysts=["market"])
+    time.sleep(1.05)
+    failed = store.create("000001", "2026-12-08", analysts=["market"])
+    for session, event_type in (
+        (done, EventType.ANALYSIS_COMPLETED),
+        (failed, EventType.ANALYSIS_FAILED),
+    ):
+        emitter = EventEmitter(session.id, store=store, start_seq=session.next_seq)
+        emitter.emit(event_type, signal="Buy" if event_type.endswith("completed") else "")
+
+    latest = store.latest_incomplete()
+    assert latest["id"] == failed.id
+    assert latest["status"] == "failed"

@@ -104,10 +104,14 @@ _MODEL_CONTEXT_WINDOWS: dict[tuple[str, str], int] = {
     ("volcengine", "doubao-seed-2.0-lite"): 256_000,
     ("volcengine", "doubao-seed-2.0-pro"): 256_000,
     ("opencodego", "minimax-m3"): 512_000,
+    ("opencodego", "deepseek-v4-flash"): 128_000,
+    ("opencodego", "deepseek-v4-pro"): 128_000,
+    ("commandcode", "deepseek/deepseek-v4-flash"): 128_000,
     ("anthropic", "claude-sonnet-4-6"): 200_000,
     ("anthropic", "claude-opus-4-6"): 200_000,
     ("deepseek", "deepseek-v4-flash"): 128_000,
     ("deepseek", "deepseek-v4-pro"): 128_000,
+    ("deepseek", "deepseek-reasoner"): 128_000,
 }
 
 

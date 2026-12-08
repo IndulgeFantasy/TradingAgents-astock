@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Iterator, Optional
 
 from .base_client import BaseLLMClient
+from .budget import BudgetedRunnable, ContextBudget
 from .capabilities import ModelCapabilities, get_capabilities
 from .contracts import (
     ModelDescriptor,
@@ -20,6 +21,13 @@ from .contracts import (
     ModelUsage,
 )
 from .errors import classify_exception
+from .reasoning import (
+    annotate_replay,
+    reasoning_text,
+    replay_blocks,
+    replay_compatible,
+    replay_scope,
+)
 from .registry import context_window_for_model, get_provider_spec
 
 
@@ -31,6 +39,7 @@ class ModelRuntime:
     base_url: Optional[str] = None
     capabilities: ModelCapabilities | None = None
     context_window: Optional[int] = None
+    budget: ContextBudget | None = None
 
     @classmethod
     def from_client(
@@ -41,19 +50,48 @@ class ModelRuntime:
         model: str | None = None,
         base_url: str | None = None,
         langchain_model: Any | None = None,
+        context_window: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> "ModelRuntime":
         provider_name = (provider or getattr(client, "provider", None) or "").strip().lower()
         model_name = model or getattr(client, "model", "")
         runtime_model = langchain_model if langchain_model is not None else client.get_llm()
         spec = get_provider_spec(provider_name)
+        cap = get_capabilities(model_name)
+        resolved_window = (
+            context_window
+            if context_window is not None
+            else context_window_for_model(spec.name, model_name)
+        )
+        resolved_output = max_output_tokens or cap.default_max_tokens
         return cls(
             provider=spec.name,
             model=model_name,
             base_url=base_url if base_url is not None else getattr(client, "base_url", None),
             langchain_model=runtime_model,
-            capabilities=get_capabilities(model_name),
-            context_window=context_window_for_model(spec.name, model_name),
+            capabilities=cap,
+            context_window=resolved_window,
+            budget=ContextBudget(
+                context_window=resolved_window,
+                max_output_tokens=resolved_output,
+            ),
         )
+
+    @property
+    def replay_scope(self) -> str:
+        return replay_scope(self.provider, self.base_url, self.model)
+
+    def reasoning_of(self, message: Any) -> str:
+        return reasoning_text(message)
+
+    def replay_of(self, message: Any) -> tuple[dict[str, Any], ...]:
+        return replay_blocks(message)
+
+    def replay_compatible_with(self, message: Any) -> bool:
+        return replay_compatible(message, self.replay_scope)
+
+    def _annotate(self, result: Any) -> Any:
+        return annotate_replay(result, self.replay_scope)
 
     @property
     def descriptor(self) -> ModelDescriptor:
@@ -77,9 +115,16 @@ class ModelRuntime:
             exc,
         ) from exc
 
+    def _fit_input(self, input: Any) -> Any:
+        if self.budget is None or not self.budget.enabled:
+            return input
+        return self.budget.fit_input(input)
+
     def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         try:
-            return self.langchain_model.invoke(input, config, **kwargs)
+            return self._annotate(
+                self.langchain_model.invoke(self._fit_input(input), config, **kwargs)
+            )
         except ModelInvocationError:
             raise
         except Exception as exc:  # noqa: BLE001 - normalized at this boundary
@@ -88,7 +133,11 @@ class ModelRuntime:
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         try:
             if hasattr(self.langchain_model, "ainvoke"):
-                return await self.langchain_model.ainvoke(input, config, **kwargs)
+                return self._annotate(
+                    await self.langchain_model.ainvoke(
+                        self._fit_input(input), config, **kwargs
+                    )
+                )
             return self.invoke(input, config, **kwargs)
         except ModelInvocationError:
             raise
@@ -101,7 +150,7 @@ class ModelRuntime:
             yield self.invoke(input, config, **kwargs)
             return
         try:
-            yield from stream(input, config, **kwargs)
+            yield from stream(self._fit_input(input), config, **kwargs)
         except ModelInvocationError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -115,7 +164,7 @@ class ModelRuntime:
             yield self.invoke(input, config, **kwargs)
             return
         try:
-            async for chunk in astream(input, config, **kwargs):
+            async for chunk in astream(self._fit_input(input), config, **kwargs):
                 yield chunk
         except ModelInvocationError:
             raise
@@ -124,7 +173,10 @@ class ModelRuntime:
 
     def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
         try:
-            return self.langchain_model.bind_tools(tools, **kwargs)
+            bound = self.langchain_model.bind_tools(tools, **kwargs)
+            if self.budget is not None and self.budget.enabled:
+                return BudgetedRunnable(bound, self.budget)
+            return bound
         except ModelInvocationError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -132,7 +184,10 @@ class ModelRuntime:
 
     def with_structured_output(self, schema: Any, **kwargs: Any) -> Any:
         try:
-            return self.langchain_model.with_structured_output(schema, **kwargs)
+            bound = self.langchain_model.with_structured_output(schema, **kwargs)
+            if self.budget is not None and self.budget.enabled:
+                return BudgetedRunnable(bound, self.budget)
+            return bound
         except ModelInvocationError:
             raise
         except Exception as exc:  # noqa: BLE001

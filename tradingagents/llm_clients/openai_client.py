@@ -14,6 +14,7 @@ from openai import (
 
 from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
 from .capabilities import get_capabilities
+from .reasoning import capture_reasoning
 from .registry import PROVIDER_SPECS
 from .validators import validate_model
 
@@ -76,7 +77,7 @@ class NormalizedChatOpenAI(ChatOpenAI):
             try:
                 response = super().invoke(input, config, **kwargs)
                 warn_if_truncated(response, self.model_name)
-                return normalize_content(response)
+                return normalize_content(capture_reasoning(response))
             except (APIConnectionError, APIStatusError) as exc:
                 if not _is_retryable(exc) or attempt >= attempts:
                     raise

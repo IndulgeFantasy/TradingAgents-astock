@@ -248,6 +248,7 @@ if start_req:
             trade_date=start_req["trade_date"],
             config=config,
             tracker=tracker,
+            session_id=start_req.get("session_id"),
         )
 
 

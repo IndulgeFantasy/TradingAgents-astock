@@ -13,6 +13,7 @@ import streamlit as st
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph.checkpointer import clear_checkpoint
 from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
+from tradingagents.sessions import SessionStore
 from web.history import (
     clear_incomplete_task,
     get_history,
@@ -499,6 +500,36 @@ def render_sidebar() -> None:
                 st.session_state["start_analysis"] = {
                     "ticker": t,
                     "trade_date": d,
+                }
+                st.session_state["viewing_history"] = None
+
+    # Event-level archive: reopening appends to the same JSONL session and keeps
+    # its original ticker/date.  Kept separate from the incomplete-task index,
+    # which is about LangGraph checkpoints.
+    archived = []
+    try:
+        archived = SessionStore().list(limit=5)
+    except OSError:
+        archived = []
+    if archived:
+        st.markdown("---")
+        st.markdown("#### 归档会话")
+        for entry in archived:
+            sid = str(entry.get("id", ""))
+            label = (
+                f"{entry.get('ticker', '')}  ·  {entry.get('trade_date', '')}"
+                f"  ·  {entry.get('status', '')}"
+            )
+            if st.button(
+                label,
+                key=f"archive_{sid}",
+                use_container_width=True,
+                disabled=is_busy,
+            ):
+                st.session_state["start_analysis"] = {
+                    "ticker": entry.get("ticker", ""),
+                    "trade_date": entry.get("trade_date", ""),
+                    "session_id": sid,
                 }
                 st.session_state["viewing_history"] = None
 

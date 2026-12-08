@@ -1,0 +1,239 @@
+"""Context-window budgeting for chat-model calls.
+
+Providers reject a request that exceeds their window, but the error arrives
+after the expensive call.  This module estimates the request from its message
+text and makes room *before* the call: old tool results are shortened first
+(they stay as valid tool messages), then old assistant/user text.  It never
+drops messages, because an assistant tool call without its tool result is an
+invalid conversation.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+from dataclasses import dataclass
+from typing import Any, Iterable
+
+from langchain_core.messages import (
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.runnables import Runnable
+
+logger = logging.getLogger(__name__)
+
+# Market data tokenizes densely (digits/tables); two characters per token is
+# deliberately conservative and matches the TS project's estimator.
+CHARS_PER_TOKEN = 2.0
+DEFAULT_OUTPUT_TOKENS = 8_192
+RESERVE_TOKENS = 2_048
+MIN_TRUNCATED_CHARS = 240
+
+
+def _content_text(message: BaseMessage) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    return str(content)
+
+
+def _message_chars(message: BaseMessage) -> int:
+    text = _content_text(message)
+    tool_calls = getattr(message, "tool_calls", None) or []
+    return len(text) + (len(str(tool_calls)) if tool_calls else 0) + 32
+
+
+def estimate_chars(messages: Iterable[BaseMessage]) -> int:
+    return sum(_message_chars(message) for message in messages)
+
+
+def _with_content(message: BaseMessage, text: str) -> BaseMessage:
+    if hasattr(message, "model_copy"):
+        return message.model_copy(update={"content": text})
+    clone = copy.copy(message)
+    clone.content = text
+    return clone
+
+
+@dataclass(frozen=True)
+class ContextBudget:
+    """How much of a model's window one request may use."""
+
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    reserve_tokens: int = RESERVE_TOKENS
+    chars_per_token: float = CHARS_PER_TOKEN
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.context_window and self.context_window > 0)
+
+    def target_chars(self) -> int:
+        if not self.context_window:
+            return 0
+        output = self.max_output_tokens or DEFAULT_OUTPUT_TOKENS
+        usable = self.context_window - output - self.reserve_tokens
+        return max(0, int(usable * self.chars_per_token))
+
+    def fit_input(self, input_: Any) -> Any:
+        if not self.enabled:
+            return input_
+        messages = _messages_of(input_)
+        if messages is None:
+            return input_
+        fitted = self.fit_messages(messages)
+        return fitted
+
+    def fit_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        target = self.target_chars()
+        if target <= 0 or estimate_chars(messages) <= target:
+            return messages
+
+        result = list(messages)
+        # Pass 1: shorten old tool output.  Keep the most recent tool result
+        # intact for as long as possible; it is usually the data the model
+        # asked for.
+        last_tool = max(
+            (index for index, message in enumerate(result) if isinstance(message, ToolMessage)),
+            default=-1,
+        )
+        for index, message in enumerate(result):
+            if estimate_chars(result) <= target:
+                break
+            if not isinstance(message, ToolMessage) or index == last_tool:
+                continue
+            text = _content_text(message)
+            if len(text) > MIN_TRUNCATED_CHARS:
+                result[index] = _with_content(
+                    message,
+                    text[:MIN_TRUNCATED_CHARS]
+                    + "\n[older tool result shortened to fit the context window]",
+                )
+
+        # Pass 2: shorten old assistant/user prose, keeping the latest human
+        # message intact (it carries the actual request).
+        last_human = max(
+            (index for index, message in enumerate(result) if isinstance(message, HumanMessage)),
+            default=-1,
+        )
+        for index, message in enumerate(result):
+            if estimate_chars(result) <= target:
+                break
+            if isinstance(message, (SystemMessage, ToolMessage)) or index == last_human:
+                continue
+            text = _content_text(message)
+            if len(text) > MIN_TRUNCATED_CHARS:
+                result[index] = _with_content(
+                    message,
+                    text[:MIN_TRUNCATED_CHARS]
+                    + "\n[older message shortened to fit the context window]",
+                )
+
+        # Pass 3: the latest tool result may itself be huge.  Shorten it only
+        # after everything older is already small.
+        if estimate_chars(result) > target:
+            for index, message in enumerate(result):
+                if estimate_chars(result) <= target:
+                    break
+                if not isinstance(message, ToolMessage):
+                    continue
+                text = _content_text(message)
+                if len(text) > MIN_TRUNCATED_CHARS:
+                    result[index] = _with_content(
+                        message,
+                        text[:MIN_TRUNCATED_CHARS]
+                        + "\n[tool result shortened to fit the context window]",
+                    )
+
+        # Pass 4: last resort.  Keep role/tool-call structure; shorten text
+        # everywhere except system instructions.
+        if estimate_chars(result) > target:
+            for index, message in enumerate(result):
+                if estimate_chars(result) <= target:
+                    break
+                if isinstance(message, SystemMessage):
+                    continue
+                text = _content_text(message)
+                if len(text) > MIN_TRUNCATED_CHARS:
+                    result[index] = _with_content(
+                        message,
+                        text[:MIN_TRUNCATED_CHARS]
+                        + "\n[message shortened to fit the context window]",
+                    )
+
+        logger.warning(
+            "context budget: shortened a request from %d to %d characters "
+            "(target %d, window %s, output %s)",
+            estimate_chars(messages),
+            estimate_chars(result),
+            target,
+            self.context_window,
+            self.max_output_tokens,
+        )
+        return result
+
+
+def _messages_of(input_: Any) -> list[BaseMessage] | None:
+    if hasattr(input_, "to_messages"):
+        try:
+            messages = input_.to_messages()
+        except Exception:  # noqa: BLE001 - not every runnable input is a prompt
+            return None
+        if isinstance(messages, list) and all(isinstance(m, BaseMessage) for m in messages):
+            return messages
+        return None
+    if isinstance(input_, list) and input_ and all(isinstance(m, BaseMessage) for m in input_):
+        return input_
+    return None
+
+
+class BudgetedRunnable(Runnable):
+    """A Runnable wrapper that applies ``ContextBudget`` before delegation.
+
+    LangChain's ``prompt | bound`` composition only needs ``invoke``; the
+    streaming and async methods are provided so callbacks and ``astream`` keep
+    working.
+    """
+
+    def __init__(self, bound: Any, budget: ContextBudget):
+        self.bound = bound
+        self.budget = budget
+
+    def invoke(self, input, config=None, **kwargs):
+        return self.bound.invoke(self.budget.fit_input(input), config, **kwargs)
+
+    async def ainvoke(self, input, config=None, **kwargs):
+        fitted = self.budget.fit_input(input)
+        if hasattr(self.bound, "ainvoke"):
+            return await self.bound.ainvoke(fitted, config, **kwargs)
+        return self.bound.invoke(fitted, config, **kwargs)
+
+    def stream(self, input, config=None, **kwargs):
+        yield from self.bound.stream(self.budget.fit_input(input), config, **kwargs)
+
+    async def astream(self, input, config=None, **kwargs):
+        fitted = self.budget.fit_input(input)
+        if hasattr(self.bound, "astream"):
+            async for chunk in self.bound.astream(fitted, config, **kwargs):
+                yield chunk
+        else:
+            yield self.bound.invoke(fitted, config, **kwargs)
+
+    def batch(self, inputs, config=None, **kwargs):
+        if hasattr(self.bound, "batch"):
+            return self.bound.batch(
+                [self.budget.fit_input(item) for item in inputs],
+                config,
+                **kwargs,
+            )
+        return [self.invoke(item, config, **kwargs) for item in inputs]
+
+    def with_config(self, config=None, **kwargs):
+        bound = self.bound.with_config(config, **kwargs) if hasattr(self.bound, "with_config") else self.bound
+        return BudgetedRunnable(bound, self.budget)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.bound, name)

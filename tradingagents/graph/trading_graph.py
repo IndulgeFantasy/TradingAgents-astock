@@ -338,6 +338,7 @@ class TradingAgentsGraph:
             model=self.config["agent_sdk_model"] if deep_on else self.config["deep_think_llm"],
             base_url=self.config.get("backend_url"),
             langchain_model=self.deep_thinking_llm,
+            max_output_tokens=self.config.get("max_tokens"),
         )
         self.quick_runtime = ModelRuntime.from_client(
             quick_client,
@@ -345,6 +346,7 @@ class TradingAgentsGraph:
             model=self.config["agent_sdk_quick_model"] if quick_on else self.config["quick_think_llm"],
             base_url=self.config.get("backend_url"),
             langchain_model=self.quick_thinking_llm,
+            max_output_tokens=self.config.get("max_tokens"),
         )
         self.model_runtimes = {
             "deep": self.deep_runtime,
@@ -368,18 +370,18 @@ class TradingAgentsGraph:
             max_risk_discuss_rounds=self.config["max_risk_discuss_rounds"],
         )
         self.graph_setup = GraphSetup(
-            self.quick_thinking_llm,
-            self.deep_thinking_llm,
+            self.quick_runtime,
+            self.deep_runtime,
             self.tool_nodes,
             self.conditional_logic,
-            resolve_llm=self.role_llms.get,
+            resolve_llm=self.role_runtimes.get,
         )
 
         self.propagator = Propagator(
             max_recur_limit=self.config.get("max_recur_limit", 100)
         )
-        self.reflector = Reflector(self.quick_thinking_llm)
-        self.signal_processor = SignalProcessor(self.quick_thinking_llm)
+        self.reflector = Reflector(self.quick_runtime)
+        self.signal_processor = SignalProcessor(self.quick_runtime)
 
         # State tracking
         self.curr_state = None
@@ -537,6 +539,7 @@ class TradingAgentsGraph:
                     model=model,
                     base_url=base_url,
                     langchain_model=llm,
+                    max_output_tokens=self.config.get("max_tokens"),
                 )
             except Exception as exc:  # noqa: BLE001 - metadata must not block startup
                 logger.debug("Could not build runtime descriptor for role %s: %s", role, exc)
