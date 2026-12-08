@@ -14,6 +14,21 @@ import pytest
 
 from tradingagents.dataflows import a_stock
 
+
+@pytest.fixture()
+def no_playwright_fallback(monkeypatch):
+    """Keep the Sina-shape tests independent of the live playwright service.
+
+    The fork's get_balance_sheet() intentionally falls back to playwright when
+    Sina returns an empty/unrecognised table.  These tests are about the Sina
+    parser, so stub the fallback to the same "no data" message.
+    """
+    monkeypatch.setattr(
+        a_stock,
+        "_fetch_statement_playwright",
+        lambda *args, **kwargs: "No balance sheet data found",
+    )
+
 # Shape the live API returns.
 NEW_SHAPE = {
     "result": {
@@ -121,7 +136,7 @@ def test_all_three_statements_parse_the_new_shape(mock_get):
 
 @pytest.mark.unit
 @patch("tradingagents.dataflows.a_stock._requests.get")
-def test_unrecognised_shape_degrades_to_empty_table(mock_get):
+def test_unrecognised_shape_degrades_to_empty_table(mock_get, no_playwright_fallback):
     """An unknown payload must not raise; it degrades to "no data"."""
     mock_get.return_value = _response({"result": {"data": {"unexpected": []}}})
 
@@ -243,7 +258,7 @@ def test_all_three_statements_respect_publication(mock_get):
 
 @pytest.mark.unit
 @patch("tradingagents.dataflows.a_stock._requests.get")
-def test_annual_filter_still_applies_with_publish_dates(mock_get):
+def test_annual_filter_still_applies_with_publish_dates(mock_get, no_playwright_fallback):
     """freq='annual' keeps only December report periods, publish dates or not."""
     mock_get.return_value = _response(_with_publish_dates("20260815", "20260425"))
 
@@ -508,7 +523,7 @@ def test_newest_published_periods_come_first(mock_get):
 
 @pytest.mark.unit
 @patch("tradingagents.dataflows.a_stock._requests.get")
-def test_missing_report_date_column_is_not_returned_unfiltered(mock_get):
+def test_missing_report_date_column_is_not_returned_unfiltered(mock_get, no_playwright_fallback):
     """Without 报告日 there is no way to tell what was published by the analysis date."""
     mock_get.return_value = _response({"result": {"data": {"report_list": [{"货币资金": "111.0"}]}}})
 

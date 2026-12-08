@@ -91,10 +91,61 @@ def _setup_file_logging() -> str:
     return str(log_path)
 
 # 指数白名单：000xxx 同时是沪市指数与深市主板股票代码
-# （如 000963 华东医药、000001 平安银行），必须以白名单区分指数；
+# （如 000963 华东医药）。000001 是平安银行（深市股票），**不能**放进
+# 指数白名单；上证指数的 K 线由 market_overview 单独抓取，不走本函数。
 # 其余 000/002/300/301 开头一律按深市个股处理。
-_INDEX_CODES = {"000001", "000010", "000016", "000300", "000688", "000852",
+_INDEX_CODES = {"000010", "000016", "000300", "000688", "000852",
                 "000905", "000906", "399001", "399006", "399106", "399303"}
+
+
+def _kline_page_route(code: str) -> tuple[str, str]:
+    """Return (Eastmoney page prefix, market id) for stock_kline_full.
+
+    - 000/399 index whitelist: ``zs`` page.
+    - 920xxx (Beijing Stock Exchange new codes): ``bj/`` page, secid 0.xxx.
+    - 43/83/87/88xxxx (legacy BSE codes): ``sz`` page, secid 0.xxx.
+    - 6/9 (Shanghai, incl. 900 B-shares): ``sh`` page, secid 1.xxx.
+    - everything else (000/001/002/003/300/301): ``sz`` page, secid 0.xxx.
+    """
+    if code in _INDEX_CODES:
+        return ("zs", "1" if code.startswith("000") else "0")
+    if code.startswith("92"):
+        return ("bj/", "0")
+    if code.startswith(("4", "8")):
+        return ("sz", "0")
+    if code.startswith(("6", "9")):
+        return ("sh", "1")
+    return ("sz", "0")
+
+
+def _parse_kline_record(line: str) -> dict | None:
+    """Parse one Eastmoney kline row.
+
+    Active stocks return 11 comma-separated fields
+    (date, open, close, high, low, volume, amount, amplitude, pctChg,
+    unknown, turnover).  Some legacy/delisted BSE rows only have 10 fields,
+    with turnover at index 9.  Accept both instead of silently dropping the row.
+    """
+    parts = str(line).split(",")
+    if len(parts) < 10:
+        return None
+    turnover_idx = 10 if len(parts) >= 11 else 9
+    try:
+        return {
+            "date": parts[0],
+            "open": float(parts[1]),
+            "close": float(parts[2]),
+            "high": float(parts[3]),
+            "low": float(parts[4]),
+            "volume": float(parts[5]),
+            "amount": float(parts[6]),
+            "amplitude": float(parts[7]),
+            "pctChg": float(parts[8]),
+            "turnover": float(parts[turnover_idx]),
+        }
+    except (ValueError, TypeError, IndexError):
+        return None
+
 
 _cache = {}
 
@@ -964,7 +1015,9 @@ def fetch_stock_kline_full(code: str, days: int = 120, fqt: int = 0):
     """
     通过 playwright 访问东财个股/指数页面，获取含换手率的增强K线。
     K线格式: date, open, close, high, low, volume, amount, amplitude%, pctChg%, turnover%
-    支持指数代码（000/399 开头，如 000300 沪深300），指数页为 zs 前缀。
+    指数只认 _INDEX_CODES 白名单（如 000300 沪深300），指数页为 zs 前缀；
+    000001 是平安银行（深市个股），不是上证指数。北交所 920xxx 走 bj/ 页面，
+    4/8 开头的老北交所代码走 sz 页面，secid 均为 0.xxx。
 
     fqt: 重取历史K线时的复权方式（0=不复权, 1=前复权）。
         页面默认加载前复权(fqt=1)数据；天数超出页面窗口时需要按 fqt 重取。
@@ -988,18 +1041,11 @@ def fetch_stock_kline_full(code: str, days: int = 120, fqt: int = 0):
                 page = await ctx.new_page()
                 await page.set_viewport_size({"width": 1280, "height": 800})
 
-                # 指数识别：000xxx 同时是沪市指数与深市主板股票（如 000963 华东医药、
-                # 000001 平安银行），必须用白名单区分。
-                # 沪市指数(000xxx): 上证/沪深300/科创50/中证500 → secid 1.xxx、zs 页面
-                # 深市指数(399xxx): 深成/创业板/国证2000    → secid 0.xxx、zs 页面
-                # 股票: 6/9 开头为沪市(secid 1.xxx、sh 页面)，其余为深市(secid 0.xxx、sz 页面)
-                is_index = code in _INDEX_CODES
-                if is_index:
-                    prefix = "zs"
-                    market_id = "1" if code.startswith("000") else "0"
-                else:
-                    prefix = "sh" if code.startswith(("6", "9")) else "sz"
-                    market_id = "1" if code.startswith(("6", "9")) else "0"
+                # 指数/沪/深/北交所路由见 _kline_page_route：
+                # - 000001 是平安银行（深市），不是上证指数；
+                # - 920xxx 走 bj/ 页面，secid 仍为 0.xxx；
+                # - 4/8 开头老北交所代码走 sz 页面，secid 0.xxx。
+                prefix, market_id = _kline_page_route(code)
                 url = f"https://quote.eastmoney.com/{prefix}{code}.html"
 
                 # Eastmoney stock pages load K-line data for BOTH the requested
@@ -1100,25 +1146,12 @@ def fetch_stock_kline_full(code: str, days: int = 120, fqt: int = 0):
                         pass
 
                 # K线格式: date, open, close, high, low, volume, amount, amplitude, pctChg, ?, turnover
+                # 老北交所/退市代码可能只有 10 列（turnover 在第 9 列），见 _parse_kline_record。
                 records = []
                 for k in klines:
-                    parts = k.split(",")
-                    if len(parts) >= 11:
-                        try:
-                            records.append({
-                                "date": parts[0],
-                                "open": float(parts[1]),
-                                "close": float(parts[2]),
-                                "high": float(parts[3]),
-                                "low": float(parts[4]),
-                                "volume": float(parts[5]),
-                                "amount": float(parts[6]),
-                                "amplitude": float(parts[7]),
-                                "pctChg": float(parts[8]),
-                                "turnover": float(parts[10]),
-                            })
-                        except (ValueError, TypeError):
-                            pass
+                    record = _parse_kline_record(k)
+                    if record is not None:
+                        records.append(record)
 
                 # 只保留需要的天数
                 if len(records) > days:
