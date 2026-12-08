@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.10
-- **当前版本**: 0.5.22（2026-10-31）
+- **当前版本**: 0.5.23（2026-12-08）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -102,6 +102,15 @@ curr_date 过滤历史行、复盘时整段不取实时分钟数据）；数据�
 公告日会被次年同期报表、下一期报表的对比数改写成更晚的日期，回看时会把早已公布的财报整批丢掉。
 ⚠️ **也别退回「截止日或公告日」**——逾期披露的公司（300630 的 2023 年报 2024-07-05 才发）截止日
 一过就提前露出来。两个日期列只在内部用，不放进返回表；三张表工具的 `curr_date` 是必填。
+
+playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
+- **必传 `curr_date` 并按日期截断**：`get_stock_kline_full` / `get_chip_distribution` /
+  `get_financial_quarterly` / `analyze_pattern`。K 线/筹码按 date 过滤；季频财务按
+  `_statement_deadline`（法定披露截止日）保守过滤，历史分析不返回该日之后才披露的报告期。
+- **只有当前快照、没有历史时点值**：`get_market_context` / `get_industry_hotmap` /
+  `get_stock_levels`。历史日期直接返回 `_snapshot_notice` 并**略去数值**，不得输出当前
+  价格/涨跌停/支撑压力，避免模型把它们当成分析日事实。
+- 新增此类工具必须沿用同一契约；能截断就截断，不能截断就告警并略去，不能收了 `curr_date` 不用。
 
 ### 非 A 股代码防护（v0.5.3 新增，v0.5.5 补全）
 `_normalize_ticker()` 会拒绝港股（4~5 位数字 / `.HK`）与美股代码。**新增任何 vendor

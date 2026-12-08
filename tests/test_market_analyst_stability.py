@@ -92,14 +92,15 @@ TOOLS = {
 }
 
 SESSION_SEQUENCE = [
-    ("get_market_context", lambda c: {}),
-    ("get_stock_kline_full", lambda c: {"code": c, "days": 30}),
+    ("get_market_context", lambda c: {"curr_date": TODAY}),
+    ("get_stock_kline_full", lambda c: {"code": c, "curr_date": TODAY, "days": 30}),
     ("get_indicators", lambda c: {"symbol": c, "indicator": "rsi",
                                   "curr_date": TODAY, "look_back_days": 30}),
-    ("get_stock_levels", lambda c: {"code": c}),
-    ("get_chip_distribution", lambda c: {"ticker": c}),
-    ("get_industry_hotmap", lambda c: {"level": "bk2", "top_n": 20, "ticker": c}),
-    ("analyze_pattern", lambda c: {"code": c, "days": 60}),
+    ("get_stock_levels", lambda c: {"code": c, "curr_date": TODAY}),
+    ("get_chip_distribution", lambda c: {"ticker": c, "curr_date": TODAY}),
+    ("get_industry_hotmap", lambda c: {"curr_date": TODAY, "level": "bk2",
+                                       "top_n": 20, "ticker": c}),
+    ("analyze_pattern", lambda c: {"code": c, "curr_date": TODAY, "days": 60}),
 ]
 
 # 失败分类: 按出现顺序匹配，越靠前越具体

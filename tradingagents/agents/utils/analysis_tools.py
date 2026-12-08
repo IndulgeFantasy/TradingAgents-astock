@@ -236,19 +236,38 @@ def _detect_patterns(opens: list, highs: list, lows: list, closes: list,
 @tool("analyze_pattern")
 def analyze_pattern(
     code: Annotated[str, "A-stock code (e.g. 600519)"],
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期，历史分析只使用该日及之前的K线",
+    ],
     days: Annotated[int, "Number of K-line days to analyze (default 60)"] = 60,
 ) -> str:
     """识别K线形态：十字星/锤子线/吞没/早晨之星/双底/放量突破/箱体震荡等12种形态。
-    数据源: 东财K线（复用 get_stock_kline_full）"""
+    数据源: 东财K线（复用 get_stock_kline_full）。curr_date 必传；历史复盘中
+    只使用分析日及之前的 K 线，不把未来形态喂给模型。"""
+    if not (curr_date or "").strip():
+        return "[K线形态] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。"
+    from tradingagents.agents.utils.playwright_tools import _parse_ymd
+
+    if _parse_ymd(curr_date) is None:
+        return f"[K线形态] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
-        from tradingagents.agents.utils.playwright_tools import _get_client
+        from tradingagents.agents.utils.playwright_tools import (
+            _fetch_days_covering,
+            _filter_klines_as_of,
+            _get_client,
+        )
         client = _get_client()
-        result = client.stock_kline_full(code, days)
+        fetch_days = _fetch_days_covering(days, curr_date)
+        result = client.stock_kline_full(code, fetch_days)
         if not result.get("success"):
             return f"[K线形态] {code}: {result.get('error', '')}"
-        records = result.get("data", [])
+        records = _filter_klines_as_of(result.get("data", []), curr_date, days)
         if not records or len(records) < 3:
-            return f"[K线形态] {code}: K线数据不足({len(records) if records else 0}根)"
+            return (
+                f"[K线形态] {code}: 分析日 {curr_date} 及之前"
+                f"K线数据不足({len(records) if records else 0}根)"
+            )
 
         opens = [r.get("open", 0) for r in records]
         highs = [r.get("high", 0) for r in records]
@@ -262,6 +281,7 @@ def analyze_pattern(
         name_display = f" {stock_name}" if stock_name else ""
         lines = [
             f"# K线形态识别 {code}{name_display} | 近{len(records)}根K线",
+            f"# 分析日: {str(curr_date)[:10]} | 仅使用该日及之前的K线",
             f"# 数据源: 东财push2his",
             "",
         ]

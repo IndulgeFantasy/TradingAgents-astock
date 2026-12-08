@@ -168,18 +168,24 @@ def get_industry_comparison(
 @tool
 def get_chip_distribution(
     ticker: Annotated[str, "A-stock code (e.g. 688017)"],
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期，历史分析只使用该日及之前的前复权K线",
+    ],
 ) -> str:
     """
     Retrieve chip distribution (筹码分布) for an A-stock.
     通达信口径: ~350 根前复权日K + 自归一三角分布(峰值(H+L)/2) + 衰减系数1.0，
     经 fengwo(通达信DLL) 与东财官方数据交叉验证（平均误差 <1.5pt）。
+    curr_date 必传：历史复盘时只使用分析日及之前的 K 线，不把未来的筹码分布喂给模型。
     Shows chip health assessment (healthy/warning based on concentration and profit ratio).
     Args:
         ticker (str): A-stock code
+        curr_date (str): analysis date yyyy-mm-dd
     Returns:
         str: Chip distribution report with profit ratio, cost zones, concentration
     """
-    return route_to_vendor("get_chip_distribution", ticker)
+    return route_to_vendor("get_chip_distribution", ticker, curr_date)
 
 
 @tool

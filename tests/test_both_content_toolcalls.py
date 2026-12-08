@@ -35,8 +35,8 @@ instrument_context = build_instrument_context(ticker)
 
 system_message = ("你是一位专注于 A 股市场的技术分析师。\n"
     "操作要求：\n"
-    "1. 先调用 get_stock_kline_full(code, days) 获取 K 线数据\n"
-    "2. 调用 get_market_context() 了解大盘环境\n"
+    "1. 先调用 get_stock_kline_full(code, curr_date, days) 获取 K 线数据\n"
+    "2. 调用 get_market_context(curr_date) 了解大盘环境\n"
     "3. 撰写详细的技术分析报告\n"
     + get_language_instruction())
 

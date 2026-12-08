@@ -3247,15 +3247,25 @@ def _compute_cyq(klines: list[dict], decay_coeff: float = 1.0,
 
 def get_astock_chip_distribution(
     ticker: str,
+    curr_date: str = None,
 ) -> str:
     """Get chip distribution (筹码分布) for an A-stock.
 
     通达信口径（经 fengwo 通达信DLL + 东财官方 15 只股票交叉验证）:
     ~350 根前复权(fqt=1)日K + 自归一三角分布(峰值 (H+L)/2) + 衰减系数 1.0。
     平均误差 vs 官方: 获利 1.35pt / 90% 0.42pt / 70% 0.61pt / 成本 2.45%。
+
+    curr_date: 分析日期 yyyy-mm-dd。历史复盘时只使用该日及之前的前复权K线，
+    不把分析日之后的筹码分布喂给模型。
     """
     code = safe_ticker_component(ticker)
     lines = [f"# 筹码分布 | {code}"]
+    if curr_date:
+        try:
+            datetime.strptime(str(curr_date)[:10], "%Y-%m-%d")
+        except (ValueError, TypeError):
+            return f"[筹码分布] {code}: curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+        lines.append(f"# 分析日: {str(curr_date)[:10]} | 仅使用该日及之前的前复权K线")
 
     try:
         # 数据源: playwright_service 浏览器通道（规避东财 push2his 直连风控；
@@ -3265,12 +3275,33 @@ def get_astock_chip_distribution(
         # TimeoutError，这里用独立长超时客户端。
         from playwright_service.client import PlaywrightClient
         client = PlaywrightClient(timeout=90)
-        res = client.stock_kline_full(code, _CYQ_KLINE_COUNT, fqt=1)
+        fetch_count = _CYQ_KLINE_COUNT
+        if curr_date:
+            try:
+                cutoff = datetime.strptime(str(curr_date)[:10], "%Y-%m-%d").date()
+                gap = (datetime.now().date() - cutoff).days
+                if gap > 0:
+                    fetch_count = max(
+                        _CYQ_KLINE_COUNT,
+                        min(5000, _CYQ_KLINE_COUNT + int(gap * 0.75) + 30),
+                    )
+            except (ValueError, TypeError):
+                pass
+        res = client.stock_kline_full(code, fetch_count, fqt=1)
         if not res.get("success"):
             return f"[筹码分布] {code}: {res.get('error', '')}"
         klines = res.get("data", []) or []
+        if curr_date:
+            cutoff_str = str(curr_date)[:10]
+            klines = [
+                k for k in klines
+                if str(k.get("date", ""))[:10] <= cutoff_str
+            ][-_CYQ_KLINE_COUNT:]
         if len(klines) < 10:
-            return f"[筹码分布] {code}: K线数据不足({len(klines)}根)"
+            return (
+                f"[筹码分布] {code}: 分析日 {str(curr_date)[:10] if curr_date else ''}"
+                f" 及之前 K线数据不足({len(klines)}根)"
+            )
 
         cyq = _compute_cyq(klines)
         if not cyq:

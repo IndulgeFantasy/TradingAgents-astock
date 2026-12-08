@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.23] — 2026-12-08
+
+### 修复：历史日期分析仍把“当前快照”当成分析日事实
+
+- `get_stock_kline_full` / `get_chip_distribution` / `get_financial_quarterly` / `analyze_pattern`
+  现在必须传 `curr_date`，并按分析日截断：K 线/筹码只使用该日及之前的前复权数据；季频财务按
+  法定披露截止日（保守）过滤，历史分析不返回该日之后才披露的报告期。
+- `get_market_context` / `get_industry_hotmap` / `get_stock_levels` 只有当前快照、没有历史时点值；
+  历史日期直接返回 `_snapshot_notice` 并略去数值，不再把今天的大盘/行业/支撑压力写成分析日事实。
+- market / social / hot_money / fundamentals 分析师提示词统一要求传 `curr_date`，并说明历史
+  日期下的截断/告警行为。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

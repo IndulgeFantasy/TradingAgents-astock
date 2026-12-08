@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime
+from calendar import monthrange
+from datetime import date, datetime
 from typing import Annotated
 
 from langchain_core.tools import tool
@@ -57,6 +58,109 @@ def _data_time_line(result: dict, label: str = "获取时间") -> str:
     if result.get("stale") and result.get("fetched_at"):
         return f"# ⚠️ 数据时间: {result['fetched_at']} (缓存旧数据, 后台刷新中)"
     return f"# {label}: {_now()}"
+
+
+# ── Historical-date helpers ────────────────────────────────────────────────
+# These tools used to return the latest snapshot for every run.  For a
+# historical analysis that silently feeds future data to the model.  Keep the
+# filtering rules in one place so kline/chip/quarterly/levels behave alike.
+
+def _parse_ymd(value) -> date | None:
+    try:
+        return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _fetch_days_covering(days: int, curr_date: str) -> int:
+    """How many latest K-lines to fetch so an as-of window is covered.
+
+    The service returns the latest N bars.  For an old curr_date we must fetch
+    enough history to reach it, then filter and keep the last ``days`` rows.
+    """
+    days = max(1, int(days))
+    cutoff = _parse_ymd(curr_date)
+    if cutoff is None:
+        return days
+    gap = (date.today() - cutoff).days
+    if gap <= 0:
+        return days
+    # ~0.75 trading days per calendar day is a safe over-estimate; cap at the
+    # service's practical 5000-row window.
+    return max(days, min(5000, days + int(gap * 0.75) + 30))
+
+
+def _filter_klines_as_of(records: list[dict], curr_date: str, days: int) -> list[dict]:
+    cutoff = str(curr_date)[:10]
+    filtered = [r for r in records if str(r.get("date", ""))[:10] <= cutoff]
+    return filtered[-max(1, int(days)):]
+
+
+def _statement_deadline(report_date) -> date | None:
+    """Statutory disclosure deadline for a report period (conservative).
+
+    Q1/Q3: +1 month, H1: +2 months, annual: +4 months, using month-end.
+    """
+    d = _parse_ymd(report_date)
+    if d is None:
+        return None
+    lag = {3: 1, 6: 2, 9: 1, 12: 4}.get(d.month, 4)
+    month_index = d.month - 1 + lag
+    year = d.year + month_index // 12
+    month = month_index % 12 + 1
+    return date(year, month, monthrange(year, month)[1])
+
+
+def _filter_quarterly_as_of(data: list[dict], curr_date: str) -> list[dict]:
+    cutoff = _parse_ymd(curr_date)
+    if cutoff is None:
+        return data
+    filtered = []
+    for entry in data:
+        deadline = _statement_deadline(entry.get("report_date"))
+        if deadline is not None and deadline < cutoff:
+            filtered.append(entry)
+    return filtered
+
+
+def _filter_statement_periods_as_of(st: dict, curr_date: str) -> dict:
+    """Filter a service ``balance_sheet``/``income_statement`` payload by date."""
+    if not isinstance(st, dict):
+        return st
+    cutoff = _parse_ymd(curr_date)
+    periods = list(st.get("periods") or [])
+    if cutoff is None or not periods:
+        return st if cutoff is None else {"periods": [], "items": {}, "yoy": {}}
+    keep = []
+    for i, period in enumerate(periods):
+        deadline = _statement_deadline(period)
+        if deadline is not None and deadline < cutoff:
+            keep.append(i)
+    if len(keep) == len(periods):
+        return st
+    filtered = dict(st)
+    filtered["periods"] = [periods[i] for i in keep]
+    for key in ("items", "yoy"):
+        values = st.get(key) or {}
+        if isinstance(values, dict):
+            filtered[key] = {
+                name: (
+                    [vals[i] for i in keep]
+                    if isinstance(vals, list) and len(vals) == len(periods)
+                    else vals
+                )
+                for name, vals in values.items()
+            }
+    return filtered
+
+
+def _historical_notice(curr_date: str, what: str) -> str:
+    """Return the project's standard snapshot warning, or '' for today."""
+    from tradingagents.dataflows.a_stock import _is_historical, _snapshot_notice
+
+    if _is_historical(curr_date):
+        return _snapshot_notice(curr_date, what)
+    return ""
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -477,8 +581,22 @@ def get_stock_position(code: str) -> str:
 
 
 @tool("get_market_context")
-def get_market_context() -> str:
-    """获取主要大盘指数概况（上证/沪深300/深证成指/创业板指/科创50/中证500/国证2000，含均线/MACD/换手率/近5日K线(开盘/收盘/最高/最低/涨跌幅/成交量/成交额/换手率)+两市成交额+涨跌家数+北向南向资金+融资余额+领涨板块）。无需参数。"""
+def get_market_context(curr_date: str) -> str:
+    """获取主要大盘指数概况（上证/沪深300/深证成指/创业板指/科创50/中证500/国证2000，含均线/MACD/换手率/近5日K线(开盘/收盘/最高/最低/涨跌幅/成交量/成交额/换手率)+两市成交额+涨跌家数+北向南向资金+融资余额+领涨板块）。
+
+    curr_date 必须传当前分析日期（yyyy-mm-dd）。历史分析时该数据源只有“当前”
+    快照，没有历史时点值；工具会明确告警并略去快照，避免把今天的大盘当成分析日事实。
+    """
+    if _parse_ymd(curr_date) is None:
+        return f"[大盘数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    notice = _historical_notice(curr_date, "大盘环境")
+    if notice:
+        return (
+            notice
+            + "\n（当前大盘快照已略去：均线/MACD/近5日K线/资金流均为今天的数据，"
+            "不能作为分析日当天的事实。历史复盘请改用 get_news / get_global_news "
+            "检索当日宏观与市场新闻。）"
+        )
     try:
         client = _get_client()
         result = client.market_overview(timeout=120)
@@ -569,31 +687,63 @@ def get_market_context() -> str:
 
 
 @tool("get_stock_kline_full")
-def get_stock_kline_full(code: str, days: int = 120) -> str:
-    """获取个股完整K线数据（含换手率、涨跌幅、成交量）。数据源: 东财 push2his"""
+def get_stock_kline_full(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期。历史分析只返回该日及之前的K线",
+    ],
+    days: int = 120,
+) -> str:
+    """获取个股完整K线数据（含换手率、涨跌幅、成交量）。数据源: 东财 push2his
+
+    curr_date 必须传当前分析日期；历史复盘时只返回该日及之前的 K 线，
+    不会把分析日之后的价格/涨跌停快照喂给模型。
+    """
+    if not (curr_date or "").strip():
+        return "[K线增强] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。"
+    if _parse_ymd(curr_date) is None:
+        return f"[K线增强] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
+        days = max(1, int(days))
         client = _get_client()
-        result = client.stock_kline_full(code, days)
+        fetch_days = _fetch_days_covering(days, curr_date)
+        result = client.stock_kline_full(code, fetch_days)
         if not result.get("success"):
             return f"[K线增强] {code}: {result.get('error', '')}"
-        records = result.get("data", [])
+        records = _filter_klines_as_of(result.get("data", []), curr_date, days)
         if not records:
-            return f"[K线增强] {code} 无数据"
-        avg_turn = result.get("avg_turnover", 0)
+            return (
+                f"[K线增强] {code}: 分析日 {curr_date} 及之前没有K线数据"
+                f"（已请求 {fetch_days} 根最新K线后按日期过滤）"
+            )
+        avg_turn = sum(float(r.get("turnover") or 0) for r in records) / len(records)
+        historical = str(curr_date)[:10] < date.today().isoformat()
         stock_name = result.get("stock_name", "")
         warning = result.get("warning", "")
         name_display = f" {stock_name}" if stock_name else ""
         lines = [
-            f"# 完整K线数据 {code}{name_display} (东财push2his) | 近{days}日 | {len(records)}条",
+            f"# 完整K线数据 {code}{name_display} (东财push2his) | "
+            f"{'截至 ' + str(curr_date)[:10] + ' 近' if historical else '近'}{days}日 | "
+            f"{len(records)}条",
             "",
+        ]
+        if historical:
+            lines.extend([
+                f"# 分析日: {str(curr_date)[:10]} | 仅使用该日及之前的K线",
+                "# 历史分析：已略去当前涨跌停价/最新价快照，请勿当作分析日事实",
+                "",
+            ])
+        lines.extend([
             "# 字段说明: 换手率(turnover)判断筹码活跃度(>5%活跃,<1%低迷)",
             "# volume 单位: 手 (1手=100股)，用于计算近5日/近20日平均成交量",
             "",
             f"  日均换手率: {avg_turn:.2f}%",
             "",
-        ]
+        ])
         # 涨停价/跌停价状态判断（涨停价已四舍五入到分，不能用涨幅==10%判断）
-        lp = result.get("limit_prices", {})
+        # 历史分析不能用当前快照，直接跳过。
+        lp = {} if historical else result.get("limit_prices", {})
         if lp:
             lu = lp.get("limit_up")
             ld = lp.get("limit_down")
@@ -622,41 +772,62 @@ def get_stock_kline_full(code: str, days: int = 120) -> str:
             chg = r.get("pctChg")
             turn = r.get("turnover")
             vol = r.get("volume")
-            date = r.get("date", "")
+            date_str = r.get("date", "")
             chg_str = _fmt_num(chg, '+.2f') + "%" if chg is not None else "N/A"
             turn_str = _fmt_num(turn, '.2f') + "%" if turn is not None else "N/A"
             vol_str = _fmt_num(vol, '.0f') if vol is not None else "N/A"
             close_str = _fmt_num(close, '.2f') if close is not None else "N/A"
-            lines.append(f"  {date:<12} {close_str:<10} {chg_str:<10} {turn_str:<8} {vol_str:<12}")
+            lines.append(f"  {date_str:<12} {close_str:<10} {chg_str:<10} {turn_str:<8} {vol_str:<12}")
         return "\n".join(lines)
     except Exception as e:
         return f"[K线增强] 获取异常: {e}"
 
 
 @tool("get_financial_quarterly")
-def get_financial_quarterly(code: str) -> str:
-    """获取财务综合数据（8期财务指标矩阵+指标变动说明+审计意见+资产负债构成）。数据源: 同花顺F10 finance.html"""
+def get_financial_quarterly(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期。历史分析只保留该日之前已披露的报告期",
+    ],
+) -> str:
+    """获取财务综合数据（8期财务指标矩阵+指标变动说明+审计意见+资产负债构成）。数据源: 同花顺F10 finance.html
+
+    curr_date 必须传当前分析日期；历史复盘时按法定披露截止日保守截断，
+    不返回分析日之后才披露的财务数据。
+    """
+    if not (curr_date or "").strip():
+        return "[季频数据] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。"
+    cutoff_date = _parse_ymd(curr_date)
+    if cutoff_date is None:
+        return f"[季频数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.financial_quarterly(code)
         if not result.get("success"):
             return f"[季频数据] {code}: {result.get('error', '')}"
-        data = result.get("data", [])
+        data = _filter_quarterly_as_of(result.get("data", []), curr_date)
         if not data:
-            return f"[季频数据] {code} 无数据"
+            return (
+                f"[季频数据] {code}: 分析日 {curr_date} 及之前没有已披露的财务数据"
+                "（按法定披露截止日保守过滤）"
+            )
+        historical = str(curr_date)[:10] < date.today().isoformat()
+        latest = data[0]
         lines = [
             f"# 财务综合数据 {code} (同花顺F10)",
+            f"# 分析日: {str(curr_date)[:10]} | 仅保留法定披露截止日早于该日的报告期（保守截断）",
             "",
-            f"## 最新一期概览",
-            f"  最新净利润同比: {result.get('summary', {}).get('净利润同比', 'N/A')}",
-            f"  最新营收同比: {result.get('summary', {}).get('营收同比', 'N/A')}",
-            f"  最新扣非净利同比: {result.get('summary', {}).get('扣非净利润同比', 'N/A')}",
-            f"  最新ROE: {result.get('summary', {}).get('ROE', 'N/A')}",
-            f"  最新毛利率: {result.get('summary', {}).get('毛利率', 'N/A')}",
-            f"  最新净利率: {result.get('summary', {}).get('净利率', 'N/A')}",
-            f"  最新负债率: {result.get('summary', {}).get('资产负债率', 'N/A')}",
-            f"  最新每股收益: {result.get('summary', {}).get('每股收益', 'N/A')}",
-            f"  最新经营现金流/净利润: {result.get('summary', {}).get('经营现金流/净利润', 'N/A')}",
+            f"## 分析日可见的最新一期概览 ({latest.get('period', 'N/A')})",
+            f"  最新净利润同比: {latest.get('YOYNI_label', 'N/A')}",
+            f"  最新营收同比: {latest.get('YOYRevenue_label', 'N/A')}",
+            f"  最新扣非净利同比: {latest.get('YOYCoreProfit_label', 'N/A')}",
+            f"  最新ROE: {latest.get('ROE_label', 'N/A')}",
+            f"  最新毛利率: {latest.get('GrossMargin_label', 'N/A')}",
+            f"  最新净利率: {latest.get('NetMargin_label', 'N/A')}",
+            f"  最新负债率: {latest.get('DebtRatio_label', 'N/A')}",
+            f"  最新每股收益: {_fmt_num(latest.get('EPS'), '.2f')}",
+            f"  最新经营现金流/净利润: {_fmt_num(latest.get('CFOToNP'), '.2f')}",
             "",
             f"## 财务指标矩阵 - 成长/盈利/每股 ({len(data)} 期)",
             f"  {'期间':<10} {'营收':<10} {'营收同比':<10} {'净利':<10} {'净利同比':<10} {'扣非净利':<10} {'扣非同比':<10} {'EPS':<8} {'BPS':<8} {'资本公积':<8} {'未分配':<8} {'CFPS':<8} {'CFO/NP':<8}",
@@ -698,17 +869,29 @@ def get_financial_quarterly(code: str) -> str:
             dr = entry.get("DebtRatio_label", "N/A")
             lines.append(f"  {period:<10} {gm:<8} {nm:<8} {roe:<8} {roed:<8} {oc:<8} {inv:<8} {invd:<8} {recd:<8} {cr:<8} {qr:<8} {cqr:<8} {er:<8} {dr:<8}")
 
-        # 指标变动说明（显示全部）
-        changes = result.get("changes", [])
-        if changes:
-            lines.append(f"\n## 指标变动说明 ({len(changes)} 项)")
-            lines.append(f"  {'变动科目':<24} {'本期数值':<14} {'上期数值':<14} {'变动幅度':<10} {'变动原因'}")
-            lines.append("  " + "-" * 120)
-            for c in changes:
-                lines.append(f"  {c.get('subject','')[:22]:<24} {c.get('current','')[:12]:<14} {c.get('previous','')[:12]:<14} {c.get('change_pct','')[:8]:<10} {c.get('reason','')[:80]}")
+        # 指标变动说明（来自当前快照，历史分析不得使用）
+        if historical:
+            lines.append("\n## 指标变动说明")
+            lines.append("  [历史分析已略去：该说明来自当前快照，不是分析日可见信息]")
+        else:
+            changes = result.get("changes", [])
+            if changes:
+                lines.append(f"\n## 指标变动说明 ({len(changes)} 项)")
+                lines.append(f"  {'变动科目':<24} {'本期数值':<14} {'上期数值':<14} {'变动幅度':<10} {'变动原因'}")
+                lines.append("  " + "-" * 120)
+                for c in changes:
+                    lines.append(f"  {c.get('subject','')[:22]:<24} {c.get('current','')[:12]:<14} {c.get('previous','')[:12]:<14} {c.get('change_pct','')[:8]:<10} {c.get('reason','')[:80]}")
 
-        # 审计意见
+        # 审计意见；历史分析只保留截止日早于分析日的年报
         audit = result.get("audit", [])
+        if historical:
+            audit = [
+                a for a in audit
+                if (
+                    (deadline := _statement_deadline(f"{a.get('year', '')}-12-31"))
+                    is not None and deadline < cutoff_date
+                )
+            ]
         if audit:
             lines.append(f"\n## 年报审计意见 ({len(audit)} 年)")
             lines.append(f"  {'年份':<8} {'审计意见'}")
@@ -718,30 +901,34 @@ def get_financial_quarterly(code: str) -> str:
                 if opinion and opinion != "--":
                     lines.append(f"  {a.get('year',''):<8} {opinion}")
 
-        # 资产负债构成
-        assets = result.get("assets", [])
-        liabilities = result.get("liabilities", [])
-        if assets or liabilities:
-            lines.append(f"\n## 资产负债构成（最新一期）")
-            if assets:
-                lines.append("  资产:")
-                for a in assets:
-                    lines.append(f"    {a.get('name',''):<16} {a.get('value','')}")
-            if liabilities:
-                lines.append("  负债:")
-                for l in liabilities:
-                    lines.append(f"    {l.get('name',''):<16} {l.get('value','')}")
+        # 资产负债构成（当前快照；历史分析略去）
+        if historical:
+            lines.append("\n## 资产负债构成")
+            lines.append("  [历史分析已略去：该构成是当前快照，请用三张财报表的 point-in-time 数据]")
+        else:
+            assets = result.get("assets", [])
+            liabilities = result.get("liabilities", [])
+            if assets or liabilities:
+                lines.append(f"\n## 资产负债构成（最新一期）")
+                if assets:
+                    lines.append("  资产:")
+                    for a in assets:
+                        lines.append(f"    {a.get('name',''):<16} {a.get('value','')}")
+                if liabilities:
+                    lines.append("  负债:")
+                    for l in liabilities:
+                        lines.append(f"    {l.get('name',''):<16} {l.get('value','')}")
 
         # 三大报表全量科目明细（同花顺F10, 单位: 亿元）
         for key, label in [("balance_sheet", "资产负债表"),
                            ("income_statement", "利润表"),
                            ("cash_flow", "现金流量表")]:
-            st = result.get(key)
-            if not st:
-                continue
+            st = _filter_statement_periods_as_of(result.get(key) or {}, curr_date)
             periods = st.get("periods") or []
             items = st.get("items") or {}
             yoy = st.get("yoy") or {}
+            if not periods or not items:
+                continue
             lines.append(f"\n## {label} (全量 {len(items)} 科目 × {len(periods)} 期, 单位: 亿元, 报告期由新到旧)")
             if not items:
                 lines.append(f"  [数据缺失: {label}]")
@@ -768,8 +955,22 @@ def get_financial_quarterly(code: str) -> str:
 @tool("get_stock_levels")
 def get_stock_levels(
     code: Annotated[str, "A-stock code (e.g. 600519)"],
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必须传当前分析日期"],
 ) -> str:
-    """获取个股支撑位/压力位。数据源: 同花顺问财 (kline2 组件)"""
+    """获取个股支撑位/压力位。数据源: 同花顺问财 (kline2 组件)
+
+    curr_date 必传。历史分析时该数据源只有“当前”快照，工具会明确告警并略去，
+    避免把今天的支撑/压力位当成分析日事实。
+    """
+    if _parse_ymd(curr_date) is None:
+        return f"[支撑压力] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    notice = _historical_notice(curr_date, "支撑位/压力位")
+    if notice:
+        return (
+            notice
+            + "\n（当前支撑/压力位快照已略去；历史复盘请用 get_stock_kline_full"
+            "(code, curr_date) 返回的分析日及之前 K 线自行判断价位。）"
+        )
     try:
         client = _get_client()
         result = client.stock_levels(code)
@@ -802,6 +1003,7 @@ def get_stock_levels(
 
 @tool("get_industry_hotmap")
 def get_industry_hotmap(
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必须传当前分析日期"],
     level: str = "bk2",
     top_n: int = 20,
     ticker: str = "",
@@ -809,6 +1011,8 @@ def get_industry_hotmap(
     """获取大盘星图行业热力（全市场个股按行业聚合排名，判断板块轮动/主力资金集中度）。数据源: 东财大盘星图。
 
     Args:
+        curr_date: 分析日期 yyyy-mm-dd，必传；历史分析时该数据源只有当前快照，
+            工具会明确告警并略去，避免把今天的行业热力当成分析日事实
         level: 行业层级 bk1(一级31个)/bk2(二级128个)/bk3(三级337个)，默认 bk2
         top_n: 返回涨跌幅加权前 top_n 与后 top_n 个行业（默认 20）
         ticker: 目标股票 6 位代码，可选；提供时返回该股所属行业定位（行业名/排名/涨跌幅/主力净占比/换手率）
@@ -816,6 +1020,15 @@ def get_industry_hotmap(
     返回每个行业: 涨跌家数/流通市值加权涨跌幅(近似)/主力净占比均值/换手率均值/领涨领跌股。
     注意: 行业涨跌幅为个股流通市值加权近似值，与东财官方板块指数口径存在偏差。
     """
+    if _parse_ymd(curr_date) is None:
+        return f"[行业热力] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    notice = _historical_notice(curr_date, "行业热力图")
+    if notice:
+        return (
+            notice
+            + "\n（当前行业热力快照已略去；历史复盘请用 get_industry_comparison"
+            "(ticker, curr_date) 或当日新闻判断板块轮动。）"
+        )
     try:
         client = _get_client()
         result = client.industry_hotmap(level, top_n, ticker)
