@@ -159,12 +159,22 @@ deepseek-v4-flash 等模型在 tool call 时可能返回中文股票名而非 6 
 message 会让报告质量断崖式下降且没有任何告警。`tests/test_prompt_golden.py` 用
 golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `tests/golden/prompts/`。
 
+### 分析预算与部分报告（v0.5.23）
+`tradingagents/agents/utils/run_budget.py` + `AgentState.analysis_budget` 实现运行级预算：
+`max_analyst_tool_rounds`（默认 8）按「带 tool_calls 的 assistant 消息」计轮，
+`analysis_timeout`（秒，None 关闭）从 `prepare_graph_run` 开始计时。超限时分析师走
+`force_partial_report`：不再 bind tools，基于已有数据写部分报告，报告头带
+`> ⚠️ 分析预算已用尽`；时间超限后辩论直接跳到 judge，PM 最终决策追加预算告警。
+⚠️ **别把轮数改成按工具调用数计**——一次并行 7 个工具会被误判超限。
+⚠️ **别在 `force_partial_report` 里 bind_tools**——模型可能继续要工具，等于预算没停。
+
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-779 passed / 34 skipped / **0 failed**（v0.5.23 实测，Python 3.12；跳过的都是没装的可选依赖
-claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有 4 个
-依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
+793 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 788 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
+4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**
 需要可选依赖的用例用 `requires_sdk` 标记跳过——⚠️ **占位类型绝不要用 `Exception`
 基类**：`ClaudeSDKError` 曾被占位成 `Exception`，进 `_FALLBACK_ERRORS` 后让"订阅凭据

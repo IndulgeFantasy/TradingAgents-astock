@@ -100,6 +100,15 @@ DEFAULT_CONFIG = {
     "max_debate_rounds": 1,
     "max_risk_discuss_rounds": 1,
     "max_recur_limit": 150,
+    # Per-analyst tool-round cap.  When an analyst reaches it, the node stops
+    # calling tools and writes a report marked as partial instead of looping
+    # until the graph recursion limit.  8 rounds are enough for the widest
+    # analyst (market: up to 7 tools, usually in 2-4 rounds).
+    "max_analyst_tool_rounds": 8,
+    # Whole-run wall-clock budget in seconds.  None keeps the previous
+    # unlimited behaviour.  When set, analysts/debates stop starting new work
+    # and the final decision includes a partial-report warning.
+    "analysis_timeout": None,
     # Data vendor configuration
     # Category-level configuration (default for all tools in category)
     "data_vendors": {

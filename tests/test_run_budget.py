@@ -1,0 +1,203 @@
+"""Run-level analysis budget and partial-report behaviour."""
+
+from __future__ import annotations
+
+import time
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableLambda
+
+from tradingagents.agents.utils.run_budget import (
+    PARTIAL_REPORT_MARKER,
+    budget_exhausted_reason,
+    budget_warning,
+    count_tool_rounds,
+    ensure_analysis_budget,
+    ensure_partial_marker,
+    force_partial_report,
+    mark_budget_limit,
+    new_analysis_budget,
+    time_expired,
+)
+
+
+def _tool_call(call_id: str) -> dict:
+    return {"name": "get_news", "args": {}, "id": call_id, "type": "tool_call"}
+
+
+def _expired_budget() -> dict:
+    budget = new_analysis_budget({"analysis_timeout": 1})
+    budget["started_at"] = time.time() - 5
+    return budget
+
+
+def test_new_budget_defaults():
+    budget = new_analysis_budget({})
+    assert budget["max_tool_rounds"] == 8
+    assert budget["timeout_seconds"] is None
+    assert budget["limits_hit"] == []
+
+
+def test_new_budget_reads_config():
+    budget = new_analysis_budget(
+        {"analysis_timeout": 90, "max_analyst_tool_rounds": 3}
+    )
+    assert budget["timeout_seconds"] == 90
+    assert budget["max_tool_rounds"] == 3
+
+
+def test_count_tool_rounds_counts_messages_not_parallel_calls():
+    messages = [
+        HumanMessage(content="go"),
+        AIMessage(content="", tool_calls=[_tool_call("1"), _tool_call("2")]),
+        ToolMessage(content="a", tool_call_id="1"),
+        ToolMessage(content="b", tool_call_id="2"),
+        AIMessage(content="", tool_calls=[_tool_call("3")]),
+    ]
+    assert count_tool_rounds(messages) == 2
+
+
+def test_time_expiry():
+    budget = _expired_budget()
+    assert time_expired(budget) is True
+    budget["started_at"] = time.time()
+    assert time_expired(budget) is False
+
+
+def test_budget_exhausted_reason_prefers_time():
+    budget = _expired_budget()
+    budget["max_tool_rounds"] = 1
+    messages = [AIMessage(content="", tool_calls=[_tool_call("1")])]
+    assert budget_exhausted_reason(
+        {"analysis_budget": budget}, messages
+    ) == "time"
+
+
+def test_budget_exhausted_reason_steps():
+    budget = new_analysis_budget({"max_analyst_tool_rounds": 1})
+    messages = [AIMessage(content="", tool_calls=[_tool_call("1")])]
+    assert budget_exhausted_reason(
+        {"analysis_budget": budget}, messages
+    ) == "steps"
+
+
+def test_old_state_without_budget_gets_defaults():
+    budget = ensure_analysis_budget({"messages": []})
+    assert budget["max_tool_rounds"] == 8
+    assert budget["limits_hit"] == []
+
+
+def test_mark_budget_limit_is_idempotent():
+    budget = mark_budget_limit(new_analysis_budget({}), "steps")
+    budget = mark_budget_limit(budget, "steps")
+    assert budget["limits_hit"] == ["steps"]
+    assert len(budget["notes"]) == 1
+
+
+def test_partial_marker_is_added_once():
+    text = ensure_partial_marker("正文", "steps")
+    assert text.startswith(PARTIAL_REPORT_MARKER)
+    assert ensure_partial_marker(text, "steps") == text
+
+
+def test_force_partial_report_uses_no_tools_and_marks_budget():
+    prompt = ChatPromptTemplate.from_messages(
+        [("system", "system"), MessagesPlaceholder(variable_name="messages")]
+    )
+    captured = {}
+
+    def fake_llm(value):
+        captured["messages"] = value.to_messages()
+        return AIMessage(content="部分分析正文")
+
+    state = {
+        "messages": [HumanMessage(content="分析 600519")],
+        "analysis_budget": new_analysis_budget({"max_analyst_tool_rounds": 1}),
+    }
+    result, report, budget = force_partial_report(
+        prompt, RunnableLambda(fake_llm), state, "market", "steps"
+    )
+
+    assert result.content == "部分分析正文"
+    assert report.startswith(PARTIAL_REPORT_MARKER)
+    assert "系统提示" in captured["messages"][-1].content
+    assert budget["limits_hit"] == ["steps"]
+
+
+def test_market_analyst_skips_tools_when_budget_expired(monkeypatch):
+    from tradingagents.agents.analysts import market_analyst as module
+
+    monkeypatch.setattr(module, "get_config", lambda: {"market_lookback_days": 30})
+
+    def fake_llm(value):
+        return AIMessage(content="部分技术分析")
+
+    node = module.create_market_analyst(RunnableLambda(fake_llm))
+    state = {
+        "trade_date": "2026-12-08",
+        "company_of_interest": "600519",
+        "messages": [],
+        "analysis_budget": _expired_budget(),
+    }
+    result = node(state)
+
+    assert result["market_report"].startswith(PARTIAL_REPORT_MARKER)
+    assert result["analysis_budget"]["limits_hit"] == ["time"]
+
+
+def test_conditional_logic_ends_debates_on_timeout():
+    from tradingagents.graph.conditional_logic import ConditionalLogic
+
+    logic = ConditionalLogic(max_debate_rounds=5, max_risk_discuss_rounds=5)
+    state = {"analysis_budget": _expired_budget()}
+
+    assert logic.should_continue_debate(state) == "Research Manager"
+    assert logic.should_continue_risk_analysis(state) == "Portfolio Manager"
+
+
+def test_budget_warning_lists_limits():
+    budget = mark_budget_limit(new_analysis_budget({}), "time")
+    warning = budget_warning({"analysis_budget": budget})
+    assert "分析预算告警" in warning
+    assert "时间预算" in warning
+    assert budget_warning({"analysis_budget": new_analysis_budget({})}) == ""
+
+
+def test_prepare_graph_run_creates_run_budget(monkeypatch, tmp_path):
+    import types
+
+    from tradingagents.default_config import DEFAULT_CONFIG
+    from tradingagents.graph import trading_graph as tg
+
+    class _FakeModel:
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def with_structured_output(self, schema, **kwargs):
+            return self
+
+        def invoke(self, *args, **kwargs):
+            return types.SimpleNamespace(content="ok")
+
+    class _FakeClient:
+        def get_llm(self):
+            return _FakeModel()
+
+    monkeypatch.setattr(tg, "create_llm_client", lambda *args, **kwargs: _FakeClient())
+    config = {
+        **DEFAULT_CONFIG,
+        "data_cache_dir": str(tmp_path / "cache"),
+        "results_dir": str(tmp_path / "results"),
+        "memory_log_path": str(tmp_path / "memory.md"),
+        "analysis_timeout": 120,
+        "max_analyst_tool_rounds": 3,
+        "evidence_append": True,
+    }
+    graph = tg.TradingAgentsGraph(["market"], config=config)
+    state, _args, _step = graph.prepare_graph_run("600519", "2026-12-08")
+    graph.close_graph_run()
+
+    budget = state["analysis_budget"]
+    assert budget["timeout_seconds"] == 120
+    assert budget["max_tool_rounds"] == 3

@@ -18,6 +18,7 @@ from tradingagents.agents.utils.agent_utils import (
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
+from tradingagents.agents.utils.run_budget import budget_exhausted_reason, force_partial_report
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -76,6 +77,17 @@ def create_hot_money_tracker(llm):
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
+
+        budget_reason = budget_exhausted_reason(state, state["messages"])
+        if budget_reason:
+            result, report, analysis_budget = force_partial_report(
+                prompt, llm, state, "hot_money", budget_reason
+            )
+            return {
+                "messages": [result],
+                "hot_money_report": report,
+                "analysis_budget": analysis_budget,
+            }
 
         chain = prompt | llm.bind_tools(tools)
         result = chain.invoke(state["messages"])

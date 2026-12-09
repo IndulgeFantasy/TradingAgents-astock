@@ -17,6 +17,7 @@ from tradingagents.llm_clients import ModelRuntime, create_llm_client
 from tradingagents.agents import *
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import TradingMemoryLog
+from tradingagents.agents.utils.run_budget import new_analysis_budget
 from tradingagents.config_validation import validate_config
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.agents.utils.agent_states import (
@@ -950,6 +951,7 @@ class TradingAgentsGraph:
             trade_date,
             past_context=past_context,
             evidence_run_id=str(self.config.get("evidence_run_id") or ""),
+            analysis_budget=new_analysis_budget(self.config),
         )
         return init_agent_state, args, resume_step
 
@@ -1040,6 +1042,7 @@ class TradingAgentsGraph:
             "evidence_sources": final_state.get("evidence_sources", []),
             "evidence_count": final_state.get("evidence_count", 0),
             "evidence_run_id": final_state.get("evidence_run_id", ""),
+            "analysis_budget": final_state.get("analysis_budget", {}),
             "investment_debate_state": {
                 "bull_history": final_state["investment_debate_state"]["bull_history"],
                 "bear_history": final_state["investment_debate_state"]["bear_history"],

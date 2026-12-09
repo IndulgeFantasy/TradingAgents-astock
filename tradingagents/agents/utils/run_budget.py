@@ -1,0 +1,233 @@
+"""Run-level research budget: tool rounds, wall-clock time, partial reports.
+
+The per-request :class:`~tradingagents.llm_clients.budget.ContextBudget` keeps a
+single call inside the model window.  This module handles the other failure
+mode: a run that keeps researching until the graph's recursion limit (or the
+user's patience) runs out, then fails without a report.
+
+The budget lives in ``AgentState["analysis_budget"]`` so it is per-run and does
+not leak between concurrent Web sessions.  Analysts check it before binding
+tools; when it is exhausted they make one no-tools call and write a report
+marked as partial.  Debate routing checks the time budget and jumps to the
+judge instead of starting another round.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+# A round is one assistant message carrying tool calls.  A round may contain
+# several parallel tool calls; counting rounds (not calls) keeps a normal
+# seven-tool analyst from burning the budget in two turns.
+DEFAULT_MAX_TOOL_ROUNDS = 8
+PARTIAL_REPORT_MARKER = "> ⚠️ 分析预算已用尽"
+
+_REASON_LABELS = {
+    "time": "时间预算",
+    "steps": "工具轮数上限",
+}
+
+
+def _positive_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _positive_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
+def new_analysis_budget(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Create the per-run budget stored in ``AgentState``."""
+    config = config or {}
+    return {
+        "started_at": time.time(),
+        "timeout_seconds": _positive_number(config.get("analysis_timeout")),
+        "max_tool_rounds": _positive_int(
+            config.get("max_analyst_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS
+        ),
+        "limits_hit": [],
+        "notes": [],
+    }
+
+
+def ensure_analysis_budget(state: dict[str, Any] | None) -> dict[str, Any]:
+    """Return a complete budget, filling fields for old checkpoints/tests."""
+    budget = dict((state or {}).get("analysis_budget") or {})
+    budget.setdefault("started_at", time.time())
+    budget.setdefault("timeout_seconds", None)
+    budget.setdefault("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
+    budget.setdefault("limits_hit", [])
+    budget.setdefault("notes", [])
+    return budget
+
+
+def reason_label(reason: str) -> str:
+    return _REASON_LABELS.get(reason, reason)
+
+
+def time_expired(budget: dict[str, Any]) -> bool:
+    timeout = _positive_number(budget.get("timeout_seconds"))
+    started_at = budget.get("started_at")
+    if timeout is None or started_at is None:
+        return False
+    try:
+        elapsed = time.time() - float(started_at)
+    except (TypeError, ValueError):
+        return False
+    return elapsed >= timeout
+
+
+def time_budget_expired(state: dict[str, Any] | None) -> bool:
+    return time_expired(ensure_analysis_budget(state))
+
+
+def count_tool_rounds(messages: Any) -> int:
+    """Count assistant messages that still carry tool calls."""
+    rounds = 0
+    for message in messages or []:
+        if isinstance(message, dict):
+            tool_calls = message.get("tool_calls") or []
+        else:
+            tool_calls = getattr(message, "tool_calls", None) or []
+        if tool_calls:
+            rounds += 1
+    return rounds
+
+
+def budget_exhausted_reason(
+    state: dict[str, Any] | None,
+    messages: Any,
+) -> str | None:
+    """Return ``"time"``, ``"steps"``, or ``None``."""
+    budget = ensure_analysis_budget(state)
+    if time_expired(budget):
+        return "time"
+    max_rounds = _positive_int(budget.get("max_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS)
+    if count_tool_rounds(messages) >= max_rounds:
+        return "steps"
+    return None
+
+
+def mark_budget_limit(budget: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Record a limit once and return the updated budget."""
+    updated = dict(budget)
+    hits = list(updated.get("limits_hit") or [])
+    if reason not in hits:
+        hits.append(reason)
+        updated["limits_hit"] = hits
+        notes = list(updated.get("notes") or [])
+        notes.append(f"{reason_label(reason)}已用尽，后续报告为部分报告。")
+        updated["notes"] = notes
+    return updated
+
+
+def partial_report_notice(reason: str, budget: dict[str, Any]) -> str:
+    rounds = _positive_int(budget.get("max_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS)
+    if reason == "steps":
+        detail = f"工具调用轮数已达到上限（{rounds} 轮）"
+    else:
+        detail = "本次分析的时间预算已用尽"
+    return (
+        "\n\n[系统提示] "
+        f"{detail}。请立即停止调用任何工具，仅基于以上已经获取到的数据，"
+        "撰写一份部分分析报告。报告开头必须原样包含："
+        f"{PARTIAL_REPORT_MARKER}（{reason_label(reason)}）。"
+        "无法取得的数据必须写成 [数据缺失: 字段名]；"
+        "基于推断而非工具数据的结论必须明确标注「推断」。"
+        "禁止编造数字，禁止假装已经获取未获取的数据。"
+    )
+
+
+def ensure_partial_marker(report: str, reason: str) -> str:
+    """Prepend the partial-report marker exactly once."""
+    text = str(report or "").strip()
+    marker = f"{PARTIAL_REPORT_MARKER}（{reason_label(reason)}）"
+    if marker in text:
+        return text
+    body = text or "（模型未返回报告正文）"
+    return (
+        f"{marker}，以下结论仅基于已获取的数据，"
+        "未覆盖部分按 [数据缺失: xxx] 标注。\n\n{body}"
+    )
+
+
+def _has_tool_results(messages: Any) -> bool:
+    for message in messages or []:
+        if isinstance(message, ToolMessage):
+            return True
+        if isinstance(message, dict) and message.get("role") == "tool":
+            return True
+    return False
+
+
+def force_partial_report(
+    prompt: Any,
+    llm: Any,
+    state: dict[str, Any],
+    role: str,
+    reason: str,
+) -> tuple[AIMessage, str, dict[str, Any]]:
+    """Ask the model for a no-tools report and mark it as partial.
+
+    Returns ``(message, report, budget)``.  The caller returns these directly
+    from the analyst node so the graph never routes to the tool node.
+    """
+    budget = ensure_analysis_budget(state)
+    messages = list(state.get("messages") or [])
+    if reason == "time" and not _has_tool_results(messages):
+        # No research happened before the deadline: do not spend another LLM
+        # call just to say so.
+        report = ensure_partial_marker(
+            "时间预算已用尽，本次未采集到可用数据。", reason
+        )
+        return AIMessage(content=report), report, mark_budget_limit(budget, reason)
+
+    notice = partial_report_notice(reason, budget)
+    final_messages = messages + [HumanMessage(content=notice)]
+
+    result = (prompt | llm).invoke(final_messages)
+    if getattr(result, "tool_calls", None):
+        # The model is not bound to tools, but some providers still emit tool
+        # calls.  Drop them so the graph cannot route back to the tool node.
+        result = AIMessage(content=str(getattr(result, "content", "") or ""))
+    report = result.content if getattr(result, "content", "") else ""
+    if not str(report).strip():
+        # Import lazily: agent_utils imports most data tools and would create a
+        # cycle at module import time.
+        from tradingagents.agents.utils.agent_utils import retry_report_generation
+
+        report = retry_report_generation(llm, final_messages, result, f"{role}_analyst")
+        if str(report).strip():
+            result = AIMessage(content=report)
+
+    report = ensure_partial_marker(str(report), reason)
+    return result, report, mark_budget_limit(budget, reason)
+
+
+def budget_warning(state: dict[str, Any] | None) -> str:
+    """Short warning for the final decision, or an empty string."""
+    budget = ensure_analysis_budget(state)
+    hits = list(budget.get("limits_hit") or [])
+    if not hits:
+        return ""
+    labels = "、".join(reason_label(hit) for hit in hits)
+    return (
+        f"\n\n> ⚠️ **分析预算告警**：本次研究因{labels}提前结束。"
+        "上游报告可能缺少部分数据，部分结论为推断；"
+        "最终决策应据此降低置信度并明确说明。"
+    )

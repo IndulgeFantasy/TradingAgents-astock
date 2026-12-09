@@ -21,6 +21,7 @@ class Propagator:
         trade_date: str,
         past_context: str = "",
         evidence_run_id: str = "",
+        analysis_budget: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         """Create the initial state for the agent graph."""
         return {
@@ -28,6 +29,7 @@ class Propagator:
             "company_of_interest": company_name,
             "trade_date": str(trade_date),
             "evidence_run_id": str(evidence_run_id or ""),
+            "analysis_budget": analysis_budget or {},
             "past_context": past_context,
             "investment_debate_state": InvestDebateState(
                 {

@@ -84,6 +84,21 @@ def validate_config(config: Mapping[str, Any]) -> list[ConfigIssue]:
         if not _positive_int(config.get(field)):
             issues.append(ConfigIssue(field, "must be a positive integer"))
 
+    if not _positive_int(config.get("max_analyst_tool_rounds", 8)):
+        issues.append(
+            ConfigIssue("max_analyst_tool_rounds", "must be a positive integer")
+        )
+
+    analysis_timeout = config.get("analysis_timeout")
+    if analysis_timeout is not None and (
+        not isinstance(analysis_timeout, (int, float))
+        or isinstance(analysis_timeout, bool)
+        or analysis_timeout <= 0
+    ):
+        issues.append(
+            ConfigIssue("analysis_timeout", "must be a positive number or null")
+        )
+
     lookback = config.get("market_lookback_days")
     if lookback is not None and not _positive_int(lookback):
         issues.append(ConfigIssue("market_lookback_days", "must be a positive integer or null"))

@@ -85,8 +85,12 @@ Breaking changes within the 0.x line are called out explicitly.
   用户可用 `~/.tradingagents/prompts/analysts/<role>.md`（或
   `TRADINGAGENTS_PROMPTS_DIR`）整段覆盖，支持 `{{current_date}}` / `{{ticker}}` /
   `{{lookback}}` 占位符。内置文件缺失会直接报错，不再静默使用空提示词。
-- 全量测试基线更新为 **779 passed / 34 skipped**（不含需 playwright_service 的
-  `test_market_analyst_stability.py`；该文件另有 4 个集成用例，服务不可达时自动跳过）。
+- 新增运行级分析预算：`max_analyst_tool_rounds`（默认 8，按工具轮数而非调用数）
+  与 `analysis_timeout`（秒，None 关闭）。超限时分析师停止调用工具、基于已有数据
+  写带 `> ⚠️ 分析预算已用尽` 标记的部分报告；多空/风控辩论提前进入 judge，PM
+  最终决策追加预算告警。`analysis_budget` 存入 `AgentState`，按 run 隔离。
+- 全量测试基线更新为 **793 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 788 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 

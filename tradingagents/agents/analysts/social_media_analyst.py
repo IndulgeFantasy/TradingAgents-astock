@@ -1,6 +1,7 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import build_instrument_context, get_analyst_prompt_suffix, get_fund_flow, get_industry_hotmap, get_market_context, get_news, retry_report_generation
 from tradingagents.agents.utils.prompt_library import load_prompt
+from tradingagents.agents.utils.run_budget import budget_exhausted_reason, force_partial_report
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -51,6 +52,17 @@ def create_social_media_analyst(llm):
         prompt = prompt.partial(tool_names=", ".join([tool.name for tool in tools]))
         prompt = prompt.partial(current_date=current_date)
         prompt = prompt.partial(instrument_context=instrument_context)
+
+        budget_reason = budget_exhausted_reason(state, state["messages"])
+        if budget_reason:
+            result, report, analysis_budget = force_partial_report(
+                prompt, llm, state, "social", budget_reason
+            )
+            return {
+                "messages": [result],
+                "sentiment_report": report,
+                "analysis_budget": analysis_budget,
+            }
 
         chain = prompt | llm.bind_tools(tools)
 

@@ -47,6 +47,10 @@ class AgentState(MessagesState):
     company_of_interest: Annotated[str, "Company that we are interested in trading"]
     trade_date: Annotated[str, "What date we are trading at"]
     evidence_run_id: Annotated[str, "Run/session id for the evidence ledger"]
+    analysis_budget: Annotated[
+        dict,
+        "Per-run step/time budget; limits_hit marks partial reports",
+    ]
 
     sender: Annotated[str, "Agent that sent this message"]
 

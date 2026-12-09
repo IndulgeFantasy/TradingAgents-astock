@@ -12,6 +12,7 @@ from tradingagents.agents.utils.agent_utils import (
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
+from tradingagents.agents.utils.run_budget import budget_exhausted_reason, force_partial_report
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -82,6 +83,17 @@ def create_news_analyst(llm):
         prompt = prompt.partial(instrument_context=instrument_context)
 
         messages = state["messages"]
+
+        budget_reason = budget_exhausted_reason(state, state["messages"])
+        if budget_reason:
+            result, report, analysis_budget = force_partial_report(
+                prompt, llm, state, "news", budget_reason
+            )
+            return {
+                "messages": [result],
+                "news_report": report,
+                "analysis_budget": analysis_budget,
+            }
 
         # 硬上限: 搜索/正文工具达上限后, 强制切换为无工具 LLM 调用生成最终报告。
         # 这样即使 LLM 一直想继续检索, 也绝不会出现"只记录搜索过程无分析结论"。

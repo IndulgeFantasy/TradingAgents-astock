@@ -31,6 +31,7 @@ from rich.align import Align
 from rich.rule import Rule
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from tradingagents.agents.utils.run_budget import new_analysis_budget
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.dataflows.evidence import (
     attach_evidence_snapshot,
@@ -1125,7 +1126,9 @@ def run_analysis(checkpoint: bool = False):
 
         # Initialize state and get graph args with callbacks
         init_agent_state = graph.propagator.create_initial_state(
-            selections["ticker"], selections["analysis_date"]
+            selections["ticker"],
+            selections["analysis_date"],
+            analysis_budget=new_analysis_budget(graph.config),
         )
         # Pass callbacks to graph config for tool execution tracking
         # (LLM tracking is handled separately via LLM constructor)
