@@ -1337,6 +1337,7 @@ def _default(
         json_out=False,
         session_id=None,
         resume=None,
+        plan_only=False,
     )
 
 
@@ -1389,6 +1390,11 @@ def analyze(
     resume: Optional[str] = typer.Option(
         None, "--resume", help="Resume a session by id (ticker/date/analysts come from it)."
     ),
+    plan_only: bool = typer.Option(
+        False,
+        "--plan",
+        help="Print the research plan and exit without running the analysis.",
+    ),
 ):
     if clear_checkpoints:
         from tradingagents.graph.checkpointer import clear_all_checkpoints
@@ -1398,13 +1404,15 @@ def analyze(
     headless = any(
         value is not None
         for value in (ticker, trade_date, analysts, provider, model, quick_model, deep_model, session_id, resume)
-    ) or json_out
+    ) or json_out or plan_only
     if not headless:
         run_analysis(checkpoint=checkpoint)
         return
 
     if json_out and not (ticker or resume or session_id):
         raise typer.BadParameter("--json requires --ticker, --session-id or --resume")
+    if plan_only and not (ticker or resume or session_id):
+        raise typer.BadParameter("--plan requires --ticker, --session-id or --resume")
 
     from cli.headless import run_headless
 
@@ -1421,6 +1429,7 @@ def analyze(
         checkpoint=checkpoint,
         session_id=session_id,
         resume=resume,
+        plan_only=plan_only,
     )
     if code:
         raise typer.Exit(code=code)

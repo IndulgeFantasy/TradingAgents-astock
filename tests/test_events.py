@@ -8,6 +8,10 @@ import json
 from tradingagents.events import EventEmitter, EventType, stage_updates
 
 
+def test_plan_event_type_is_registered():
+    assert EventType.PLAN_UPDATED == "plan.updated"
+
+
 class _Store:
     def __init__(self) -> None:
         self.events = []

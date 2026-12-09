@@ -19,6 +19,7 @@ from tradingagents.analysis_stages import ANALYST_STAGE_IDS, PIPELINE_STAGES
 from tradingagents.config_validation import has_errors, validate_config
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.events import EventEmitter, EventType, stage_updates
+from tradingagents.plan import build_research_plan, format_plan_text
 from tradingagents.sessions import SessionInfo, SessionStore
 from tradingagents.utils.redaction import redact
 
@@ -141,6 +142,7 @@ def run_headless(
     checkpoint: bool = False,
     session_id: str | None = None,
     resume: str | None = None,
+    plan_only: bool = False,
 ) -> int:
     """Run one analysis without any interactive prompt; return an exit code."""
     started = time.time()
@@ -174,6 +176,24 @@ def run_headless(
     except (TypeError, ValueError) as exc:
         error_console.print(f"[red]{redact(exc)}[/red]")
         return 2
+
+    plan = build_research_plan(
+        ticker=resolved_ticker,
+        trade_date=resolved_date,
+        analysts=resolved_analysts,
+        config=config,
+    )
+    if plan_only:
+        if json_mode:
+            emitter = EventEmitter(
+                "plan",
+                stream=sys.stdout,
+                stream_ensure_ascii=True,
+            )
+            emitter.emit(EventType.PLAN_UPDATED, plan=plan)
+        else:
+            console.print(format_plan_text(plan))
+        return 0
 
     if resolved.id and resolved.path and resolved.path.exists():
         # Resuming an existing archive: keep its events and continue at next_seq.
@@ -211,6 +231,7 @@ def run_headless(
     )
     config["evidence_run_id"] = resolved.id
     config["evidence_append"] = bool(resume or session_id)
+    emitter.emit(EventType.PLAN_UPDATED, plan=plan)
     emitter.emit(
         EventType.ANALYSIS_STARTED,
         ticker=resolved_ticker,

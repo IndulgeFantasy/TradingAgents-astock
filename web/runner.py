@@ -13,6 +13,7 @@ from tradingagents.analysis_stages import (
     PIPELINE_STAGES,
 )
 from tradingagents.events import EventEmitter, EventType
+from tradingagents.plan import build_research_plan
 from tradingagents.sessions import SessionStore
 from tradingagents.utils.redaction import redact
 from web.history import clear_incomplete_task, record_incomplete_task
@@ -295,6 +296,13 @@ def run_analysis_in_thread(
             emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
         config["evidence_run_id"] = tracker.session_id
         config["evidence_append"] = bool(session_id)
+        plan = build_research_plan(
+            ticker=ticker,
+            trade_date=trade_date,
+            analysts=analysts,
+            config=config,
+        )
+        emitter.emit(EventType.PLAN_UPDATED, plan=plan)
         emitter.emit(
             EventType.ANALYSIS_STARTED,
             ticker=ticker,

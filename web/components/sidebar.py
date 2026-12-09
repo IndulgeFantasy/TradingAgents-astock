@@ -442,6 +442,14 @@ def render_sidebar() -> None:
     if start_date >= trade_date:
         st.caption("⚠️ 起始日期应早于分析日期，已按最小窗口（5 天）处理。")
 
+    st.checkbox(
+        "开始前预览研究计划",
+        value=True,
+        key="preview_plan",
+        help="勾选后，点击「开始分析」会先显示标的、分析师、数据源、预算和需要确认的问题；"
+             "确认后才真正启动。取消勾选可直接开跑。",
+    )
+
     with st.expander("⚙️ 模型配置", expanded=False):
         _render_llm_config()
 

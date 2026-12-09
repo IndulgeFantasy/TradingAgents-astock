@@ -285,13 +285,21 @@ tradingagents sessions delete <session-id> --yes
 
 # 继续一个已有会话（ticker/date/analysts 从归档读取；有 checkpoint 时会续跑）
 tradingagents analyze --resume <session-id> --json
+
+# 只预览研究计划，不跑分析、不创建 session
+tradingagents analyze --ticker 600519 --date 2026-12-08 --plan
+tradingagents analyze --ticker 600519 --date 2026-12-08 --plan --json
 ```
 
 事件是版本化 JSON 信封：`v / seq / ts / session / type / payload`，包括
-`analysis.started`、`stage.started`、`stage.completed`、`llm.usage`、
+`plan.updated`、`analysis.started`、`stage.started`、`stage.completed`、`llm.usage`、
 `analysis.completed`、`analysis.failed`、`analysis.cancelled`。Web UI 的后台分析
 也会写入同一份会话归档。CLI 退出码：`0` 成功、`1` 失败、`2` 参数/配置错误、
 `130` 取消。
+
+Web 侧栏默认勾选「开始前预览研究计划」。新建分析时先显示标的、日期、分析师、
+数据源、预算、模型和需要确认的问题（周末日期、非 6 位代码、只跑部分分析师等）；
+点击「确认并开始分析」后才真正启动。取消勾选可直接开跑。
 
 模型适配层会在已知模型的上下文窗口时，调用前自动缩短旧工具结果和旧对话文本；
 未知窗口不猜。Web 侧栏新增「归档会话」，可打开最近的会话继续追加事件。

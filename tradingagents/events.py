@@ -23,6 +23,7 @@ class EventType:
     """Event names.  Additive changes do not bump the schema version."""
 
     SESSION_STARTED = "session.started"
+    PLAN_UPDATED = "plan.updated"
     ANALYSIS_STARTED = "analysis.started"
     STAGE_STARTED = "stage.started"
     STAGE_COMPLETED = "stage.completed"

@@ -179,11 +179,21 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
   **不创建重试任务**，否则重试面板会被正常空结果刷满。
 ⚠️ **新增核心工具时在这里加解析器**，不要往 generic table regex 里塞格式特例。
 
+### Plan mode / ask_user（v0.5.23）
+`tradingagents/plan.py` 生成确定性研究计划（不调用 LLM），事件协议新增
+`EventType.PLAN_UPDATED = "plan.updated"`：
+- headless 每次运行先发 `plan.updated`，再发 `analysis.started`；
+- `--plan` 只打印计划并退出，**不创建 session**；`--plan --json` 输出事件信封；
+- Web 侧栏「开始前预览研究计划」默认勾选，fresh run 先进入确认页；resume 不预览；
+- 计划里的 `questions` 覆盖周末日期、非 6 位代码、只跑部分分析师、未设回溯窗口。
+⚠️ **计划里不要放 `backend_url` / API key**；新增配置字段要同步进
+`build_research_plan`，否则计划与实际运行会漂移。
+
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-807 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 802 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+815 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 810 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

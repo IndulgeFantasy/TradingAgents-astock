@@ -25,7 +25,10 @@ from tradingagents.utils.logging_setup import setup_file_logging  # noqa: E402
 setup_file_logging(_PROJECT_ROOT / "logs", "tradingagents_web")
 
 from tradingagents.default_config import DEFAULT_CONFIG  # noqa: E402
+from tradingagents.analysis_stages import ANALYST_STAGE_IDS  # noqa: E402
+from tradingagents.plan import build_research_plan  # noqa: E402
 
+from web.components.plan_view import render_plan_confirmation  # noqa: E402
 from web.components.progress_panel import render_progress  # noqa: E402
 from web.components.report_viewer import render_report  # noqa: E402
 from web.components.sidebar import (  # noqa: E402
@@ -215,6 +218,7 @@ with st.sidebar:
 
 # ── Handle "Start Analysis" trigger ──────────────────────────────────────────
 
+launch_request: tuple[dict, dict] | None = None
 start_req = st.session_state.pop("start_analysis", None)
 if start_req:
     # 唯一的消费点，所以模型校验挂在这里。`start_analysis` 有 4 个生产者——侧栏
@@ -227,35 +231,86 @@ if start_req:
     if model_error:
         st.error(f"❌ {model_error}")
     else:
-        if start_req.get("fresh"):
-            from tradingagents.graph.checkpointer import clear_checkpoint
-
-            clear_incomplete_task(start_req["ticker"], start_req["trade_date"])
-            clear_checkpoint(
-                DEFAULT_CONFIG["data_cache_dir"],
-                start_req["ticker"],
-                start_req["trade_date"],
+        preview = (
+            bool(start_req.get("fresh"))
+            and bool(st.session_state.get("preview_plan", True))
+            and not start_req.get("confirmed")
+        )
+        if preview:
+            plan = build_research_plan(
+                ticker=start_req["ticker"],
+                trade_date=start_req["trade_date"],
+                analysts=list(
+                    config.get("selected_analysts") or ANALYST_STAGE_IDS
+                ),
+                config=config,
             )
+            st.session_state["pending_plan"] = {
+                "request": start_req,
+                "plan": plan,
+            }
+            st.rerun()
+        else:
+            launch_request = (start_req, config)
 
-        tracker = ProgressTracker(
-            ticker=start_req["ticker"],
-            trade_date=start_req["trade_date"],
+
+def _launch_analysis(start_req: dict, config: dict) -> None:
+    if start_req.get("fresh"):
+        from tradingagents.graph.checkpointer import clear_checkpoint
+
+        clear_incomplete_task(start_req["ticker"], start_req["trade_date"])
+        clear_checkpoint(
+            DEFAULT_CONFIG["data_cache_dir"],
+            start_req["ticker"],
+            start_req["trade_date"],
         )
-        st.session_state["tracker"] = tracker
-        st.session_state["viewing_history"] = None
-        run_analysis_in_thread(
-            ticker=start_req["ticker"],
-            trade_date=start_req["trade_date"],
-            config=config,
-            tracker=tracker,
-            session_id=start_req.get("session_id"),
-        )
+
+    tracker = ProgressTracker(
+        ticker=start_req["ticker"],
+        trade_date=start_req["trade_date"],
+    )
+    st.session_state["tracker"] = tracker
+    st.session_state["viewing_history"] = None
+    run_analysis_in_thread(
+        ticker=start_req["ticker"],
+        trade_date=start_req["trade_date"],
+        config=config,
+        tracker=tracker,
+        session_id=start_req.get("session_id"),
+    )
+
+
+if launch_request is not None:
+    _launch_analysis(*launch_request)
 
 
 # ── Main area state machine ─────────────────────────────────────────────────
 
-tracker: ProgressTracker | None = st.session_state.get("tracker")
 viewing_history: str | None = st.session_state.get("viewing_history")
+pending_plan = st.session_state.get("pending_plan")
+if viewing_history and pending_plan:
+    # Opening a history report should not leave a stale plan card behind.
+    st.session_state.pop("pending_plan", None)
+    pending_plan = None
+
+if pending_plan:
+    def _confirm_plan() -> None:
+        request = dict(pending_plan["request"])
+        request["confirmed"] = True
+        st.session_state["start_analysis"] = request
+        st.session_state.pop("pending_plan", None)
+        st.rerun()
+
+    def _cancel_plan() -> None:
+        st.session_state.pop("pending_plan", None)
+        st.rerun()
+
+    render_plan_confirmation(
+        pending_plan["plan"], _confirm_plan, _cancel_plan
+    )
+    st.stop()
+
+tracker: ProgressTracker | None = st.session_state.get("tracker")
 
 # State 1: Viewing a historical analysis
 if viewing_history:

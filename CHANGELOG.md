@@ -94,8 +94,12 @@ Breaking changes within the 0.x line are called out explicitly.
   fallback` 与字段级 `state(missing|empty) / reason / retryable`。正常空结果
   （未上榜、无解禁、历史分析略去实时快照）不创建重试任务；三表新浪失败时标注
   同花顺 F10 兜底。Web 取数缺口面板显示版本与兜底来源。
-- 全量测试基线更新为 **807 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 802 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 新增研究计划预览：`tradingagents/plan.py` 生成确定性计划（标的 / 日期 / 分析师 /
+  数据源 / 预算 / 模型 / 待确认问题），事件协议新增 `plan.updated`。headless 在
+  `analysis.started` 前先发计划事件；`--plan` 只预览不跑、不创建 session；
+  `--plan --json` 输出事件信封。Web 侧栏新增「开始前预览研究计划」，确认后才启动。
+- 全量测试基线更新为 **815 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 810 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 
