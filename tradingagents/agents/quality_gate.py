@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.utils.prompt_safety import detect_injection, safety_instruction
 from tradingagents.dataflows.data_quality import FAILURE_MARKERS
 from tradingagents.dataflows.evidence import (
     audit_report_citations,
@@ -109,7 +110,7 @@ def _build_review_prompt(
 - C: 缺少 3+ 项或有数据时效问题，需谨慎使用
 - D: 大量缺失或主要为失败信息，可信度低
 - F: 报告为空或完全无效
-"""
+""" + safety_instruction()
 
 
 def create_quality_gate(llm):
@@ -131,6 +132,16 @@ def create_quality_gate(llm):
 
         evidence_records = get_evidence(ticker, trade_date, run_id)
         known_ids = {str(record.get("id", "")) for record in evidence_records}
+        injection_count = sum(
+            1
+            for record in evidence_records
+            if (record.get("injection_flags") or {}).get("suspicious")
+        )
+        report_injection_count = sum(
+            1
+            for field in REPORT_FIELDS.values()
+            if detect_injection(reports.get(field, ""))["suspicious"]
+        )
         audits = {
             analyst_type: audit_report_citations(
                 reports[field], known_ids=known_ids
@@ -185,6 +196,16 @@ def create_quality_gate(llm):
                 )
         if citations["evidence_count"] == 0:
             citation_lines.append("- ⚠️ 本次没有记录任何工具证据")
+        if injection_count:
+            citation_lines.append(
+                f"- ⚠️ 外部文本告警: {injection_count} 条工具结果含指令性内容，"
+                "已按数据处理，未执行"
+            )
+        if report_injection_count:
+            citation_lines.append(
+                f"- ⚠️ 报告文本告警: {report_injection_count} 份分析师报告含指令性文本，"
+                "已按数据处理，未执行"
+            )
         citation_summary_text = "\n".join(citation_lines)
 
         llm_review = ""

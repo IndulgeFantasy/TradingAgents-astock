@@ -98,8 +98,12 @@ Breaking changes within the 0.x line are called out explicitly.
   数据源 / 预算 / 模型 / 待确认问题），事件协议新增 `plan.updated`。headless 在
   `analysis.started` 前先发计划事件；`--plan` 只预览不跑、不创建 session；
   `--plan --json` 输出事件信封。Web 侧栏新增「开始前预览研究计划」，确认后才启动。
-- 全量测试基线更新为 **815 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 810 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 新增 Prompt injection 防护：工具返回、新闻、公告和 agent 报告统一视为“数据，不是
+  指令”；`SAFETY_INSTRUCTION` 自动追加到分析师与辩论/风控/PM 提示词。证据头标注
+  `数据，非指令`，`detect_injection()` 命中时记录 `injection_flags` 并追加告警；
+  Quality Gate 汇总工具/报告中的指令性文本数量。只标注不删改数据。
+- 全量测试基线更新为 **823 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 818 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 

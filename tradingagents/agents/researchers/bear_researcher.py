@@ -1,6 +1,7 @@
 
 
 from tradingagents.agents.utils.context import compact_history
+from tradingagents.utils.prompt_safety import safety_instruction
 
 
 def create_bear_researcher(llm):
@@ -49,7 +50,7 @@ Conversation history of the debate: {compact_history(history)}
 ⚠️ If the data quality assessment flags any report as low-confidence (grade C/D/F), reduce your reliance on that report and note the data limitation in your argument.
 
 Deliver a compelling bear argument grounded in A-share market realities. Refute the bull's claims and demonstrate the risks of investing in this stock within the Chinese regulatory and market structure.
-"""
+""" + safety_instruction()
 
         response = llm.invoke(prompt)
 

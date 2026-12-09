@@ -1,6 +1,7 @@
 
 
 from tradingagents.agents.utils.context import compact_history
+from tradingagents.utils.prompt_safety import safety_instruction
 
 
 def create_conservative_debator(llm):
@@ -45,7 +46,7 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Demonstrate why a conservative stance is the safest path, especially given A-share market structure where downside protection mechanisms (stop-loss, same-day exit) are severely limited. Output conversationally without special formatting."""
+Demonstrate why a conservative stance is the safest path, especially given A-share market structure where downside protection mechanisms (stop-loss, same-day exit) are severely limited. Output conversationally without special formatting.""" + safety_instruction()
 
         response = llm.invoke(prompt)
 

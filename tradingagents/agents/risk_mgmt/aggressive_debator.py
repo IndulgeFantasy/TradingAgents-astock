@@ -1,6 +1,7 @@
 
 
 from tradingagents.agents.utils.context import compact_history
+from tradingagents.utils.prompt_safety import safety_instruction
 
 
 def create_aggressive_debator(llm):
@@ -44,7 +45,7 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Engage actively, debate persuasively, and assert why aggressive positioning is optimal for this A-share opportunity. Output conversationally without special formatting."""
+Engage actively, debate persuasively, and assert why aggressive positioning is optimal for this A-share opportunity. Output conversationally without special formatting.""" + safety_instruction()
 
         response = llm.invoke(prompt)
 

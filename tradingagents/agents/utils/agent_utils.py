@@ -1,6 +1,8 @@
 from langchain_core.messages import HumanMessage, RemoveMessage
 import logging
 
+from tradingagents.utils.prompt_safety import safety_instruction
+
 
 # Import tools from separate utility files
 from tradingagents.agents.utils.core_stock_tools import (
@@ -85,9 +87,10 @@ def get_language_instruction() -> str:
     """
     from tradingagents.dataflows.config import get_config
     lang = get_config().get("output_language", "English")
+    safety = safety_instruction()
     if lang.strip().lower() == "english":
-        return _EVIDENCE_INSTRUCTION
-    return _EVIDENCE_INSTRUCTION + f" Write your entire response in {lang}."
+        return _EVIDENCE_INSTRUCTION + safety
+    return _EVIDENCE_INSTRUCTION + safety + f" Write your entire response in {lang}."
 
 
 _logger = logging.getLogger(__name__)
