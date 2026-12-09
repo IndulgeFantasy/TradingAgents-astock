@@ -171,11 +171,22 @@ def _render_missing_data_panel(
                     reason = state.get("reason", "")
                     retryable = "可重试" if state.get("retryable") else "不可重试"
                     st.caption(f"- 字段 `{field_name}`：{reason}（{retryable}）")
-            if task.get("source") or task.get("as_of"):
-                st.caption(
-                    f"来源：{task.get('source') or '未知'}"
-                    f" | 时点：{task.get('as_of') or '未知'}"
+            if task.get("source") or task.get("as_of") or task.get("revision") or task.get("fallback"):
+                revision = task.get("revision")
+                revision_text = (
+                    "预估/快报" if revision == "provisional"
+                    else "最终" if revision == "final"
+                    else ""
                 )
+                parts = [
+                    f"来源：{task.get('source') or '未知'}",
+                    f"时点：{task.get('as_of') or '未知'}",
+                ]
+                if revision_text:
+                    parts.append(f"版本：{revision_text}")
+                if task.get("fallback"):
+                    parts.append(f"兜底：{task['fallback']}")
+                st.caption(" | ".join(parts))
             if task.get("message"):
                 st.markdown(f"- 返回信息：{task['message']}")
             retry_attempts = int(task.get("retry_attempts", 0) or 0)

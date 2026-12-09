@@ -27,8 +27,10 @@ from tradingagents.dataflows.data_quality import (
 )
 from tradingagents.dataflows.evidence import (
     evidence_header,
+    parse_metadata,
     record_tool_evidence,
 )
+from tradingagents.dataflows.field_parsers import parse_tool_fields
 from tradingagents.dataflows.utils import safe_ticker_component
 
 
@@ -260,9 +262,20 @@ def _text_preview(text: str, limit: int = 500) -> str:
     return cleaned[: limit - 3] + "..."
 
 
-def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any] | None:
+def _diagnose_result(
+    content: Any,
+    *,
+    status: str = "success",
+    tool_name: str = "",
+) -> dict[str, Any] | None:
     text = "" if content is None else str(content)
+    dedicated = parse_tool_fields(tool_name, text, status=status)
     markers = sorted({m.strip() for m in _EXPLICIT_MISSING_RE.findall(text) if m.strip()})
+    markers.extend(
+        item
+        for item in dedicated.get("missing_items", [])
+        if item and item not in markers
+    )
     stripped = text.strip()
     # A successful tool may return a news article whose title starts with
     # ``Error``.  Treat that prefix as a failure only for short, structured
@@ -276,19 +289,23 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
     failed = (
         status == "error"
         or error_prefix
+        or dedicated.get("failed", False)
         or any(pattern.search(text) for pattern in _FAILURE_PATTERNS)
     )
 
-    if not markers and not failed:
+    dedicated_missing = [
+        state
+        for state in dedicated.get("field_states", [])
+        if isinstance(state, dict) and state.get("state") == "missing"
+    ]
+    if not markers and not failed and not dedicated_missing:
         return None
 
-    if not markers:
+    if not markers and failed:
         markers = ["接口返回失败或空数据"]
 
     severity = "failed" if failed and not _EXPLICIT_MISSING_RE.search(text) else "partial"
-    from tradingagents.dataflows.evidence import parse_metadata
-
-    metadata = parse_metadata(text, status=status)
+    metadata = parse_metadata(text, status=status, tool_name=tool_name)
     field_states = []
     seen_fields: set[str] = set()
     for state in metadata.get("field_states", []):
@@ -298,12 +315,15 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
         if not field or field in seen_fields:
             continue
         seen_fields.add(field)
+        retryable = state.get("retryable")
+        if retryable is None:
+            retryable = severity == "failed"
         field_states.append(
             {
                 "field": field,
-                "state": "missing",
+                "state": str(state.get("state", "missing")),
                 "severity": severity,
-                "retryable": severity == "failed",
+                "retryable": bool(retryable),
                 "reason": state.get("reason") or _text_preview(text, limit=160),
             }
         )
@@ -327,6 +347,7 @@ def _diagnose_result(content: Any, *, status: str = "success") -> dict[str, Any]
         "source": metadata.get("source", ""),
         "as_of": metadata.get("as_of", ""),
         "revision": metadata.get("revision"),
+        "fallback": metadata.get("fallback", ""),
         "message": _text_preview(text) or "工具调用没有返回可用内容",
     }
 
@@ -379,7 +400,7 @@ def record_tool_result(
 
     normalized_args = _normalize_args(args)
     task_id = _task_id(ticker, trade_date, stage, tool_name, normalized_args, run_id)
-    diagnosis = _diagnose_result(content, status=status)
+    diagnosis = _diagnose_result(content, status=status, tool_name=tool_name)
     entries = _load_index()
     now = time.time()
 
@@ -432,6 +453,7 @@ def record_tool_result(
             "source": diagnosis.get("source", ""),
             "as_of": diagnosis.get("as_of", ""),
             "revision": diagnosis.get("revision"),
+            "fallback": diagnosis.get("fallback", ""),
             "message": diagnosis["message"],
             "updated_at": now,
             "resolved_at": None,

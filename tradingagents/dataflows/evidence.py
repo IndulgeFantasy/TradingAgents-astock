@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from tradingagents.dataflows.data_quality import EXPLICIT_MISSING_RE
+from tradingagents.dataflows.field_parsers import parse_tool_fields
 
 _EVIDENCE_DIR = Path(
     os.environ.get("TRADINGAGENTS_EVIDENCE_DIR", str(Path.home() / ".tradingagents" / "evidence"))
@@ -175,20 +176,63 @@ def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
     return states
 
 
-def parse_metadata(content: Any, *, status: str = "success") -> dict[str, Any]:
+def _merge_field_states(
+    primary: list[dict[str, Any]],
+    secondary: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for state in list(primary) + list(secondary):
+        if not isinstance(state, dict):
+            continue
+        field = str(state.get("field", "")).strip()
+        if not field or field in seen:
+            continue
+        seen.add(field)
+        merged.append(state)
+    return merged
+
+
+def parse_metadata(
+    content: Any,
+    *,
+    status: str = "success",
+    tool_name: str = "",
+) -> dict[str, Any]:
     text = "" if content is None else str(content)
     source_match = _SOURCE_RE.search(text)
     as_of_match = _AS_OF_RE.search(text)
     revision_match = _REVISION_RE.search(text[:2000])
-    field_states = _field_states_from_text(text, status=status)
-    missing = sorted({state["field"] for state in field_states})
-    revision = None
-    if revision_match:
-        revision = "provisional" if revision_match.group(1).lower().startswith(("预估", "preliminary", "provisional")) else "final"
+    generic_states = _field_states_from_text(text, status=status)
+    dedicated = parse_tool_fields(tool_name, text, status=status)
+    field_states = _merge_field_states(
+        dedicated.get("field_states", []), generic_states
+    )
+    missing = sorted(
+        {
+            state["field"]
+            for state in field_states
+            if state.get("state", "missing") == "missing"
+        }
+    )
+    revision = dedicated.get("revision")
+    if revision is None and revision_match:
+        revision = (
+            "provisional"
+            if revision_match.group(1).lower().startswith(
+                ("预估", "preliminary", "provisional")
+            )
+            else "final"
+        )
     return {
-        "source": source_match.group(1).strip() if source_match else "",
-        "as_of": as_of_match.group(1) if as_of_match else "",
+        "source": dedicated.get("source") or (
+            source_match.group(1).strip() if source_match else ""
+        ),
+        "as_of": dedicated.get("as_of") or (
+            as_of_match.group(1) if as_of_match else ""
+        ),
         "revision": revision,
+        "fallback": dedicated.get("fallback", ""),
         "missing_items": missing,
         "field_states": field_states,
     }
@@ -214,7 +258,7 @@ def record_tool_evidence(
         return None
     text = "" if content is None else str(content)
     normalized_args = _normalize_args(args)
-    metadata = parse_metadata(text, status=status)
+    metadata = parse_metadata(text, status=status, tool_name=tool_name)
     with _EVIDENCE_LOCK:
         records = _load_unlocked(ticker, trade_date, run_id)
         next_id = 1
@@ -235,6 +279,7 @@ def record_tool_evidence(
             "source": metadata["source"],
             "as_of": metadata["as_of"],
             "revision": metadata["revision"],
+            "fallback": metadata.get("fallback", ""),
             "missing_items": metadata["missing_items"],
             "field_states": metadata["field_states"],
             "chars": len(text),
@@ -283,6 +328,7 @@ def evidence_sources(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 "source": record.get("source", ""),
                 "as_of": record.get("as_of", ""),
                 "revision": record.get("revision"),
+                "fallback": record.get("fallback", ""),
                 "missing_items": record.get("missing_items", []),
                 "field_states": record.get("field_states", []),
                 "status": record.get("status", ""),
@@ -324,6 +370,8 @@ def source_line(source: dict[str, Any]) -> str:
         parts.append(f"as of {source['as_of']}")
     if source.get("revision"):
         parts.append(str(source["revision"]))
+    if source.get("fallback"):
+        parts.append(f"fallback: {source['fallback']}")
     args = source.get("args") or {}
     arg_text = ", ".join(f"{key}={value}" for key, value in args.items())
     missing = source.get("missing_items") or []
@@ -348,6 +396,8 @@ def evidence_header(record: dict[str, Any], *, content: str) -> str:
         parts.append(f"source: {record['source']}")
     if record.get("revision"):
         parts.append(str(record["revision"]))
+    if record.get("fallback"):
+        parts.append(f"fallback: {record['fallback']}")
     missing = record.get("missing_items") or []
     if missing:
         parts.append("missing: " + ", ".join(str(item) for item in missing))

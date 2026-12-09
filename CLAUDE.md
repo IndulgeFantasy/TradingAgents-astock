@@ -50,6 +50,7 @@
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
+- `tradingagents/dataflows/field_parsers.py` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
 - `tradingagents/agents/utils/agent_utils.py` - 工具聚合导入
 - `tradingagents/agents/utils/prompt_library.py` - 分析师提示词/技能 Markdown 加载
 - `tradingagents/prompts/analysts/` - 7 个分析师内置提示词（改提示词不用改 Python）
@@ -168,11 +169,21 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ⚠️ **别把轮数改成按工具调用数计**——一次并行 7 个工具会被误判超限。
 ⚠️ **别在 `force_partial_report` 里 bind_tools**——模型可能继续要工具，等于预算没停。
 
+### 5 个核心工具的字段级解析（v0.5.23）
+`dataflows/field_parsers.py` 为 `get_stock_kline_full`、三张财报、`get_fund_flow`、
+`get_dragon_tiger_board`、`get_lockup_expiry` 提供专用解析，输出
+`source / as_of / revision / fallback / field_states`。每个字段状态带
+`state=missing|empty`、`reason`、`retryable`：
+- `missing`：应有值但缺失，会创建缺失任务；
+- `empty`：正常空结果（近 30 日未上龙虎榜、未来 90 天无解禁、历史分析略去实时快照），
+  **不创建重试任务**，否则重试面板会被正常空结果刷满。
+⚠️ **新增核心工具时在这里加解析器**，不要往 generic table regex 里塞格式特例。
+
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-793 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 788 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+807 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 802 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

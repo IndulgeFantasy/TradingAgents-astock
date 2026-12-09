@@ -89,8 +89,13 @@ Breaking changes within the 0.x line are called out explicitly.
   与 `analysis_timeout`（秒，None 关闭）。超限时分析师停止调用工具、基于已有数据
   写带 `> ⚠️ 分析预算已用尽` 标记的部分报告；多空/风控辩论提前进入 judge，PM
   最终决策追加预算告警。`analysis_budget` 存入 `AgentState`，按 run 隔离。
-- 全量测试基线更新为 **793 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 788 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 新增 5 个核心工具专用字段解析（K 线 / 财报三表 / 资金流 / 龙虎榜 / 解禁）：识别
+  固定宽度 K 线表、CSV 三表、分节资金流等格式，输出 `source / as_of / revision /
+  fallback` 与字段级 `state(missing|empty) / reason / retryable`。正常空结果
+  （未上榜、无解禁、历史分析略去实时快照）不创建重试任务；三表新浪失败时标注
+  同花顺 F10 兜底。Web 取数缺口面板显示版本与兜底来源。
+- 全量测试基线更新为 **807 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 802 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 
