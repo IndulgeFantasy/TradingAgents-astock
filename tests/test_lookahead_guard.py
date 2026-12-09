@@ -319,13 +319,13 @@ def test_profit_forecast_curr_date_is_required():
 
 def test_fundamentals_prompt_tells_the_model_to_pass_the_date():
     """工具签名要求了还不够——提示词不提，模型也不会主动传。"""
-    import inspect
+    from tradingagents.agents.utils.prompt_library import load_builtin_prompt
 
-    from tradingagents.agents.analysts import fundamentals_analyst
-
-    src = inspect.getsource(fundamentals_analyst.create_fundamentals_analyst)
-    assert "get_profit_forecast(ticker, curr_date)" in src
-    assert "curr_date 必须传" in src
+    prompt = load_builtin_prompt(
+        "fundamentals", values={"current_date": "2026-12-08", "ticker": "600519"}
+    )
+    assert "get_profit_forecast(ticker, curr_date)" in prompt
+    assert "curr_date 必须传" in prompt
 
 
 def test_fund_flow_history_trimmed_to_twenty_rows(monkeypatch):
@@ -397,14 +397,14 @@ def test_statement_tools_forward_curr_date():
 
 
 def test_fundamentals_prompt_asks_for_date_on_statement_tools():
-    import inspect
+    from tradingagents.agents.utils.prompt_library import load_builtin_prompt
 
-    from tradingagents.agents.analysts import fundamentals_analyst
-
-    src = inspect.getsource(fundamentals_analyst.create_fundamentals_analyst)
+    prompt = load_builtin_prompt(
+        "fundamentals", values={"current_date": "2026-12-08", "ticker": "600519"}
+    )
     for name in ("get_balance_sheet", "get_cashflow", "get_income_statement"):
-        assert f"{name}(ticker, curr_date)" in src, name
-    assert "三张财报表的 **curr_date 也必须传" in src
+        assert f"{name}(ticker, curr_date)" in prompt, name
+    assert "三张财报表的 **curr_date 也必须传" in prompt
 
 
 def test_statement_tools_refuse_an_empty_date(monkeypatch):

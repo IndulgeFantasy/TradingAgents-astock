@@ -80,10 +80,13 @@ Breaking changes within the 0.x line are called out explicitly.
   `missing_data` 任务也按 run 隔离。
 - 新增 Markdown 分析师检查清单：`tradingagents/skills/*.md`，用户可用
   `~/.tradingagents/skills/<role>.md` 或 `<role>/SKILL.md` 覆盖；提示词中自动追加。
-- 新增完整提示词覆盖入口：`~/.tradingagents/prompts/analysts/<role>.md`（或
-  `TRADINGAGENTS_PROMPTS_DIR`）可整段替换 7 个分析师的内置提示词，支持
-  `{{current_date}}` / `{{ticker}}` 等占位符；文件缺失时回退到 Python 内置提示词。
-- 全量测试基线更新为 **767 passed / 34 skipped**。
+- 新增完整提示词覆盖入口：7 个分析师的内置提示词已迁到
+  `tradingagents/prompts/analysts/<role>.md`，改提示词不再需要改 Python；
+  用户可用 `~/.tradingagents/prompts/analysts/<role>.md`（或
+  `TRADINGAGENTS_PROMPTS_DIR`）整段覆盖，支持 `{{current_date}}` / `{{ticker}}` /
+  `{{lookback}}` 占位符。内置文件缺失会直接报错，不再静默使用空提示词。
+- 全量测试基线更新为 **779 passed / 34 skipped**（不含需 playwright_service 的
+  `test_market_analyst_stability.py`；该文件另有 4 个集成用例，服务不可达时自动跳过）。
 
 ## [0.5.22] — 2026-10-31
 

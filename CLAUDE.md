@@ -51,6 +51,9 @@
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
 - `tradingagents/agents/utils/agent_utils.py` - 工具聚合导入
+- `tradingagents/agents/utils/prompt_library.py` - 分析师提示词/技能 Markdown 加载
+- `tradingagents/prompts/analysts/` - 7 个分析师内置提示词（改提示词不用改 Python）
+- `tradingagents/skills/` - 7 个分析师 Markdown 检查清单覆盖层
 - `tradingagents/agents/utils/analysis_tools.py` - K线形态识别 @tool
 - `tradingagents/agents/utils/financial_rigor.py` - 精确十进制计算 @tool
 - `tradingagents/agents/utils/playwright_tools.py` - playwright_service 工具入口
@@ -148,9 +151,21 @@ alpha | holding]` 结构，且 holding 带 `d` 后缀）。
 ### 模型兼容性
 deepseek-v4-flash 等模型在 tool call 时可能返回中文股票名而非 6 位代码。`safe_ticker_component` 已加兜底自动转码，但不同模型表现仍有差异。
 
+### 分析师提示词在 Markdown（v0.5.23）
+7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
+`prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /
+`{{lookback}}`。用户覆盖 `~/.tradingagents/prompts/analysts/<role>.md` 优先。
+**内置文件缺失会抛 `FileNotFoundError`，不要改成静默返回空提示词**——空 system
+message 会让报告质量断崖式下降且没有任何告警。`tests/test_prompt_golden.py` 用
+golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `tests/golden/prompts/`。
+
 ### 测试
-**干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑 `pytest tests/` 应当是
-767 passed / 34 skipped / **0 failed**（v0.5.23 实测，Python 3.12；跳过的都是没装的可选依赖 claude-agent-sdk / langchain-google-genai）。出现 failed 就是真回归。**
+**干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
+`pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
+779 passed / 34 skipped / **0 failed**（v0.5.23 实测，Python 3.12；跳过的都是没装的可选依赖
+claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有 4 个
+依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
+与提示词/数据层改动无关。出现其他 failed 就是真回归。**
 需要可选依赖的用例用 `requires_sdk` 标记跳过——⚠️ **占位类型绝不要用 `Exception`
 基类**：`ClaudeSDKError` 曾被占位成 `Exception`，进 `_FALLBACK_ERRORS` 后让"订阅凭据
 失效不得降级到计费 provider"这条护栏彻底失效（v0.5.4 修）。

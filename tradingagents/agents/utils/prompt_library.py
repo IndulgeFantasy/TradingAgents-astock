@@ -1,9 +1,10 @@
-"""Markdown prompt / skill overlays for analyst roles.
+"""Markdown prompts and skill overlays for analyst roles.
 
-The existing analyst prompts remain the source of truth for dynamic fields
-(tools, dates, state).  This module adds a small, user-overridable Markdown
-layer for role-specific checklists and research methods.  A missing file is
-not an error: the analyst simply runs without an overlay.
+Built-in analyst prompt text now lives in ``tradingagents/prompts/analysts``.
+Python keeps the dynamic parts (tool lists, dates, state) and injects values
+such as ``{{current_date}}`` / ``{{lookback}}`` at render time.  Separate skill
+checklists add role-specific research methods; a missing skill file is not an
+error and simply means no overlay.
 
 Skill search order (first wins):
 1. ``~/.tradingagents/skills/<role>/SKILL.md``
@@ -11,10 +12,10 @@ Skill search order (first wins):
 3. ``tradingagents/skills/<role>/SKILL.md``
 4. ``tradingagents/skills/<role>.md``
 
-Full prompt override order (first wins):
+Prompt search order (first wins):
 1. ``~/.tradingagents/prompts/analysts/<role>.md``
 2. ``tradingagents/prompts/analysts/<role>.md``
-3. the Python prompt passed as ``default``
+3. the optional Python ``default`` for soft-fallback callers
 """
 
 from __future__ import annotations
@@ -106,22 +107,13 @@ def load_skill(role: str, *, values: dict[str, Any] | None = None) -> str:
     return ""
 
 
-def load_prompt(
+def _load_from(
+    paths: tuple[Path, ...],
     role: str,
-    *,
-    default: str = "",
-    values: dict[str, Any] | None = None,
+    values: dict[str, Any] | None,
+    default: str | None,
 ) -> str:
-    """Return a full Markdown prompt override for ``role``, else ``default``.
-
-    This is the escape hatch for replacing a built-in analyst prompt without
-    editing Python.  Built-in prompts remain the fallback so an installation
-    without ``tradingagents/prompts/analysts`` behaves exactly as before.
-    """
-    for path in (
-        _PROMPT_USER_DIR / f"{role}.md",
-        _PROMPT_BUILTIN_DIR / f"{role}.md",
-    ):
+    for path in paths:
         if not path.exists():
             continue
         try:
@@ -134,7 +126,46 @@ def load_prompt(
         text = _render(_CACHE[key], values).strip()
         if text:
             return text
-    return default
+    if default is not None:
+        return default
+    searched = ", ".join(str(path) for path in paths)
+    raise FileNotFoundError(
+        f"prompt_library: no prompt for role {role!r}; searched: {searched}. "
+        "Reinstall the package or set TRADINGAGENTS_PROMPTS_DIR."
+    )
+
+
+def load_prompt(
+    role: str,
+    *,
+    default: str | None = None,
+    values: dict[str, Any] | None = None,
+) -> str:
+    """Return the Markdown prompt for ``role``, else ``default``.
+
+    Built-in analyst prompts now live in ``tradingagents/prompts/analysts``;
+    ``default`` exists for callers that want a soft fallback.  When ``default``
+    is ``None`` (the analyst nodes) a missing prompt raises ``FileNotFoundError``
+    instead of silently running with an empty system message.
+    """
+    return _load_from(
+        (
+            _PROMPT_USER_DIR / f"{role}.md",
+            _PROMPT_BUILTIN_DIR / f"{role}.md",
+        ),
+        role,
+        values,
+        default,
+    )
+
+
+def load_builtin_prompt(
+    role: str,
+    *,
+    values: dict[str, Any] | None = None,
+) -> str:
+    """Return the packaged prompt for ``role``, ignoring user overrides."""
+    return _load_from((_PROMPT_BUILTIN_DIR / f"{role}.md",), role, values, None)
 
 
 def list_skills() -> dict[str, Path]:

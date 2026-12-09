@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tradingagents.agents.utils import prompt_library
 
 
@@ -66,6 +68,7 @@ def test_prompt_override_replaces_default(monkeypatch, tmp_path):
 
 def test_prompt_missing_falls_back_to_default(monkeypatch, tmp_path):
     monkeypatch.setattr(prompt_library, "_PROMPT_USER_DIR", tmp_path / "missing")
+    monkeypatch.setattr(prompt_library, "_PROMPT_BUILTIN_DIR", tmp_path / "missing-builtin")
     prompt_library._CACHE.clear()
     assert prompt_library.load_prompt("market", default="DEFAULT") == "DEFAULT"
 
@@ -75,8 +78,17 @@ def test_empty_prompt_override_falls_back_to_default(monkeypatch, tmp_path):
     prompt_dir.mkdir(parents=True)
     (prompt_dir / "market.md").write_text("---\nname: market\n---\n", encoding="utf-8")
     monkeypatch.setattr(prompt_library, "_PROMPT_USER_DIR", prompt_dir)
+    monkeypatch.setattr(prompt_library, "_PROMPT_BUILTIN_DIR", tmp_path / "missing-builtin")
     prompt_library._CACHE.clear()
     assert prompt_library.load_prompt("market", default="DEFAULT") == "DEFAULT"
+
+
+def test_missing_prompt_without_default_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(prompt_library, "_PROMPT_USER_DIR", tmp_path / "missing-user")
+    monkeypatch.setattr(prompt_library, "_PROMPT_BUILTIN_DIR", tmp_path / "missing-builtin")
+    prompt_library._CACHE.clear()
+    with pytest.raises(FileNotFoundError, match="no prompt for role"):
+        prompt_library.load_prompt("market")
 
 
 def test_market_analyst_uses_prompt_override(monkeypatch, tmp_path):
@@ -121,6 +133,59 @@ def test_market_analyst_uses_prompt_override(monkeypatch, tmp_path):
     assert "研究检查清单" in text
     assert result["market_report"] == "报告"
 
+
+ANALYST_NODES = [
+    ("market", "tradingagents.agents.analysts.market_analyst", "create_market_analyst"),
+    ("social", "tradingagents.agents.analysts.social_media_analyst", "create_social_media_analyst"),
+    ("news", "tradingagents.agents.analysts.news_analyst", "create_news_analyst"),
+    ("fundamentals", "tradingagents.agents.analysts.fundamentals_analyst", "create_fundamentals_analyst"),
+    ("policy", "tradingagents.agents.analysts.policy_analyst", "create_policy_analyst"),
+    ("hot_money", "tradingagents.agents.analysts.hot_money_tracker", "create_hot_money_tracker"),
+    ("lockup", "tradingagents.agents.analysts.lockup_watcher", "create_lockup_watcher"),
+]
+
+
+@pytest.mark.parametrize("role,module_name,factory_name", ANALYST_NODES)
+def test_analyst_node_loads_builtin_markdown_prompt(
+    role, module_name, factory_name, monkeypatch, tmp_path
+):
+    import importlib
+
+    module = importlib.import_module(module_name)
+    monkeypatch.setattr(module, "get_config", lambda: {"market_lookback_days": 30})
+    monkeypatch.setattr(prompt_library, "_PROMPT_USER_DIR", tmp_path / "no-user")
+    prompt_library._CACHE.clear()
+
+    captured = {}
+
+    class _Response:
+        content = "报告"
+        tool_calls = []
+
+    class _LLM:
+        def bind_tools(self, tools):
+            from langchain_core.runnables import RunnableLambda
+
+            return RunnableLambda(self._invoke)
+
+        def _invoke(self, prompt):
+            captured["prompt"] = prompt
+            return _Response()
+
+    node = getattr(module, factory_name)(_LLM())
+    node(
+        {
+            "trade_date": "2026-12-08",
+            "company_of_interest": "600519",
+            "messages": [],
+        }
+    )
+
+    expected = prompt_library.load_prompt(
+        role,
+        values={"current_date": "2026-12-08", "ticker": "600519", "lookback": 30},
+    )
+    assert expected.splitlines()[0] in str(captured["prompt"])
 
 
 def test_analyst_prompt_suffix_includes_skill_and_evidence():
