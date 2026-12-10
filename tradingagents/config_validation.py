@@ -99,6 +99,51 @@ def validate_config(config: Mapping[str, Any]) -> list[ConfigIssue]:
             ConfigIssue("analysis_timeout", "must be a positive number or null")
         )
 
+    token_budget = config.get("analysis_token_budget")
+    if token_budget is not None and not _positive_int(token_budget):
+        issues.append(
+            ConfigIssue(
+                "analysis_token_budget", "must be a positive integer or null"
+            )
+        )
+
+    cost_budget = config.get("analysis_cost_budget_usd")
+    if cost_budget is not None and (
+        not isinstance(cost_budget, (int, float))
+        or isinstance(cost_budget, bool)
+        or cost_budget <= 0
+    ):
+        issues.append(
+            ConfigIssue(
+                "analysis_cost_budget_usd",
+                "must be a positive number or null",
+            )
+        )
+
+    pricing = config.get("model_pricing")
+    if pricing is not None:
+        if not isinstance(pricing, dict):
+            issues.append(ConfigIssue("model_pricing", "must be an object"))
+        else:
+            for model, item in pricing.items():
+                field = f"model_pricing.{model}"
+                if not isinstance(item, dict):
+                    issues.append(ConfigIssue(field, "must be an object"))
+                    continue
+                for key in ("input_per_million", "output_per_million"):
+                    value = item.get(key)
+                    if value is not None and (
+                        not isinstance(value, (int, float))
+                        or isinstance(value, bool)
+                        or value < 0
+                    ):
+                        issues.append(
+                            ConfigIssue(
+                                f"{field}.{key}",
+                                "must be a non-negative number",
+                            )
+                        )
+
     lookback = config.get("market_lookback_days")
     if lookback is not None and not _positive_int(lookback):
         issues.append(ConfigIssue("market_lookback_days", "must be a positive integer or null"))

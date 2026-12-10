@@ -18,6 +18,12 @@ from tradingagents.agents import *
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.agents.utils.run_budget import new_analysis_budget
+from tradingagents.observability import (
+    RunMetricsCallbackHandler,
+    drop_run_metrics,
+    finalize_run_metrics,
+    register_run_metrics,
+)
 from tradingagents.config_validation import validate_config
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.agents.utils.agent_states import (
@@ -219,7 +225,12 @@ class TradingAgentsGraph:
         for issue in self.config_issues:
             log = logger.error if issue.severity == "error" else logger.warning
             log("config %s: %s", issue.field, issue.message)
-        self.callbacks = callbacks or []
+        self.run_metrics = register_run_metrics(
+            self.config["evidence_run_id"], self.config
+        )
+        self.callbacks = list(callbacks or []) + [
+            RunMetricsCallbackHandler(self.run_metrics)
+        ]
 
         # Update the interface's config
         set_config(self.config)
@@ -971,6 +982,7 @@ class TradingAgentsGraph:
         attach_evidence_snapshot(
             final_state, company_name, str(trade_date), run_id
         )
+        final_state["run_metrics"] = finalize_run_metrics(run_id, final_state)
         self.curr_state = final_state
 
         # Log state to disk.
@@ -994,6 +1006,7 @@ class TradingAgentsGraph:
 
     def close_graph_run(self) -> None:
         """Close the active checkpointer context, if any."""
+        drop_run_metrics(str(self.config.get("evidence_run_id") or ""))
         if self._checkpointer_ctx is not None:
             self._checkpointer_ctx.__exit__(None, None, None)
             self._checkpointer_ctx = None
@@ -1043,6 +1056,7 @@ class TradingAgentsGraph:
             "evidence_count": final_state.get("evidence_count", 0),
             "evidence_run_id": final_state.get("evidence_run_id", ""),
             "analysis_budget": final_state.get("analysis_budget", {}),
+            "run_metrics": final_state.get("run_metrics", {}),
             "investment_debate_state": {
                 "bull_history": final_state["investment_debate_state"]["bull_history"],
                 "bear_history": final_state["investment_debate_state"]["bear_history"],

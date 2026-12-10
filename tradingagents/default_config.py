@@ -109,6 +109,15 @@ DEFAULT_CONFIG = {
     # unlimited behaviour.  When set, analysts/debates stop starting new work
     # and the final decision includes a partial-report warning.
     "analysis_timeout": None,
+    # Cumulative run budgets.  The per-request ContextBudget still protects a
+    # single call; these caps stop the whole run once total usage crosses them.
+    # None disables the corresponding cap.
+    "analysis_token_budget": None,
+    "analysis_cost_budget_usd": None,
+    # Optional per-model prices for cost estimates:
+    # {"deepseek-v4-flash": {"input_per_million": 0.14,
+    #                        "output_per_million": 0.28}}
+    "model_pricing": {},
     # Data vendor configuration
     # Category-level configuration (default for all tools in category)
     "data_vendors": {

@@ -365,6 +365,46 @@ def render_report(
                 else:
                     st.warning(f"未找到证据 {lookup}")
 
+    metrics = final_state.get("run_metrics") or {}
+    if metrics:
+        with st.expander("📈 运行指标", expanded=False):
+            cost = metrics.get("estimated_cost_usd")
+            cost_text = f"${cost:.4f}" if cost is not None else "未配置价格"
+            st.markdown(
+                f"- LLM 调用：{metrics.get('llm_calls', 0)} 次"
+                f"（失败 {metrics.get('llm_errors', 0)}）\n"
+                f"- Token：{metrics.get('tokens_in', 0):,}↑ "
+                f"{metrics.get('tokens_out', 0):,}↓ "
+                f"（合计 {metrics.get('tokens_total', 0):,}）\n"
+                f"- 估算成本：{cost_text}\n"
+                f"- 平均 / 最大延迟：{metrics.get('avg_llm_latency_ms', 0)}ms / "
+                f"{metrics.get('max_llm_latency_ms', 0)}ms\n"
+                f"- 证据：{metrics.get('evidence_count', 0)} 条 · "
+                f"工具失败率：{metrics.get('tool_failure_rate', 0):.1%} · "
+                f"缺失任务：{metrics.get('missing_task_count', 0)} · "
+                f"缺失字段：{metrics.get('missing_field_count', 0)}"
+            )
+            hits = metrics.get("budget_limits_hit") or []
+            if hits:
+                labels = {
+                    "time": "时间",
+                    "tokens": "token",
+                    "cost": "成本",
+                    "steps": "工具轮数",
+                }
+                st.warning(
+                    "预算触发：" + "、".join(labels.get(hit, hit) for hit in hits)
+                )
+            by_model = metrics.get("by_model") or {}
+            if by_model:
+                st.markdown("**按模型**")
+                for model, item in by_model.items():
+                    st.caption(
+                        f"`{model}`：{item.get('calls', 0)} 次 · "
+                        f"{(item.get('tokens_in', 0) + item.get('tokens_out', 0)):,} tokens"
+                        f" · {item.get('latency_ms', 0)}ms"
+                    )
+
     dqs = final_state.get("data_quality_summary", "")
     if dqs:
         with st.expander("✅ 报告质量审核", expanded=False):

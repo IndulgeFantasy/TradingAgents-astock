@@ -113,7 +113,7 @@ def build(config, monkeypatch, subscription_on=False):
         def __init__(self, provider, model, base_url):
             self.spec = (provider, model, base_url)
 
-        def get_llm(self):
+        def get_llm(self, **kwargs):
             return FakeLLM(self.spec)
 
     def fake_create(provider, model, base_url=None, **kwargs):
@@ -244,7 +244,7 @@ def test_provider_specific_kwargs_not_leaked_to_other_vendors(monkeypatch):
 
     class FakeClient:
         def __init__(self, **kw): pass
-        def get_llm(self): return FakeLLM("x")
+        def get_llm(self, **kwargs): return FakeLLM("x")
 
     def fake_create(provider, model, base_url=None, **kwargs):
         created.append((provider, kwargs))
@@ -279,7 +279,7 @@ def test_unselected_analyst_roles_are_not_instantiated(monkeypatch):
 
     class FakeClient:
         def __init__(self, **kw): pass
-        def get_llm(self): return FakeLLM("x")
+        def get_llm(self, **kwargs): return FakeLLM("x")
 
     monkeypatch.setattr(tg, "create_llm_client",
                         lambda provider, model, base_url=None, **kw: (
@@ -306,7 +306,7 @@ def test_non_analyst_roles_are_always_built(monkeypatch):
 
     class FakeClient:
         def __init__(self, **kw): pass
-        def get_llm(self): return FakeLLM("x")
+        def get_llm(self, **kwargs): return FakeLLM("x")
 
     monkeypatch.setattr(tg, "create_llm_client",
                         lambda provider, model, base_url=None, **kw: FakeClient())

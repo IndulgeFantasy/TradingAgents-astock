@@ -1,7 +1,7 @@
 # TradingAgents/graph/conditional_logic.py
 
 from tradingagents.agents.utils.agent_states import AgentState
-from tradingagents.agents.utils.run_budget import time_budget_expired
+from tradingagents.agents.utils.run_budget import run_budget_exhausted
 
 
 class ConditionalLogic:
@@ -85,7 +85,7 @@ class ConditionalLogic:
     def should_continue_debate(self, state: AgentState) -> str:
         """Determine if debate should continue."""
 
-        if time_budget_expired(state):
+        if run_budget_exhausted(state):
             return "Research Manager"
         if (
             state["investment_debate_state"]["count"] >= 2 * self.max_debate_rounds
@@ -97,7 +97,7 @@ class ConditionalLogic:
 
     def should_continue_risk_analysis(self, state: AgentState) -> str:
         """Determine if risk analysis should continue."""
-        if time_budget_expired(state):
+        if run_budget_exhausted(state):
             return "Portfolio Manager"
         if (
             state["risk_debate_state"]["count"] >= 3 * self.max_risk_discuss_rounds

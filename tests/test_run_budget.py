@@ -36,15 +36,24 @@ def test_new_budget_defaults():
     budget = new_analysis_budget({})
     assert budget["max_tool_rounds"] == 8
     assert budget["timeout_seconds"] is None
+    assert budget["token_budget"] is None
+    assert budget["cost_budget_usd"] is None
     assert budget["limits_hit"] == []
 
 
 def test_new_budget_reads_config():
     budget = new_analysis_budget(
-        {"analysis_timeout": 90, "max_analyst_tool_rounds": 3}
+        {
+            "analysis_timeout": 90,
+            "max_analyst_tool_rounds": 3,
+            "analysis_token_budget": 1000,
+            "analysis_cost_budget_usd": 1.5,
+        }
     )
     assert budget["timeout_seconds"] == 90
     assert budget["max_tool_rounds"] == 3
+    assert budget["token_budget"] == 1000
+    assert budget["cost_budget_usd"] == 1.5
 
 
 def test_count_tool_rounds_counts_messages_not_parallel_calls():
@@ -181,7 +190,7 @@ def test_prepare_graph_run_creates_run_budget(monkeypatch, tmp_path):
             return types.SimpleNamespace(content="ok")
 
     class _FakeClient:
-        def get_llm(self):
+        def get_llm(self, **kwargs):
             return _FakeModel()
 
     monkeypatch.setattr(tg, "create_llm_client", lambda *args, **kwargs: _FakeClient())

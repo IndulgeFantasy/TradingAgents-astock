@@ -30,6 +30,9 @@ def test_invalid_fields_are_reported_together():
         "max_debate_rounds": 0,
         "max_analyst_tool_rounds": 0,
         "analysis_timeout": -5,
+        "analysis_token_budget": 0,
+        "analysis_cost_budget_usd": -1,
+        "model_pricing": {"bad": {"input_per_million": -1}},
         "backend_url": "ftp://relay.example/v1",
         "data_vendors": {"core_stock_apis": ""},
         "role_llms": {
@@ -47,6 +50,9 @@ def test_invalid_fields_are_reported_together():
         "max_debate_rounds",
         "max_analyst_tool_rounds",
         "analysis_timeout",
+        "analysis_token_budget",
+        "analysis_cost_budget_usd",
+        "model_pricing.bad.input_per_million",
         "backend_url",
         "data_vendors.core_stock_apis",
         "role_llms.bull.model",
@@ -68,5 +74,7 @@ def test_null_optional_limits_are_allowed():
         "llm_timeout": None,
         "market_lookback_days": None,
         "analysis_timeout": None,
+        "analysis_token_budget": None,
+        "analysis_cost_budget_usd": None,
     }
     assert validate_config(config) == []

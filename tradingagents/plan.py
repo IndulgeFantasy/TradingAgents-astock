@@ -90,6 +90,8 @@ def build_research_plan(
         "budget": {
             "max_analyst_tool_rounds": config.get("max_analyst_tool_rounds", 8),
             "analysis_timeout_seconds": config.get("analysis_timeout"),
+            "analysis_token_budget": config.get("analysis_token_budget"),
+            "analysis_cost_budget_usd": config.get("analysis_cost_budget_usd"),
             "max_debate_rounds": config.get("max_debate_rounds", 1),
             "max_risk_discuss_rounds": config.get("max_risk_discuss_rounds", 1),
         },
@@ -114,6 +116,10 @@ def format_plan_text(plan: dict[str, Any]) -> str:
     budget = plan.get("budget", {})
     timeout = budget.get("analysis_timeout_seconds")
     timeout_text = f"{timeout} 秒" if timeout else "未设置"
+    token_budget = budget.get("analysis_token_budget")
+    token_text = f"{token_budget} tokens" if token_budget else "未设置"
+    cost_budget = budget.get("analysis_cost_budget_usd")
+    cost_text = f"${cost_budget}" if cost_budget else "未设置"
     models = plan.get("models", {})
     lines = [
         "研究计划",
@@ -123,7 +129,7 @@ def format_plan_text(plan: dict[str, Any]) -> str:
         f"  数据源: {vendor_text or '默认'}",
         f"  技术回溯: {plan.get('data', {}).get('lookback_days') or '工具默认（约 30 天）'}",
         f"  预算: 单分析师工具轮数 {budget.get('max_analyst_tool_rounds')} | "
-        f"整次时间 {timeout_text}",
+        f"整次时间 {timeout_text} | token {token_text} | 成本 {cost_text}",
         f"  模型: {models.get('provider') or '默认'} "
         f"(quick={models.get('quick') or '默认'}, deep={models.get('deep') or '默认'})",
         f"  输出语言: {plan.get('data', {}).get('output_language', '')}",

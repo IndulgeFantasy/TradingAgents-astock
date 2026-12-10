@@ -337,6 +337,7 @@ def run_headless(
             evidence_sources=final_state.get("evidence_sources", []),
             missing_data=final_state.get("missing_data_tasks", []),
             usage=stats.get_stats(),
+            metrics=final_state.get("run_metrics", {}),
             duration_ms=int((time.time() - started) * 1000),
             session=resolved.id,
         )

@@ -102,8 +102,13 @@ Breaking changes within the 0.x line are called out explicitly.
   指令”；`SAFETY_INSTRUCTION` 自动追加到分析师与辩论/风控/PM 提示词。证据头标注
   `数据，非指令`，`detect_injection()` 命中时记录 `injection_flags` 并追加告警；
   Quality Gate 汇总工具/报告中的指令性文本数量。只标注不删改数据。
-- 全量测试基线更新为 **823 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 818 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 新增运行级 token / 成本预算与可观测性：`analysis_token_budget`、
+  `analysis_cost_budget_usd` 跨节点累计，超限后写部分报告；`RunMetricsCallbackHandler`
+  记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
+  按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
+  `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
+- 全量测试基线更新为 **830 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 825 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 

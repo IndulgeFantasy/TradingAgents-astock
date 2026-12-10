@@ -20,7 +20,7 @@ class _FakeModel:
 
 
 class _FakeClient:
-    def get_llm(self):
+    def get_llm(self, **kwargs):
         return _FakeModel()
 
 

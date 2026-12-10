@@ -15,6 +15,8 @@ def test_plan_lists_all_analysts_and_budget():
             "market_lookback_days": 30,
             "max_analyst_tool_rounds": 8,
             "analysis_timeout": 600,
+            "analysis_token_budget": 500_000,
+            "analysis_cost_budget_usd": 2.5,
             "max_debate_rounds": 2,
             "max_risk_discuss_rounds": 3,
             "llm_provider": "openai",
@@ -29,6 +31,8 @@ def test_plan_lists_all_analysts_and_budget():
     assert [row["id"] for row in plan["analysts"]] == list(ANALYST_STAGE_IDS)
     assert plan["budget"]["analysis_timeout_seconds"] == 600
     assert plan["budget"]["max_analyst_tool_rounds"] == 8
+    assert plan["budget"]["analysis_token_budget"] == 500_000
+    assert plan["budget"]["analysis_cost_budget_usd"] == 2.5
     assert plan["models"]["quick"] == "quick"
     assert plan["questions"] == []
     assert plan["requires_confirmation"] is False

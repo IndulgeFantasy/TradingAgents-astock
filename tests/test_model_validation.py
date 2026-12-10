@@ -13,7 +13,7 @@ class DummyLLMClient(BaseLLMClient):
         self.provider = provider
         super().__init__(model)
 
-    def get_llm(self):
+    def get_llm(self, **kwargs):
         self.warn_if_unknown_model()
         return object()
 

@@ -39,7 +39,7 @@ def test_commandcode_registered_in_factory(monkeypatch):
             seen["base_url"] = base_url
             seen["provider"] = provider
 
-        def get_llm(self):
+        def get_llm(self, **kwargs):
             return object()
 
     monkeypatch.setattr(oc, "OpenAIClient", FakeClient)

@@ -28,6 +28,8 @@ PARTIAL_REPORT_MARKER = "> ⚠️ 分析预算已用尽"
 _REASON_LABELS = {
     "time": "时间预算",
     "steps": "工具轮数上限",
+    "tokens": "累计 token 预算",
+    "cost": "累计成本预算",
 }
 
 
@@ -60,6 +62,12 @@ def new_analysis_budget(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "max_tool_rounds": _positive_int(
             config.get("max_analyst_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS
         ),
+        "token_budget": _positive_int(
+            config.get("analysis_token_budget"), 0
+        ) or None,
+        "cost_budget_usd": _positive_number(
+            config.get("analysis_cost_budget_usd")
+        ),
         "limits_hit": [],
         "notes": [],
     }
@@ -71,6 +79,8 @@ def ensure_analysis_budget(state: dict[str, Any] | None) -> dict[str, Any]:
     budget.setdefault("started_at", time.time())
     budget.setdefault("timeout_seconds", None)
     budget.setdefault("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
+    budget.setdefault("token_budget", None)
+    budget.setdefault("cost_budget_usd", None)
     budget.setdefault("limits_hit", [])
     budget.setdefault("notes", [])
     return budget
@@ -96,6 +106,24 @@ def time_budget_expired(state: dict[str, Any] | None) -> bool:
     return time_expired(ensure_analysis_budget(state))
 
 
+def _run_usage_limit_hit(state: dict[str, Any] | None, reason: str) -> bool:
+    run_id = str((state or {}).get("evidence_run_id", "") or "")
+    if not run_id:
+        return False
+    from tradingagents.observability import run_limit_hit
+
+    return run_limit_hit(run_id, reason)
+
+
+def run_budget_exhausted(state: dict[str, Any] | None) -> bool:
+    """True when time, token or cost budget says no new research should start."""
+    return (
+        time_budget_expired(state)
+        or _run_usage_limit_hit(state, "tokens")
+        or _run_usage_limit_hit(state, "cost")
+    )
+
+
 def count_tool_rounds(messages: Any) -> int:
     """Count assistant messages that still carry tool calls."""
     rounds = 0
@@ -117,6 +145,10 @@ def budget_exhausted_reason(
     budget = ensure_analysis_budget(state)
     if time_expired(budget):
         return "time"
+    if _run_usage_limit_hit(state, "tokens"):
+        return "tokens"
+    if _run_usage_limit_hit(state, "cost"):
+        return "cost"
     max_rounds = _positive_int(budget.get("max_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS)
     if count_tool_rounds(messages) >= max_rounds:
         return "steps"
@@ -140,6 +172,10 @@ def partial_report_notice(reason: str, budget: dict[str, Any]) -> str:
     rounds = _positive_int(budget.get("max_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS)
     if reason == "steps":
         detail = f"工具调用轮数已达到上限（{rounds} 轮）"
+    elif reason == "tokens":
+        detail = "本次分析的累计 token 预算已用尽"
+    elif reason == "cost":
+        detail = "本次分析的累计成本预算已用尽"
     else:
         detail = "本次分析的时间预算已用尽"
     return (
@@ -189,11 +225,11 @@ def force_partial_report(
     """
     budget = ensure_analysis_budget(state)
     messages = list(state.get("messages") or [])
-    if reason == "time" and not _has_tool_results(messages):
-        # No research happened before the deadline: do not spend another LLM
-        # call just to say so.
+    if reason in ("time", "tokens", "cost") and not _has_tool_results(messages):
+        # No research happened before the deadline/budget: do not spend another
+        # LLM call just to say so.
         report = ensure_partial_marker(
-            "时间预算已用尽，本次未采集到可用数据。", reason
+            "预算已用尽，本次未采集到可用数据。", reason
         )
         return AIMessage(content=report), report, mark_budget_limit(budget, reason)
 
@@ -223,6 +259,14 @@ def budget_warning(state: dict[str, Any] | None) -> str:
     """Short warning for the final decision, or an empty string."""
     budget = ensure_analysis_budget(state)
     hits = list(budget.get("limits_hit") or [])
+    run_id = str((state or {}).get("evidence_run_id", "") or "")
+    if run_id:
+        from tradingagents.observability import get_run_metrics
+
+        metrics = get_run_metrics(run_id)
+        if metrics is not None:
+            hits.extend(metrics.limit_hits)
+    hits = list(dict.fromkeys(hits))
     if not hits:
         return ""
     labels = "、".join(reason_label(hit) for hit in hits)

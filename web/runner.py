@@ -246,6 +246,7 @@ def _run(
                 evidence_sources=last_chunk.get("evidence_sources", []),
                 missing_data=last_chunk.get("missing_data_tasks", []),
                 usage=stats.get_stats(),
+                metrics=last_chunk.get("run_metrics", {}),
             )
     finally:
         try:

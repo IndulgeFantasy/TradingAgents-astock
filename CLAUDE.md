@@ -52,6 +52,7 @@
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
 - `tradingagents/dataflows/field_parsers.py` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
 - `tradingagents/utils/prompt_safety.py` - 外部文本“数据非指令”边界与注入扫描
+- `tradingagents/observability.py` - 运行级 token/成本/延迟指标与预算 registry
 - `tradingagents/agents/utils/agent_utils.py` - 工具聚合导入
 - `tradingagents/agents/utils/prompt_library.py` - 分析师提示词/技能 Markdown 加载
 - `tradingagents/prompts/analysts/` - 7 个分析师内置提示词（改提示词不用改 Python）
@@ -170,6 +171,19 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ⚠️ **别把轮数改成按工具调用数计**——一次并行 7 个工具会被误判超限。
 ⚠️ **别在 `force_partial_report` 里 bind_tools**——模型可能继续要工具，等于预算没停。
 
+### 运行级 token / 成本预算与可观测性（v0.5.23）
+`tradingagents/observability.py` 按 `evidence_run_id` 进程内累计 LLM 用量：
+- `analysis_token_budget` / `analysis_cost_budget_usd` 是**整次分析**上限，和单次请求
+  `ContextBudget` 不同；超限后 `budget_exhausted_reason` 返回 `tokens` / `cost`，
+  分析师停止开新工具轮并写部分报告；
+- `RunMetricsCallbackHandler` 从 LangChain 回调记录模型、输入/输出 token、延迟；
+  成本只在 `model_pricing` 配置了对应模型时估算，未配置模型会列在 `unpriced_models`；
+- `finalize_graph_run` 把快照写进 `final_state["run_metrics"]`，并附带证据数、
+  工具失败率、缺失任务/字段数、预算触发项；`_log_state`、`analysis.completed` 事件、
+  Web「运行指标」都读它。
+⚠️ 统计依赖 provider 返回 usage metadata；拿不到 usage 的 provider 只计调用次数、不计 token。
+⚠️ 进程内 registry 是 per-run 的；换进程 resume 会重新计数（旧进程用量不可恢复）。
+
 ### 5 个核心工具的字段级解析（v0.5.23）
 `dataflows/field_parsers.py` 为 `get_stock_kline_full`、三张财报、`get_fund_flow`、
 `get_dragon_tiger_board`、`get_lockup_expiry` 提供专用解析，输出
@@ -206,8 +220,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-823 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 818 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+830 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 825 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

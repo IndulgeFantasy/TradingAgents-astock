@@ -11,9 +11,14 @@ def _fmt_budget(plan: dict[str, Any]) -> str:
     budget = plan.get("budget") or {}
     timeout = budget.get("analysis_timeout_seconds")
     timeout_text = f"{timeout} 秒" if timeout else "未设置"
+    tokens = budget.get("analysis_token_budget")
+    tokens_text = f"{tokens} tokens" if tokens else "未设置"
+    cost = budget.get("analysis_cost_budget_usd")
+    cost_text = f"${cost}" if cost else "未设置"
     return (
         f"单分析师工具轮数 {budget.get('max_analyst_tool_rounds')} · "
         f"整次时间 {timeout_text} · "
+        f"token {tokens_text} · 成本 {cost_text} · "
         f"多空 {budget.get('max_debate_rounds')} 轮 · "
         f"风控 {budget.get('max_risk_discuss_rounds')} 轮"
     )
