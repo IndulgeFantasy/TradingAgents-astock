@@ -4,18 +4,46 @@ from typing import List, Optional, Tuple, Dict
 from rich.console import Console
 
 from cli.models import AnalystType
+from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.llm_clients.model_catalog import get_model_options
 
 console = Console()
 
-TICKER_INPUT_EXAMPLES = "Examples: SPY, CNC.TO, 7203.T, 0700.HK"
+TICKER_INPUT_EXAMPLES = "Examples: 600519, 000001, 300750"
+
+# CLI display labels only.  IDs, report keys and order come from the shared
+# analysis_stages registry so the interactive CLI cannot drift back to a
+# four-analyst upstream list.
+_CLI_ANALYST_LABELS = {
+    "market": "Market Analyst",
+    "social": "Social Analyst",
+    "news": "News Analyst",
+    "fundamentals": "Fundamentals Analyst",
+    "policy": "Policy Analyst",
+    "hot_money": "Hot Money Tracker",
+    "lockup": "Lockup Watcher",
+}
 
 ANALYST_ORDER = [
-    ("Market Analyst", AnalystType.MARKET),
-    ("Social Media Analyst", AnalystType.SOCIAL),
-    ("News Analyst", AnalystType.NEWS),
-    ("Fundamentals Analyst", AnalystType.FUNDAMENTALS),
+    (_CLI_ANALYST_LABELS[stage["id"]], AnalystType(stage["id"]))
+    for stage in ANALYST_STAGES
 ]
+ANALYST_AGENT_NAMES = {
+    stage["id"]: _CLI_ANALYST_LABELS[stage["id"]]
+    for stage in ANALYST_STAGES
+}
+ANALYST_REPORT_MAP = {
+    stage["id"]: stage["report_key"] for stage in ANALYST_STAGES
+}
+ANALYST_SECTION_TITLES = {
+    "market_report": "Market Analysis",
+    "sentiment_report": "Social Sentiment",
+    "news_report": "News Analysis",
+    "fundamentals_report": "Fundamentals Analysis",
+    "policy_report": "Policy Analysis",
+    "hot_money_report": "Hot Money / Capital Flow",
+    "lockup_report": "Lockup / Reduction",
+}
 
 
 def get_ticker() -> str:

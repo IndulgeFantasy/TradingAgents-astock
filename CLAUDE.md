@@ -154,6 +154,14 @@ alpha | holding]` 结构，且 holding 带 `d` 后缀）。
 ### 模型兼容性
 deepseek-v4-flash 等模型在 tool call 时可能返回中文股票名而非 6 位代码。`safe_ticker_component` 已加兜底自动转码，但不同模型表现仍有差异。
 
+### 交互式 CLI 必须与 headless/Web 同源（v0.5.23）
+`cli.models.AnalystType`、`cli.utils.ANALYST_ORDER` 与 `cli/main.MessageBuffer` 的
+report section 全部从 `analysis_stages` 的 7 个分析师派生；**不要再在 `cli/main.py`
+里维护第二份 4 分析师列表**（v0.5.23 之前交互式 CLI 就是因此漏掉 policy / hot_money /
+lockup）。交互式 CLI 也必须走 `graph.prepare_graph_run()` + `graph.finalize_graph_run()`，
+不要手写 `create_initial_state` / `attach_evidence_snapshot`；否则 missing_data 快照、
+run_metrics、memory log 和 checkpoint 清理都会与 Web/headless 不一致。
+
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
 `prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /
@@ -221,8 +229,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-841 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 836 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+845 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 840 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

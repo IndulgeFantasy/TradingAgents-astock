@@ -31,13 +31,9 @@ from rich.align import Align
 from rich.rule import Rule
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
-from tradingagents.agents.utils.run_budget import new_analysis_budget
+from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.dataflows.evidence import (
-    attach_evidence_snapshot,
-    reset_evidence_for_run,
-    source_line,
-)
+from tradingagents.dataflows.evidence import source_line
 from cli.models import AnalystType
 from cli.utils import *
 from cli.announcements import fetch_announcements, display_announcements
@@ -65,22 +61,17 @@ class MessageBuffer:
         "Portfolio Management": ["Portfolio Manager"],
     }
 
-    # Analyst name mapping
-    ANALYST_MAPPING = {
-        "market": "Market Analyst",
-        "social": "Social Analyst",
-        "news": "News Analyst",
-        "fundamentals": "Fundamentals Analyst",
-    }
+    # Analyst name mapping (shared with the headless/Web stage registry)
+    ANALYST_MAPPING = ANALYST_AGENT_NAMES
 
     # Report section mapping: section -> (analyst_key for filtering, finalizing_agent)
     # analyst_key: which analyst selection controls this section (None = always included)
     # finalizing_agent: which agent must be "completed" for this report to count as done
     REPORT_SECTIONS = {
-        "market_report": ("market", "Market Analyst"),
-        "sentiment_report": ("social", "Social Analyst"),
-        "news_report": ("news", "News Analyst"),
-        "fundamentals_report": ("fundamentals", "Fundamentals Analyst"),
+        **{
+            report_key: (analyst_id, ANALYST_AGENT_NAMES[analyst_id])
+            for analyst_id, report_key in ANALYST_REPORT_MAP.items()
+        },
         "investment_plan": (None, "Research Manager"),
         "trader_investment_plan": (None, "Trader"),
         "final_trade_decision": (None, "Portfolio Manager"),
@@ -185,10 +176,7 @@ class MessageBuffer:
         if latest_section and latest_content:
             # Format the current section for display
             section_titles = {
-                "market_report": "Market Analysis",
-                "sentiment_report": "Social Sentiment",
-                "news_report": "News Analysis",
-                "fundamentals_report": "Fundamentals Analysis",
+                **ANALYST_SECTION_TITLES,
                 "investment_plan": "Research Team Decision",
                 "trader_investment_plan": "Trading Team Plan",
                 "final_trade_decision": "Portfolio Management Decision",
@@ -203,26 +191,17 @@ class MessageBuffer:
     def _update_final_report(self):
         report_parts = []
 
-        # Analyst Team Reports - use .get() to handle missing sections
-        analyst_sections = ["market_report", "sentiment_report", "news_report", "fundamentals_report"]
-        if any(self.report_sections.get(section) for section in analyst_sections):
+        # Analyst Team Reports - use the shared stage registry so all seven
+        # analysts are included, not the old four-analyst upstream list.
+        analyst_parts = []
+        for stage in ANALYST_STAGES:
+            content = self.report_sections.get(stage["report_key"])
+            if content:
+                title = ANALYST_SECTION_TITLES[stage["report_key"]]
+                analyst_parts.append(f"### {title}\n{content}")
+        if analyst_parts:
             report_parts.append("## Analyst Team Reports")
-            if self.report_sections.get("market_report"):
-                report_parts.append(
-                    f"### Market Analysis\n{self.report_sections['market_report']}"
-                )
-            if self.report_sections.get("sentiment_report"):
-                report_parts.append(
-                    f"### Social Sentiment\n{self.report_sections['sentiment_report']}"
-                )
-            if self.report_sections.get("news_report"):
-                report_parts.append(
-                    f"### News Analysis\n{self.report_sections['news_report']}"
-                )
-            if self.report_sections.get("fundamentals_report"):
-                report_parts.append(
-                    f"### Fundamentals Analysis\n{self.report_sections['fundamentals_report']}"
-                )
+            report_parts.extend(analyst_parts)
 
         # Research Team Reports
         if self.report_sections.get("investment_plan"):
@@ -649,7 +628,7 @@ def get_ticker():
     from tradingagents.dataflows.utils import safe_ticker_component
 
     while True:
-        raw = typer.prompt("", default="SPY")
+        raw = typer.prompt("A股代码或名称", default="600519")
         try:
             return safe_ticker_component(raw.strip())
         except ValueError as exc:
@@ -702,25 +681,17 @@ def save_report_to_disk(final_state, ticker: str, save_path: Path):
     save_path.mkdir(parents=True, exist_ok=True)
     sections = []
 
-    # 1. Analysts
+    # 1. Analysts (order and report keys come from the shared registry)
     analysts_dir = save_path / "1_analysts"
     analyst_parts = []
-    if final_state.get("market_report"):
-        analysts_dir.mkdir(exist_ok=True)
-        (analysts_dir / "market.md").write_text(final_state["market_report"], encoding="utf-8")
-        analyst_parts.append(("Market Analyst", final_state["market_report"]))
-    if final_state.get("sentiment_report"):
-        analysts_dir.mkdir(exist_ok=True)
-        (analysts_dir / "sentiment.md").write_text(final_state["sentiment_report"], encoding="utf-8")
-        analyst_parts.append(("Social Analyst", final_state["sentiment_report"]))
-    if final_state.get("news_report"):
-        analysts_dir.mkdir(exist_ok=True)
-        (analysts_dir / "news.md").write_text(final_state["news_report"], encoding="utf-8")
-        analyst_parts.append(("News Analyst", final_state["news_report"]))
-    if final_state.get("fundamentals_report"):
-        analysts_dir.mkdir(exist_ok=True)
-        (analysts_dir / "fundamentals.md").write_text(final_state["fundamentals_report"], encoding="utf-8")
-        analyst_parts.append(("Fundamentals Analyst", final_state["fundamentals_report"]))
+    for stage in ANALYST_STAGES:
+        content = final_state.get(stage["report_key"])
+        if not content:
+            continue
+        analysts_dir.mkdir(parents=True, exist_ok=True)
+        file_name = stage["report_key"].removesuffix("_report") + ".md"
+        (analysts_dir / file_name).write_text(content, encoding="utf-8")
+        analyst_parts.append((ANALYST_AGENT_NAMES[stage["id"]], content))
     if analyst_parts:
         content = "\n\n".join(f"### {name}\n{text}" for name, text in analyst_parts)
         sections.append(f"## I. Analyst Team Reports\n\n{content}")
@@ -804,14 +775,10 @@ def display_complete_report(final_state):
 
     # I. Analyst Team Reports
     analysts = []
-    if final_state.get("market_report"):
-        analysts.append(("Market Analyst", final_state["market_report"]))
-    if final_state.get("sentiment_report"):
-        analysts.append(("Social Analyst", final_state["sentiment_report"]))
-    if final_state.get("news_report"):
-        analysts.append(("News Analyst", final_state["news_report"]))
-    if final_state.get("fundamentals_report"):
-        analysts.append(("Fundamentals Analyst", final_state["fundamentals_report"]))
+    for stage in ANALYST_STAGES:
+        content = final_state.get(stage["report_key"])
+        if content:
+            analysts.append((ANALYST_AGENT_NAMES[stage["id"]], content))
     if analysts:
         console.print(Panel("[bold]I. Analyst Team Reports[/bold]", border_style="cyan"))
         for title, content in analysts:
@@ -865,20 +832,9 @@ def update_research_team_status(status):
         message_buffer.update_agent_status(agent, status)
 
 
-# Ordered list of analysts for status transitions
-ANALYST_ORDER = ["market", "social", "news", "fundamentals"]
-ANALYST_AGENT_NAMES = {
-    "market": "Market Analyst",
-    "social": "Social Analyst",
-    "news": "News Analyst",
-    "fundamentals": "Fundamentals Analyst",
-}
-ANALYST_REPORT_MAP = {
-    "market": "market_report",
-    "social": "sentiment_report",
-    "news": "news_report",
-    "fundamentals": "fundamentals_report",
-}
+# Ordered list of analysts for status transitions comes from cli.utils /
+# analysis_stages; do not redefine it here (the interactive CLI previously
+# drifted to a four-analyst upstream list).
 
 
 def update_analyst_statuses(message_buffer, chunk):
@@ -895,7 +851,7 @@ def update_analyst_statuses(message_buffer, chunk):
     selected = message_buffer.selected_analysts
     found_active = False
 
-    for analyst_key in ANALYST_ORDER:
+    for analyst_key in ANALYST_REPORT_MAP:
         if analyst_key not in selected:
             continue
 
@@ -1021,17 +977,12 @@ def run_analysis(checkpoint: bool = False):
     # Create stats callback handler for tracking LLM/tool calls
     stats_handler = StatsCallbackHandler()
 
-    # A fresh interactive run starts a new evidence ledger; ids must not collide
-    # with an earlier run for the same ticker/date.
-    reset_evidence_for_run(
-        selections["ticker"],
-        selections["analysis_date"],
-        config["evidence_run_id"],
-    )
-
     # Normalize analyst selection to predefined order (selection is a 'set', order is fixed)
     selected_set = {analyst.value for analyst in selections["analysts"]}
-    selected_analyst_keys = [a for a in ANALYST_ORDER if a in selected_set]
+    selected_analyst_keys = [
+        analyst_id for analyst_id in ANALYST_REPORT_MAP
+        if analyst_id in selected_set
+    ]
 
     # Initialize the graph with callbacks bound to LLMs
     graph = TradingAgentsGraph(
@@ -1114,7 +1065,7 @@ def run_analysis(checkpoint: bool = False):
         update_display(layout, stats_handler=stats_handler, start_time=start_time)
 
         # Update agent status to in_progress for the first analyst
-        first_analyst = f"{selections['analysts'][0].value.capitalize()} Analyst"
+        first_analyst = ANALYST_AGENT_NAMES[selections["analysts"][0].value]
         message_buffer.update_agent_status(first_analyst, "in_progress")
         update_display(layout, stats_handler=stats_handler, start_time=start_time)
 
@@ -1124,15 +1075,18 @@ def run_analysis(checkpoint: bool = False):
         )
         update_display(layout, spinner_text, stats_handler=stats_handler, start_time=start_time)
 
-        # Initialize state and get graph args with callbacks
-        init_agent_state = graph.propagator.create_initial_state(
+        # Canonical run lifecycle: evidence/missing-data reset, analysis budget
+        # and checkpoint resume all happen in prepare_graph_run (same as Web
+        # and headless).  Do not recreate the initial state by hand here.
+        init_agent_state, args, resume_step = graph.prepare_graph_run(
             selections["ticker"],
             selections["analysis_date"],
-            analysis_budget=new_analysis_budget(graph.config),
+            callbacks=[stats_handler],
         )
-        # Pass callbacks to graph config for tool execution tracking
-        # (LLM tracking is handled separately via LLM constructor)
-        args = graph.propagator.get_graph_args(callbacks=[stats_handler])
+        if resume_step is not None:
+            message_buffer.add_message(
+                "System", f"Resuming from checkpoint step {resume_step}"
+            )
 
         # Stream the analysis
         trace = []
@@ -1235,15 +1189,17 @@ def run_analysis(checkpoint: bool = False):
 
             trace.append(chunk)
 
-        # Get final state and decision
+        # Get final state and run the canonical finalizer.  This attaches the
+        # missing-data/evidence snapshots, finalizes run_metrics, stores the
+        # decision in the memory log, clears the checkpoint and writes the
+        # full-state JSON used by Web history / performance stats.
+        if not trace:
+            raise RuntimeError("analysis produced no streamed state")
         final_state = trace[-1]
-        attach_evidence_snapshot(
-            final_state,
-            selections["ticker"],
-            selections["analysis_date"],
-            config["evidence_run_id"],
+        graph.finalize_graph_run(
+            selections["ticker"], selections["analysis_date"], final_state
         )
-        decision = graph.process_signal(final_state["final_trade_decision"])
+        graph.close_graph_run()
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:
