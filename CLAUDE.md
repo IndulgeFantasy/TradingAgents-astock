@@ -191,6 +191,18 @@ CLI `--clear-checkpoints` 都已切到 helper；否则用户改配置或环境�
 会话归档 `_sanitize_config` 也补齐了新预算字段（`max_analyst_tool_rounds`、
 `analysis_timeout`、token/成本预算、`model_pricing`、`role_llms`、vendors）。
 
+### 大文件拆分（v0.5.23，第一批）
+为降低单文件职责密度，先拆无状态/纯逻辑部分，**保留原 import 路径的 re-export**：
+- `dataflows/cyq.py`：CYQ 筹码算法；`a_stock` 继续 re-export `_compute_cyq` /
+  `_CYQ_KLINE_COUNT`，现有测试无需改；
+- `graph/returns.py`：`_fetch_returns` 的 playwright 收益查询；`TradingAgentsGraph`
+  方法委托，测试仍可调用 `TradingAgentsGraph._fetch_returns`；
+- `cli/message_buffer.py`：`MessageBuffer`；
+- `cli/report_io.py` / `cli/report_display.py`：报告落盘与 Rich 展示；
+  `cli/main` 继续 re-export。
+仍较大的文件（下一批）：`a_stock.py`、`playwright_tools.py`、`missing_data.py`、
+`evidence.py`、`field_parsers.py`、`trading_graph.py`。
+
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
 `prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /

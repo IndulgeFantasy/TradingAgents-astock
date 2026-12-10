@@ -114,6 +114,9 @@ Breaking changes within the 0.x line are called out explicitly.
   `dataflows.config.get_results_dir()` / `get_data_cache_dir()` 读取；Web 历史、
   侧栏 checkpoint 清理、`missing_data.analysis_log_path`、CLI `--clear-checkpoints`
   不再直接使用 `DEFAULT_CONFIG`。会话归档补齐预算/定价/角色模型等新字段。
+- 大文件拆分第一批（保持 re-export 兼容）：`dataflows/cyq.py`（CYQ 算法）、
+  `graph/returns.py`（后验收益查询）、`cli/message_buffer.py`、
+  `cli/report_io.py`、`cli/report_display.py`；行为与公开 import 路径不变。
 - 新增研究计划预览：`tradingagents/plan.py` 生成确定性计划（标的 / 日期 / 分析师 /
   数据源 / 预算 / 模型 / 待确认问题），事件协议新增 `plan.updated`。headless 在
   `analysis.started` 前先发计划事件；`--plan` 只预览不跑、不创建 session；
