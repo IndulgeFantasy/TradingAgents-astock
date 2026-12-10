@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from tradingagents.config.paths import resolve_paths
+from tradingagents.tool_catalog import ANALYST_TOOL_NAMES, REGISTERED_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,8 @@ _PROMPT_BUILTIN_DIR = Path(__file__).resolve().parents[2] / "prompts" / "analyst
 _PROMPT_USER_DIR = _PATHS.prompts / "analysts"
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 _CACHE: dict[tuple[str, float], str] = {}
+_VALIDATED: set[tuple[str, float]] = set()
+_LIST_KEYS = {"allowed-tools", "allowed_tools", "placeholders", "tools"}
 
 
 def _candidates(role: str) -> list[Path]:
@@ -56,6 +59,79 @@ def _read(path: Path) -> str:
     except OSError as exc:
         logger.warning("prompt_library: cannot read %s: %s", path, exc)
         return ""
+
+
+def parse_frontmatter(text: str) -> dict[str, Any]:
+    """Parse a simple ``---`` frontmatter block into key/value pairs.
+
+    Supports inline lists (``allowed-tools: [a, b]``) and comma lists for the
+    known list keys.  It is deliberately not a YAML parser: prompts and skills
+    only need flat metadata.
+    """
+    if not text.startswith("---"):
+        return {}
+    lines = text.splitlines()
+    end = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            end = index
+            break
+    if end is None:
+        return {}
+
+    data: dict[str, Any] = {}
+    for line in lines[1:end]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, sep, value = stripped.partition(":")
+        if not sep:
+            continue
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        if value.startswith("[") and value.endswith("]"):
+            items = [item.strip().strip("'\"") for item in value[1:-1].split(",")]
+            data[key] = [item for item in items if item]
+        elif key in _LIST_KEYS and value:
+            data[key] = [item.strip() for item in value.split(",") if item.strip()]
+        else:
+            data[key] = value
+    return data
+
+
+def validate_skill_tools(role: str, text: str) -> list[str]:
+    """Problems with a skill's declared ``allowed-tools``, if it declares any.
+
+    Unknown tools and tools outside the role's registry are reported.  A
+    declared subset is valid: a checklist may need only part of the toolset.
+    """
+    meta = parse_frontmatter(text)
+    declared = meta.get("allowed-tools") or meta.get("allowed_tools") or []
+    if not declared:
+        return []
+
+    known = set(REGISTERED_TOOL_NAMES)
+    role_tools = list(ANALYST_TOOL_NAMES.get(role, ()))
+    role_set = set(role_tools)
+
+    problems = []
+    unknown = [tool for tool in declared if tool not in known]
+    if unknown:
+        problems.append(f"unknown tools: {', '.join(unknown)}")
+    outside = [tool for tool in declared if tool in known and tool not in role_set]
+    if outside:
+        problems.append(f"not in role {role!r}: {', '.join(outside)}")
+    return problems
+
+
+def _validate_frontmatter(
+    role: str, text: str, path: Path, key: tuple[str, float]
+) -> None:
+    if key in _VALIDATED:
+        return
+    _VALIDATED.add(key)
+    for problem in validate_skill_tools(role, text):
+        logger.warning("prompt_library: %s: %s", path, problem)
 
 
 def _strip_frontmatter(text: str) -> str:
@@ -92,7 +168,9 @@ def load_skill(role: str, *, values: dict[str, Any] | None = None) -> str:
             mtime = 0.0
         key = (str(path), mtime)
         if key not in _CACHE:
-            _CACHE[key] = _strip_frontmatter(_read(path))
+            raw = _read(path)
+            _validate_frontmatter(role, raw, path, key)
+            _CACHE[key] = _strip_frontmatter(raw)
         text = _CACHE[key]
         return _render(text, values).strip()
     return ""
@@ -113,7 +191,9 @@ def _load_from(
             mtime = 0.0
         key = (str(path), mtime)
         if key not in _CACHE:
-            _CACHE[key] = _strip_frontmatter(_read(path))
+            raw = _read(path)
+            _validate_frontmatter(role, raw, path, key)
+            _CACHE[key] = _strip_frontmatter(raw)
         text = _render(_CACHE[key], values).strip()
         if text:
             return text

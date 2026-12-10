@@ -1,6 +1,7 @@
 ---
 name: news
 description: A-share news and event checklist
+allowed-tools: [get_news, get_global_news, get_web_search, get_article_content, get_stock_news, get_f10_news]
 ---
 
 - 区分事实、公司公告、媒体观点和未经证实的传闻。

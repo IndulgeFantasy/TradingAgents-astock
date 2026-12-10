@@ -1,6 +1,7 @@
 ---
 name: fundamentals
 description: A-share fundamental analysis checklist
+allowed-tools: [get_fundamentals, get_balance_sheet, get_cashflow, get_income_statement, get_profit_forecast, get_industry_comparison, get_financial_quarterly, get_stock_homepage, get_stock_industry_peers, get_company_events, get_stock_holder, get_stock_dividend, verify_stock_valuation]
 ---
 
 - 先看现金流和 ROE 的质量，再看 PE/PB 等估值倍数。

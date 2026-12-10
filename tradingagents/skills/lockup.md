@@ -1,6 +1,7 @@
 ---
 name: lockup
 description: A-share lockup expiry and shareholder-reduction checklist
+allowed-tools: [get_company_events, get_news, get_lockup_expiry, get_stock_basic, get_stock_holder, get_stock_equity_history]
 ---
 
 - 区分解禁、减持、质押和回购，四者对供需的影响不同。

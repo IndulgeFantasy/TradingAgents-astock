@@ -1,6 +1,7 @@
 ---
 name: social
 description: A-share sentiment and capital-flow checklist
+allowed-tools: [get_news, get_fund_flow, get_market_context, get_industry_hotmap]
 ---
 
 - 区分“讨论热度”与“真实资金流入”，两者不一致时优先相信资金流。

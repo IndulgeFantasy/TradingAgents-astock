@@ -236,6 +236,11 @@ checkpoint 清理会各看一个目录。`TRADINGAGENTS_HOME` 可整体改根目
 message 会让报告质量断崖式下降且没有任何告警。`tests/test_prompt_golden.py` 用
 golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `tests/golden/prompts/`。
 
+7 个内置 skill（`tradingagents/skills/<role>.md`）的 frontmatter 声明 `allowed-tools`，
+`prompt_library.validate_skill_tools` 与 `tool_catalog.ANALYST_TOOL_NAMES` 对照：
+未知工具、或不属于该角色的工具会 `logger.warning`（用户文件宽松，不阻断）；声明子集
+是合法的。`tests/test_prompt_library.py` 锁定 7 个内置文件与目录一致。
+
 ### 分析预算与部分报告（v0.5.23）
 `tradingagents/agents/utils/run_budget.py` + `AgentState.analysis_budget` 实现运行级预算：
 `max_analyst_tool_rounds`（默认 8）按「带 tool_calls 的 assistant 消息」计轮，
@@ -325,8 +330,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-901 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 896 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+911 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 906 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

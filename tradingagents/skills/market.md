@@ -1,6 +1,7 @@
 ---
 name: market
 description: A-share technical analysis checklist
+allowed-tools: [get_stock_kline_full, get_indicators, get_market_context, get_stock_levels, get_chip_distribution, get_industry_hotmap, analyze_pattern]
 ---
 
 - 先判断趋势方向，再看量价配合，最后用形态/指标做辅助确认。

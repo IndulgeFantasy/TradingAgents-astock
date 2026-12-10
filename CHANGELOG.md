@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **901 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 896 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **911 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 906 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -191,6 +191,14 @@ Breaking changes within the 0.x line are called out explicitly.
   `tests/test_compute_layer.py` 锁定 re-export 身份。
 - `ContextBudget._shorten` 对多行结果按整行裁剪，追加 `[... N line(s) omitted]`，
   不再把表格行切半；单行散文保持按字符裁剪。
+
+### P2 技能 frontmatter：allowed-tools 校验
+
+- 7 个内置 skill 的 frontmatter 新增 `allowed-tools`，与
+  `tool_catalog.ANALYST_TOOL_NAMES` 对齐；
+- `prompt_library.parse_frontmatter` 支持内联列表；`validate_skill_tools` 检查未知
+  工具与不属于该角色的工具，加载时 `logger.warning`，用户文件不阻断；声明子集合法；
+- `tests/test_prompt_library.py` 锁定内置声明与目录一致，并覆盖未知 / 越界工具告警。
 
 ## [0.5.22] — 2026-10-31
 

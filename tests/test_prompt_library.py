@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from tradingagents.agents.utils import prompt_library
+from tradingagents.tool_catalog import ANALYST_TOOL_NAMES
 
 
 def test_builtin_skill_is_loaded():
@@ -15,6 +18,63 @@ def test_builtin_skill_is_loaded():
 
 def test_missing_skill_returns_empty():
     assert prompt_library.load_skill("does-not-exist") == ""
+
+
+def test_parse_frontmatter_reads_inline_tool_list():
+    meta = prompt_library.parse_frontmatter(
+        "---\nname: market\nallowed-tools: [a, b, c]\n---\nbody"
+    )
+    assert meta == {"name": "market", "allowed-tools": ["a", "b", "c"]}
+
+
+@pytest.mark.parametrize("role", list(ANALYST_TOOL_NAMES))
+def test_builtin_skill_declares_the_role_toolset(role):
+    path = prompt_library._BUILTIN_DIR / f"{role}.md"
+    raw = path.read_text(encoding="utf-8")
+    meta = prompt_library.parse_frontmatter(raw)
+
+    assert meta["allowed-tools"] == list(ANALYST_TOOL_NAMES[role])
+    assert prompt_library.validate_skill_tools(role, raw) == []
+
+
+def test_user_skill_with_unknown_tool_logs_a_warning(
+    monkeypatch, tmp_path, caplog
+):
+    user_dir = tmp_path / "skills"
+    user_dir.mkdir()
+    (user_dir / "market.md").write_text(
+        "---\nname: market\n"
+        "allowed-tools: [get_stock_kline_full, made_up_tool]\n---\n清单",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(prompt_library, "_USER_DIR", user_dir)
+    prompt_library._CACHE.clear()
+    prompt_library._VALIDATED.clear()
+
+    with caplog.at_level(logging.WARNING):
+        assert prompt_library.load_skill("market") == "清单"
+
+    assert "made_up_tool" in caplog.text
+
+
+def test_user_skill_with_tool_outside_role_logs_a_warning(
+    monkeypatch, tmp_path, caplog
+):
+    user_dir = tmp_path / "skills"
+    user_dir.mkdir()
+    (user_dir / "market.md").write_text(
+        "---\nname: market\nallowed-tools: [get_news]\n---\n清单",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(prompt_library, "_USER_DIR", user_dir)
+    prompt_library._CACHE.clear()
+    prompt_library._VALIDATED.clear()
+
+    with caplog.at_level(logging.WARNING):
+        assert prompt_library.load_skill("market") == "清单"
+
+    assert "get_news" in caplog.text
+    assert "not in role" in caplog.text
 
 
 def test_user_skill_overrides_builtin(monkeypatch, tmp_path):

@@ -1,6 +1,7 @@
 ---
 name: policy
 description: A-share policy analysis checklist
+allowed-tools: [get_news, get_global_news]
 ---
 
 - 区分政策方向、政策力度和落地时间，不要把“表态”当成“已落地”。
