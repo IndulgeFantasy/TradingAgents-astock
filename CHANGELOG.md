@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **894 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 889 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **901 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 896 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -180,6 +180,17 @@ Breaking changes within the 0.x line are called out explicitly.
   revision / fallback；没有 artifact 的工具继续走文本解析，行为不变。
 - 新增 `tests/golden/tools/` 锁死 K 线 / 季频输出逐字节一致，并验证
   `ToolMessage.artifact` 在证据链路中生效。
+
+### P2 纯计算层与表格感知截断
+
+- 新增 `tradingagents/compute/`：`patterns.py`（K 线形态）、`rigor.py`（Decimal 验算 /
+  交叉验证 / Benford / 三情景估值）、`cyq.py`（筹码分布）。`analysis_tools` /
+  `financial_rigor` 只保留 `@tool` 包装，`dataflows/cyq.py` 保留 re-export；
+  现有 import 路径与测试不变。
+- `tests/test_layering.py` 禁止 `compute` import agents / dataflows / LangChain；
+  `tests/test_compute_layer.py` 锁定 re-export 身份。
+- `ContextBudget._shorten` 对多行结果按整行裁剪，追加 `[... N line(s) omitted]`，
+  不再把表格行切半；单行散文保持按字符裁剪。
 
 ## [0.5.22] — 2026-10-31
 

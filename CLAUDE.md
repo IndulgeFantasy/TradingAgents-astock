@@ -49,6 +49,7 @@
 ### 关键路径
 - `tradingagents/contracts/limits.py` - 工程边界单一来源（上下文估算/证据长度/限流/递归/LLM 超时）
 - `tradingagents/contracts/tools.py` - `Provenance` / `ToolResult`（content_and_artifact）
+- `tradingagents/compute/` - 纯计算（K线形态 / Decimal 验算 / CYQ），不依赖 agents/dataflows
 - `tradingagents/config/paths.py` - `Paths` / `resolve_paths()`，所有应用文件一次解析
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
@@ -261,6 +262,20 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ⚠️ 统计依赖 provider 返回 usage metadata；拿不到 usage 的 provider 只计调用次数、不计 token。
 ⚠️ 进程内 registry 是 per-run 的；换进程 resume 会重新计数（旧进程用量不可恢复）。
 
+### 纯计算层（v0.5.23，P2）
+`tradingagents/compute/` 只放不抓数据、不读写文件、不依赖 LangChain 的纯函数：
+- `patterns.py`：K 线形态识别；`agents/utils/analysis_tools.py` 只保留 `@tool` 包装；
+- `rigor.py`：Decimal 验算 / 交叉验证 / Benford / 三情景估值；
+  `agents/utils/financial_rigor.py` 只保留 `verify_stock_valuation` 包装；
+- `cyq.py`：筹码分布；`dataflows/cyq.py` 是兼容 re-export。
+`tests/test_compute_layer.py` 锁定 re-export 身份，`tests/test_layering.py` 禁止
+`compute` import agents / dataflows / LangChain。**新增纯算法放这里，不要放回工具或 vendor 模块。**
+
+### 上下文裁剪（v0.5.23，P2）
+`llm_clients/budget.py` 的 `_shorten` 保留证据头；多行结果按整行裁剪并追加
+`[... N line(s) omitted]`，单行长文本仍按 240 字符裁剪。表格/CSV 不会被切半，
+避免 `field_parsers` 读到半行。
+
 ### 工具结果契约（v0.5.23，P1）
 `contracts/tools.py` 定义 `Provenance` / `ToolResult`。需要结构化来源的工具用 LangChain
 `@tool(..., response_format="content_and_artifact")` 返回 `(text, ToolResult(...))`：
@@ -310,8 +325,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-894 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 889 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+901 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 896 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

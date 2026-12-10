@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import re
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 
-from tradingagents.llm_clients.budget import BudgetedRunnable, ContextBudget
+from tradingagents.llm_clients.budget import (
+    BudgetedRunnable,
+    ContextBudget,
+    _shorten,
+)
 from tradingagents.llm_clients.runtime import ModelRuntime
 
 
@@ -60,6 +66,28 @@ def test_budget_keeps_evidence_header_when_shortening():
     fitted = budget.fit_messages(messages)
     assert fitted[1].content.startswith("[e7] get_stock_kline_full")
     assert "shortened" in fitted[1].content
+
+
+def test_shorten_cuts_at_line_boundaries_for_tables():
+    rows = "\n".join(f"row{i:<4} | {i:>6} | value" for i in range(200))
+    text = "[e7] get_stock_data | as of 2026-01-05\n" + "date | close | volume\n" + rows
+
+    shortened = _shorten(text, "\n[older tool result shortened to fit the context window]")
+
+    assert shortened.startswith("[e7] get_stock_data")
+    assert "date | close | volume" in shortened
+    assert "[... " in shortened and "line(s) omitted]" in shortened
+    # Every kept data row is whole: no row is cut in the middle.
+    for line in shortened.splitlines():
+        if line.startswith("row"):
+            assert re.fullmatch(r"row\d+\s+\| +\d+ \| value", line), line
+
+
+def test_shorten_keeps_a_single_long_line_as_prose():
+    shortened = _shorten("x" * 1000, "\n[older message shortened to fit the context window]")
+    assert shortened.startswith("x" * 240)
+    assert "shortened" in shortened
+    assert len(shortened) < 320
 
 
 def test_budget_without_window_returns_input_unchanged():

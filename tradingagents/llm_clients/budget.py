@@ -64,10 +64,39 @@ def _with_content(message: BaseMessage, text: str) -> BaseMessage:
 
 
 def _shorten(text: str, marker: str) -> str:
-    """Keep an evidence header visible when shortening a tool result."""
-    head = text.split("\n", 1)[0]
-    prefix = f"{head}\n" if re.match(r"^\[e[1-9]\d*\]", head) else ""
-    return f"{prefix}{text[:MIN_TRUNCATED_CHARS]}{marker}"
+    """Shorten a tool result without cutting a table row in half.
+
+    The evidence header stays visible.  Multi-line output is cut at a line
+    boundary and says how many lines were omitted; a single long line (prose)
+    is cut at a character boundary as before.
+    """
+    lines = text.split("\n")
+    head = lines[0] if lines else ""
+    has_header = bool(re.match(r"^\[e[1-9]\d*\]", head))
+    prefix = f"{head}\n" if has_header else ""
+    body = "\n".join(lines[1:]) if has_header else text
+    body_lines = body.split("\n") if body else []
+
+    if len(body_lines) <= 1:
+        return f"{prefix}{body[:MIN_TRUNCATED_CHARS]}{marker}"
+
+    kept: list[str] = []
+    used = 0
+    for line in body_lines:
+        cost = len(line) + (1 if kept else 0)
+        if not kept and cost > MIN_TRUNCATED_CHARS:
+            # A first line longer than the budget: cut it, as for prose.
+            kept.append(line[:MIN_TRUNCATED_CHARS])
+            used = MIN_TRUNCATED_CHARS
+            break
+        if used + cost > MIN_TRUNCATED_CHARS:
+            break
+        kept.append(line)
+        used += cost
+
+    omitted = len(body_lines) - len(kept)
+    suffix = f"\n[... {omitted} line(s) omitted]" if omitted > 0 else ""
+    return f"{prefix}{chr(10).join(kept)}{suffix}{marker}"
 
 
 @dataclass(frozen=True)

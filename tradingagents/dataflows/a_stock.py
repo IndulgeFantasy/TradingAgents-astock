@@ -38,7 +38,7 @@ from tradingagents.contracts.limits import (
     EM_MIN_INTERVAL_SECONDS,
     MOOTDX_RETRY_AFTER_SECONDS,
 )
-from tradingagents.dataflows.cyq import _compute_cyq, _CYQ_KLINE_COUNT
+from tradingagents.compute.cyq import _compute_cyq, _CYQ_KLINE_COUNT
 import requests as _requests
 
 from .utils import safe_ticker_component
