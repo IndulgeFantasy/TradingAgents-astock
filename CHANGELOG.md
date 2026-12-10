@@ -94,6 +94,9 @@ Breaking changes within the 0.x line are called out explicitly.
   fallback` 与字段级 `state(missing|empty) / reason / retryable`。正常空结果
   （未上榜、无解禁、历史分析略去实时快照）不创建重试任务；三表新浪失败时标注
   同花顺 F10 兜底。Web 取数缺口面板显示版本与兜底来源。
+- 扩展字段解析到 `get_stock_data`、`get_financial_quarterly`、`get_chip_distribution`、
+  `get_limit_up_pool`、`get_stock_levels`：覆盖 OHLCV 空值、季频概览 N/A、筹码字段、
+  涨停池空池/封板资金、支撑压力历史快照等；正常空池与设计性略去标为 `empty`。
 - 新增研究计划预览：`tradingagents/plan.py` 生成确定性计划（标的 / 日期 / 分析师 /
   数据源 / 预算 / 模型 / 待确认问题），事件协议新增 `plan.updated`。headless 在
   `analysis.started` 前先发计划事件；`--plan` 只预览不跑、不创建 session；
@@ -107,8 +110,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **830 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 825 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **841 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 836 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 

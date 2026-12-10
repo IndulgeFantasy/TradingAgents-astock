@@ -171,7 +171,7 @@ def _is_failure(text: str, status: str) -> bool:
         return True
     return bool(
         re.search(
-            r"(查询失败|获取异常|接口返回失败|数据源不可用|"
+            r"(查询失败|获取异常|获取失败|接口返回失败|数据源不可用|"
             r"Error (?:retrieving|fetching)|No .+? data found)",
             text,
             re.IGNORECASE,
@@ -332,6 +332,299 @@ def _parse_playwright_statement(tool_name: str, text: str) -> dict[str, Any]:
         source=source,
         as_of=max(periods) if periods else _as_of_line(text),
         revision=_revision_line(text) or "final",
+        fallback=fallback,
+        states=states,
+    )
+
+
+def _parse_quarterly(text: str, status: str) -> dict[str, Any]:
+    if "财务综合数据" not in text and "季频数据" not in text:
+        return {}
+    failed = _is_failure(text, status)
+    no_data = "没有已披露的财务数据" in text
+    overview = dict(
+        re.findall(r"^\s*最新([^:：]+)\s*[:：]\s*(.+?)\s*$", text, re.MULTILINE)
+    )
+    core = {
+        "营收同比": "营收同比",
+        "净利同比": "净利润同比",
+        "扣非净利同比": "扣非净利同比",
+        "ROE": "ROE",
+        "毛利率": "毛利率",
+        "净利率": "净利率",
+        "负债率": "负债率",
+    }
+    states: list[dict[str, Any]] = []
+    for label, key in core.items():
+        if failed:
+            states.append(_state(label, "missing", "季频接口返回失败", True))
+            continue
+        if no_data:
+            states.append(
+                _state(label, "missing", "分析日及之前无已披露报告期", False)
+            )
+            continue
+        value = overview.get(key)
+        if value is None:
+            states.append(_state(label, "missing", "季频概览未返回该指标", True))
+        elif _is_missing(value) or value.strip().upper() == "N/A":
+            states.append(_state(label, "missing", "该期指标为空", True))
+
+    if "历史分析已略去：该说明来自当前快照" in text:
+        states.append(
+            _state("指标变动说明", "empty", "历史分析按设计略去当前快照", False)
+        )
+    if "历史分析已略去：该构成是当前快照" in text:
+        states.append(
+            _state("资产负债构成", "empty", "历史分析按设计略去当前快照", False)
+        )
+    if "## 年报审计意见" not in text and not failed:
+        states.append(_state("年报审计意见", "empty", "未返回审计意见数据", False))
+
+    period_match = re.search(
+        r"最新一期概览\s*\((\d{4}-\d{2}-\d{2})\)", text
+    )
+    return _result(
+        source="同花顺F10",
+        as_of=period_match.group(1) if period_match else _as_of_line(text),
+        revision=_revision_line(text) or "final",
+        states=states,
+        failed=failed,
+    )
+
+
+def _parse_chip(text: str, status: str) -> dict[str, Any]:
+    if "筹码分布" not in text:
+        return {}
+    failed = (
+        _is_failure(text, status)
+        or "筹码计算失败" in text
+        or "K线数据不足" in text
+    )
+    fields = (
+        "当前价",
+        "获利比例",
+        "平均成本",
+        "90%成本区间",
+        "90%集中度",
+        "70%成本区间",
+        "70%集中度",
+        "筹码健康度",
+    )
+    values = dict(
+        re.findall(
+            r"^\s*(当前价|获利比例|平均成本|90%成本区间|90%集中度|"
+            r"70%成本区间|70%集中度|筹码健康度)\s*[:：]\s*(.+?)\s*$",
+            text,
+            re.MULTILINE,
+        )
+    )
+    states: list[dict[str, Any]] = []
+    reason = (
+        "筹码计算失败"
+        if "筹码计算失败" in text
+        else "历史K线不足，无法计算筹码"
+        if "K线数据不足" in text
+        else "筹码接口返回失败"
+    )
+    for field in fields:
+        if failed:
+            states.append(_state(field, "missing", reason, True))
+            continue
+        value = values.get(field)
+        if value is None or _is_missing(value):
+            states.append(_state(field, "missing", "筹码结果未返回该字段", True))
+    return _result(
+        source="东财行情(playwright) + 通达信CYQ算法",
+        as_of=_as_of_line(text),
+        revision="final",
+        states=states,
+        failed=failed,
+    )
+
+
+def _parse_limit_up(text: str, status: str) -> dict[str, Any]:
+    if "涨停池" not in text and "连板梯队" not in text:
+        return {}
+    failed = _is_failure(text, status)
+    states: list[dict[str, Any]] = []
+    if "当日无涨停股或数据未更新" in text:
+        states.append(
+            _state(
+                "涨停池",
+                "empty",
+                "当日无涨停股或数据未更新（可能是正常空结果）",
+                False,
+            )
+        )
+        return _result(
+            source="东财push2ex",
+            as_of=_first_date(text),
+            states=states,
+            failed=False,
+        )
+    if failed:
+        states.append(_state("涨停池", "missing", "涨停池接口返回失败", True))
+        return _result(
+            source="东财push2ex",
+            as_of=_first_date(text),
+            states=states,
+            failed=True,
+        )
+
+    count_match = re.search(r"共\s*(\d+)\s*只涨停", text)
+    if count_match is None:
+        states.append(_state("涨停家数", "missing", "未返回涨停家数", True))
+    if "连板梯队:" not in text:
+        states.append(_state("连板梯队", "missing", "未返回连板梯队", True))
+    rows = [
+        line
+        for line in text.splitlines()
+        if re.match(r"^\s*\d{6}\s+", line)
+    ]
+    if not rows:
+        states.append(_state("涨停股明细", "missing", "未返回涨停股明细", True))
+    elif any("N/A" in line for line in rows):
+        states.append(
+            _state("封板资金", "missing", "部分涨停股缺少封板资金", False)
+        )
+    return _result(
+        source="东财push2ex",
+        as_of=_first_date(text),
+        revision="final",
+        states=states,
+        failed=failed,
+    )
+
+
+def _parse_levels(text: str, status: str) -> dict[str, Any]:
+    if not any(
+        marker in text
+        for marker in ("# 支撑位/压力位", "[支撑压力]", "支撑位/压力位")
+    ):
+        return {}
+    historical = "略去" in text and ("历史" in text or "快照" in text)
+    if historical:
+        states = [
+            _state("支撑位", "empty", "历史分析按设计略去当前快照", False),
+            _state("压力位", "empty", "历史分析按设计略去当前快照", False),
+        ]
+        return _result(
+            source="同花顺问财",
+            as_of=_as_of_line(text),
+            states=states,
+            failed=False,
+        )
+
+    failed = _is_failure(text, status)
+    if failed:
+        states = [
+            _state("支撑位", "missing", "支撑压力接口返回失败", True),
+            _state("压力位", "missing", "支撑压力接口返回失败", True),
+        ]
+        return _result(
+            source="同花顺问财",
+            as_of=_as_of_line(text),
+            states=states,
+            failed=True,
+        )
+
+    states = []
+    support_match = re.search(
+        r"支撑位[^:：]*[:：]\s*(.+?)\s*$", text, re.MULTILINE
+    )
+    resistance_match = re.search(
+        r"压力位[^:：]*[:：]\s*(.+?)\s*$", text, re.MULTILINE
+    )
+    if "暂无支撑压力位数据" in text and not support_match and not resistance_match:
+        return _result(
+            source="同花顺问财",
+            as_of=_as_of_line(text),
+            states=[
+                _state("支撑位", "empty", "问财未返回支撑压力位", True),
+                _state("压力位", "empty", "问财未返回支撑压力位", True),
+            ],
+            failed=False,
+        )
+    if support_match is None or _is_missing(support_match.group(1)):
+        states.append(_state("支撑位", "missing", "未返回支撑位", True))
+    if resistance_match is None or _is_missing(resistance_match.group(1)):
+        states.append(_state("压力位", "missing", "未返回压力位", True))
+    return _result(
+        source="同花顺问财",
+        as_of=_as_of_line(text),
+        states=states,
+        failed=False,
+    )
+
+
+def _parse_stock_data(text: str, status: str) -> dict[str, Any]:
+    if (
+        "# Stock data for" not in text
+        and "K线数据获取失败" not in text
+        and "No data found for A-stock" not in text
+    ):
+        return {}
+    failed = _is_failure(text, status)
+    if failed:
+        states = [
+            _state(field, "missing", "K线接口返回失败或空数据", True)
+            for field in ("Open", "High", "Low", "Close", "Volume")
+        ]
+        return _result(
+            source=_source_line(text),
+            as_of=_as_of_line(text),
+            states=states,
+            failed=True,
+        )
+
+    lines = text.splitlines()
+    start = next(
+        (index for index, line in enumerate(lines) if line.startswith("Date,")),
+        None,
+    )
+    if start is None:
+        return {}
+    try:
+        reader = list(csv.reader(io.StringIO("\n".join(lines[start:]))))
+    except csv.Error:
+        return {}
+    header = reader[0]
+    rows = [row for row in reader[1:] if row and len(row) == len(header)]
+    states = []
+    for field in ("Open", "High", "Low", "Close", "Volume"):
+        index = header.index(field) if field in header else None
+        if index is None:
+            states.append(_state(field, "missing", "K线未返回该列", True))
+            continue
+        missing_rows = [
+            row[0] for row in rows if _is_missing(row[index])
+        ]
+        if missing_rows and len(missing_rows) == len(rows):
+            states.append(
+                _state(field, "missing", f"{len(missing_rows)} 个交易日均为空", True)
+            )
+        elif missing_rows:
+            states.append(
+                _state(
+                    field,
+                    "missing",
+                    f"{len(missing_rows)} 个交易日为空（如 {missing_rows[0]}）",
+                    False,
+                )
+            )
+    dates = [row[0] for row in rows if row and row[0]]
+    source = _source_line(text)
+    fallback = ""
+    lowered = source.lower()
+    if "fallback" in lowered:
+        fallback = "mootdx 未返回，已使用新浪 HTTP 兜底"
+    elif "supplement" in lowered:
+        fallback = "mootdx 数据滞后，已用新浪 HTTP 补充"
+    return _result(
+        source=source,
+        as_of=dates[-1] if dates else _as_of_line(text),
+        revision="final",
         fallback=fallback,
         states=states,
     )
@@ -564,6 +857,16 @@ def parse_tool_fields(
 
     if tool_name == "get_stock_kline_full":
         return _parse_kline(content, status)
+    if tool_name == "get_stock_data":
+        return _parse_stock_data(content, status)
+    if tool_name == "get_financial_quarterly":
+        return _parse_quarterly(content, status)
+    if tool_name == "get_chip_distribution":
+        return _parse_chip(content, status)
+    if tool_name == "get_limit_up_pool":
+        return _parse_limit_up(content, status)
+    if tool_name == "get_stock_levels":
+        return _parse_levels(content, status)
     if tool_name in _STATEMENT_LABELS:
         return _parse_statement(tool_name, content, status)
     if tool_name == "get_fund_flow":

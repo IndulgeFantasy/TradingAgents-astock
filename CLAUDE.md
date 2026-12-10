@@ -185,13 +185,14 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ⚠️ 进程内 registry 是 per-run 的；换进程 resume 会重新计数（旧进程用量不可恢复）。
 
 ### 5 个核心工具的字段级解析（v0.5.23）
-`dataflows/field_parsers.py` 为 `get_stock_kline_full`、三张财报、`get_fund_flow`、
-`get_dragon_tiger_board`、`get_lockup_expiry` 提供专用解析，输出
+`dataflows/field_parsers.py` 为 `get_stock_kline_full`、`get_stock_data`、三张财报、
+`get_fund_flow`、`get_dragon_tiger_board`、`get_lockup_expiry`、`get_financial_quarterly`、
+`get_chip_distribution`、`get_limit_up_pool`、`get_stock_levels` 提供专用解析，输出
 `source / as_of / revision / fallback / field_states`。每个字段状态带
 `state=missing|empty`、`reason`、`retryable`：
 - `missing`：应有值但缺失，会创建缺失任务；
-- `empty`：正常空结果（近 30 日未上龙虎榜、未来 90 天无解禁、历史分析略去实时快照），
-  **不创建重试任务**，否则重试面板会被正常空结果刷满。
+- `empty`：正常空结果（近 30 日未上龙虎榜、未来 90 天无解禁、当日无涨停股、
+  历史分析略去支撑压力/实时快照），**不创建重试任务**，否则重试面板会被正常空结果刷满。
 ⚠️ **新增核心工具时在这里加解析器**，不要往 generic table regex 里塞格式特例。
 
 ### Plan mode / ask_user（v0.5.23）
@@ -220,8 +221,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-830 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 825 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+841 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 836 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

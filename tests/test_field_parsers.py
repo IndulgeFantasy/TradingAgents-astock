@@ -263,3 +263,205 @@ def test_valid_empty_dragon_tiger_does_not_create_a_task(missing_index):
     )
     assert task is None
     assert missing_data.get_missing_tasks("600519", "2026-12-08") == []
+
+
+QUARTERLY = """# 财务综合数据 600519 (同花顺F10)
+# 分析日: 2026-12-08 | 仅保留法定披露截止日早于该日的报告期（保守截断）
+
+## 分析日可见的最新一期概览 (2026-09-30)
+  最新净利润同比: 15.2%
+  最新营收同比: N/A
+  最新扣非净利同比: 12.0%
+  最新ROE: 8.5%
+  最新毛利率: 90.0%
+  最新净利率: 50.0%
+  最新负债率: N/A
+  最新每股收益: 20.0
+  最新经营现金流/净利润: 1.1
+
+## 财务指标矩阵 - 成长/盈利/每股 (1 期)
+  期间       营收       营收同比
+  2026-09-30 100.0      N/A
+"""
+
+
+def test_quarterly_parses_overview_and_empty_metrics():
+    parsed = field_parsers.parse_tool_fields(
+        "get_financial_quarterly", QUARTERLY
+    )
+    states = _fields(parsed)
+    assert parsed["source"] == "同花顺F10"
+    assert parsed["as_of"] == "2026-09-30"
+    assert parsed["revision"] == "final"
+    assert states["营收同比"]["state"] == "missing"
+    assert states["营收同比"]["retryable"] is True
+    assert states["负债率"]["state"] == "missing"
+    assert "ROE" not in states
+
+
+CHIP = """# 筹码分布 | 600519
+# 分析日: 2026-12-08 | 仅使用该日及之前的前复权K线
+# 数据源: 东财行情(playwright, 350根, 前复权) + 通达信CYQ算法
+
+当前价: 1700.0
+获利比例: 72.5%
+平均成本: 1650.0
+90%成本区间: 1500.0 ~ 1800.0
+90%集中度: 12.00% (集中)
+70%成本区间: 1550.0 ~ 1750.0
+70%集中度: 8.00%
+筹码健康度: 健康（筹码集中且获利比例适中）
+"""
+
+
+def test_chip_distribution_parses_all_fields():
+    parsed = field_parsers.parse_tool_fields("get_chip_distribution", CHIP)
+    states = _fields(parsed)
+    assert parsed["source"].startswith("东财行情")
+    assert parsed["as_of"] == "2026-12-08"
+    assert "获利比例" not in states
+    assert parsed["missing_items"] == []
+
+
+CHIP_FAILED = """# 筹码分布 | 600519
+# 分析日: 2026-12-08 | 仅使用该日及之前的前复权K线
+[筹码分布] 600519: 获取异常: TimeoutError"""
+
+
+def test_chip_distribution_failure_marks_fields_retryable():
+    parsed = field_parsers.parse_tool_fields(
+        "get_chip_distribution", CHIP_FAILED
+    )
+    states = _fields(parsed)
+    assert parsed["failed"] is True
+    assert states["当前价"]["state"] == "missing"
+    assert states["当前价"]["retryable"] is True
+
+
+LIMIT_UP = """# 涨停池/连板梯队 | 2026-12-08
+# 数据源: 东财push2ex | 共 2 只涨停
+
+连板梯队: 2连板(1只) > 1板(1只)
+
+代码     名称       连板      涨幅      现价       封板资金  炸板 行业     首封时间
+--------------------------------------------------------------------------------
+600519   贵州茅台      2   +10.0%   1700.00        1.20亿    0 白酒     09:31:00
+000001   平安银行      1   +10.0%     12.00         N/A    1 银行     10:15:00
+"""
+
+
+def test_limit_up_pool_parses_ladder_and_missing_seal_amount():
+    parsed = field_parsers.parse_tool_fields("get_limit_up_pool", LIMIT_UP)
+    states = _fields(parsed)
+    assert parsed["source"] == "东财push2ex"
+    assert parsed["as_of"] == "2026-12-08"
+    assert states["封板资金"]["state"] == "missing"
+    assert states["封板资金"]["retryable"] is False
+
+
+LIMIT_UP_EMPTY = """# 涨停池/连板梯队 | 2026-12-08
+当日无涨停股或数据未更新
+"""
+
+
+def test_limit_up_pool_empty_is_not_a_failure():
+    parsed = field_parsers.parse_tool_fields(
+        "get_limit_up_pool", LIMIT_UP_EMPTY
+    )
+    assert parsed["failed"] is False
+    assert parsed["field_states"][0]["state"] == "empty"
+    assert parsed["missing_items"] == []
+
+
+LEVELS = """# 支撑位/压力位: 贵州茅台 (600519)
+# 数据源: 同花顺问财
+
+支撑位 (止损参考): 1600.0
+压力位 (止盈参考): 1800.0
+"""
+
+
+def test_stock_levels_parses_support_and_resistance():
+    parsed = field_parsers.parse_tool_fields("get_stock_levels", LEVELS)
+    assert parsed["source"] == "同花顺问财"
+    assert parsed["missing_items"] == []
+    assert len(parsed["field_states"]) == 0
+
+
+LEVELS_HISTORICAL = """⚠️ 未来函数警告：以下支撑位/压力位是**此刻的实时快照**，不是 2026-12-08 当天的值。
+本数据源不提供历史时点数据。在复盘历史日期时，**不得**把这些数字当作 2026-12-08 当天已知的事实。
+（当前支撑/压力位快照已略去；历史复盘请用 get_stock_kline_full(code, curr_date) 返回的分析日及之前 K 线自行判断价位。）
+"""
+
+
+def test_stock_levels_historical_snapshot_is_empty():
+    parsed = field_parsers.parse_tool_fields(
+        "get_stock_levels", LEVELS_HISTORICAL
+    )
+    states = _fields(parsed)
+    assert parsed["failed"] is False
+    assert states["支撑位"]["state"] == "empty"
+    assert states["支撑位"]["retryable"] is False
+
+
+STOCK_DATA = """# Stock data for 600519 (A-stock) from 2026-12-01 to 2026-12-08
+# Total records: 2
+# Data source: mootdx (TCP) + sina HTTP supplement
+# Data retrieved on: 2026-12-09 10:00:00
+
+Date,Open,High,Low,Close,Volume
+2026-12-05,1600.0,1610.0,1590.0,1605.0,1000
+2026-12-08,1605.0,1620.0,1600.0,,1100
+"""
+
+
+def test_stock_data_parses_csv_and_partial_empty_column():
+    parsed = field_parsers.parse_tool_fields("get_stock_data", STOCK_DATA)
+    states = _fields(parsed)
+    assert parsed["as_of"] == "2026-12-08"
+    assert "新浪" in parsed["fallback"]
+    assert states["Close"]["state"] == "missing"
+    assert states["Close"]["retryable"] is False
+
+
+STOCK_DATA_FAILED = "K线数据获取失败：mootdx和新浪备用源均不可用，请检查网络连接"
+
+
+def test_stock_data_failure_marks_ohlcv_retryable():
+    parsed = field_parsers.parse_tool_fields(
+        "get_stock_data", STOCK_DATA_FAILED
+    )
+    states = _fields(parsed)
+    assert parsed["failed"] is True
+    assert all(states[field]["retryable"] for field in ("Open", "Close", "Volume"))
+
+
+def test_limit_up_empty_does_not_create_a_task(missing_index):
+    task = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="hot_money",
+        tool_name="get_limit_up_pool",
+        args={"curr_date": "2026-12-08"},
+        content=LIMIT_UP_EMPTY,
+    )
+    assert task is None
+    assert missing_data.get_missing_tasks("600519", "2026-12-08") == []
+
+
+def test_chip_failure_creates_a_retryable_task(missing_index):
+    task = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_chip_distribution",
+        args={"ticker": "600519", "curr_date": "2026-12-08"},
+        content=CHIP_FAILED,
+    )
+    assert task is not None
+    assert task["source"].startswith("东财行情")
+    assert task["as_of"] == "2026-12-08"
+    assert any(
+        state["field"] == "当前价" and state["retryable"] is True
+        for state in task["field_states"]
+    )
