@@ -198,11 +198,12 @@ CLI `--clear-checkpoints` 都已切到 helper；否则用户改配置或环境�
 - 第二批：`dataflows/evidence_metadata.py`（source/as_of/字段缺失解析）、
   `dataflows/evidence_citations.py`（引用解析/数字审计）、
   `dataflows/missing_diagnosis.py`（单次工具结果诊断）、
-  `agents/utils/playwright_common.py`（纯日期/格式化 helper）。
+  `agents/utils/playwright_common.py`（纯日期/格式化 helper）；
+- 第三批：`field_parsers.py` 拆为 `field_parsers/` 包（common / statements /
+  market / flows / events / extra），`parse_tool_fields` 仍从包入口导出。
 `evidence` / `missing_data` / `playwright_tools` / `cli.main` 继续 re-export，现有 import
 和 monkeypatch 行为不变。
-仍较大的文件（下一批）：`a_stock.py`、`playwright_tools.py`、`field_parsers.py`、
-`trading_graph.py`。
+仍较大的文件（下一批）：`a_stock.py`、`playwright_tools.py`、`trading_graph.py`。
 
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
