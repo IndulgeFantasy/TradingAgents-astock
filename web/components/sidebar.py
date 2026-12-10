@@ -10,7 +10,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.config import get_data_cache_dir
 from tradingagents.graph.checkpointer import clear_checkpoint
 from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
 from tradingagents.sessions import SessionStore
@@ -194,7 +194,7 @@ def _resolve_user_input(raw: str) -> tuple[str, str | None]:
 
 def _clear_analysis_artifacts(ticker: str, trade_date: str) -> None:
     clear_incomplete_task(ticker, trade_date)
-    clear_checkpoint(DEFAULT_CONFIG["data_cache_dir"], ticker, trade_date)
+    clear_checkpoint(get_data_cache_dir(), ticker, trade_date)
 
 
 def _render_analysis_controls(raw_ticker: str, trade_date_value: date) -> None:

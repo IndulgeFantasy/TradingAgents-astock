@@ -260,7 +260,7 @@ def _launch_analysis(start_req: dict, config: dict) -> None:
 
         clear_incomplete_task(start_req["ticker"], start_req["trade_date"])
         clear_checkpoint(
-            DEFAULT_CONFIG["data_cache_dir"],
+            config["data_cache_dir"],
             start_req["ticker"],
             start_req["trade_date"],
         )

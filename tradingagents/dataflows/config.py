@@ -1,4 +1,5 @@
 import tradingagents.default_config as default_config
+from pathlib import Path
 from typing import Dict, Optional
 
 # Use default config but allow it to be overridden
@@ -25,6 +26,18 @@ def get_config() -> Dict:
     if _config is None:
         initialize_config()
     return _config.copy()
+
+
+def get_results_dir() -> Path:
+    """Current results directory (respects config/env overrides)."""
+    raw = get_config().get("results_dir") or default_config.DEFAULT_CONFIG["results_dir"]
+    return Path(str(raw)).expanduser()
+
+
+def get_data_cache_dir() -> Path:
+    """Current checkpoint/cache directory (respects config/env overrides)."""
+    raw = get_config().get("data_cache_dir") or default_config.DEFAULT_CONFIG["data_cache_dir"]
+    return Path(str(raw)).expanduser()
 
 
 # Initialize with default config

@@ -19,7 +19,7 @@ from typing import Any
 from langchain_core.messages import ToolMessage
 
 from tradingagents.analysis_stages import ANALYST_STAGES
-from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.config import get_results_dir
 from tradingagents.dataflows.data_quality import (
     ERROR_PREFIX_RE as _ERROR_PREFIX_RE,
     EXPLICIT_MISSING_RE as _EXPLICIT_MISSING_RE,
@@ -612,7 +612,7 @@ def attach_missing_data_snapshot(
 def analysis_log_path(ticker: str, trade_date: str) -> Path:
     safe_ticker = safe_ticker_component(ticker)
     return (
-        Path(DEFAULT_CONFIG["results_dir"])
+        get_results_dir()
         / safe_ticker
         / "TradingAgentsStrategy_logs"
         / f"full_states_log_{trade_date}.json"

@@ -33,6 +33,7 @@ from rich.rule import Rule
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.config import get_data_cache_dir
 from tradingagents.dataflows.evidence import source_line
 from cli.models import AnalystType
 from cli.utils import *
@@ -1354,7 +1355,7 @@ def analyze(
 ):
     if clear_checkpoints:
         from tradingagents.graph.checkpointer import clear_all_checkpoints
-        n = clear_all_checkpoints(DEFAULT_CONFIG["data_cache_dir"])
+        n = clear_all_checkpoints(get_data_cache_dir())
         console.print(f"[yellow]Cleared {n} checkpoint(s).[/yellow]")
 
     headless = any(

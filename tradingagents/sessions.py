@@ -54,6 +54,14 @@ def _sanitize_config(config: dict[str, Any] | None) -> dict[str, Any]:
         "output_language",
         "market_lookback_days",
         "checkpoint_enabled",
+        "max_analyst_tool_rounds",
+        "analysis_timeout",
+        "analysis_token_budget",
+        "analysis_cost_budget_usd",
+        "model_pricing",
+        "role_llms",
+        "data_vendors",
+        "tool_vendors",
     )
     payload = {key: config[key] for key in keep if key in config}
     # A backend URL may embed credentials (https://user:pass@host); redact it.

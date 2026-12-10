@@ -110,6 +110,10 @@ Breaking changes within the 0.x line are called out explicitly.
   `services/missing_retry.py`；`StatsCallbackHandler` 移到
   `tradingagents/utils/stats_handler.py`，Web 不再 import CLI；`agents/__init__` 改为
   懒加载 factory，graph 去掉 wildcard import。新增 `test_layering` 静态边界检查。
+- 统一配置路径：`results_dir` / `data_cache_dir` 通过
+  `dataflows.config.get_results_dir()` / `get_data_cache_dir()` 读取；Web 历史、
+  侧栏 checkpoint 清理、`missing_data.analysis_log_path`、CLI `--clear-checkpoints`
+  不再直接使用 `DEFAULT_CONFIG`。会话归档补齐预算/定价/角色模型等新字段。
 - 新增研究计划预览：`tradingagents/plan.py` 生成确定性计划（标的 / 日期 / 分析师 /
   数据源 / 预算 / 模型 / 待确认问题），事件协议新增 `plan.updated`。headless 在
   `analysis.started` 前先发计划事件；`--plan` 只预览不跑、不创建 session；
@@ -123,8 +127,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **851 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 846 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **856 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 851 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ## [0.5.22] — 2026-10-31
 

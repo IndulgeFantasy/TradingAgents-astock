@@ -182,6 +182,15 @@ ToolNode 列表**；`tests/test_tool_registry.py` 会检查 7 个角色的一致
 - `graph/setup.py` / `trading_graph.py` 禁止 `from tradingagents.agents import *`，
   用显式导入。`tests/test_layering.py` 会静态检查这些边界。
 
+### 配置路径统一（v0.5.23）
+`results_dir` / `data_cache_dir` 一律通过
+`dataflows.config.get_results_dir()` / `get_data_cache_dir()` 读取，不要在入口里直接用
+`DEFAULT_CONFIG[...]`。Web 历史、Web 侧栏清理、`missing_data.analysis_log_path`、
+CLI `--clear-checkpoints` 都已切到 helper；否则用户改配置或环境变量后，历史列表、
+缺失数据同步、checkpoint 清理会各看一个目录。`tests/test_config_paths.py` 锁定该行为。
+会话归档 `_sanitize_config` 也补齐了新预算字段（`max_analyst_tool_rounds`、
+`analysis_timeout`、token/成本预算、`model_pricing`、`role_llms`、vendors）。
+
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
 `prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /
@@ -249,8 +258,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-851 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 846 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+856 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 851 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

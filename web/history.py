@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.dataflows.config import get_data_cache_dir, get_results_dir
 
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ _INCOMPLETE_TASKS_LOCK = threading.Lock()
 
 
 def _results_dir() -> Path:
-    return Path.home() / ".tradingagents" / "logs"
+    return get_results_dir()
 
 
 def get_history() -> list[dict[str, str]]:
@@ -137,7 +137,7 @@ def _checkpoint_step(ticker: str, trade_date: str) -> int | None:
     try:
         from tradingagents.graph.checkpointer import checkpoint_step
 
-        return checkpoint_step(DEFAULT_CONFIG["data_cache_dir"], ticker, trade_date)
+        return checkpoint_step(get_data_cache_dir(), ticker, trade_date)
     except Exception:
         return None
 
