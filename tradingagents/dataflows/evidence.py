@@ -17,8 +17,11 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from tradingagents.dataflows.data_quality import EXPLICIT_MISSING_RE
-from tradingagents.dataflows.field_parsers import parse_tool_fields
+from tradingagents.dataflows.evidence_citations import (
+    audit_report_citations,
+    citation_ids,
+)
+from tradingagents.dataflows.evidence_metadata import parse_metadata
 from tradingagents.utils.prompt_safety import detect_injection
 
 _EVIDENCE_DIR = Path(
@@ -27,51 +30,7 @@ _EVIDENCE_DIR = Path(
 _EVIDENCE_LOCK = threading.RLock()
 _EVIDENCE_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
 
-_CITATION_RE = re.compile(r"\[(e[1-9]\d*)\]", re.IGNORECASE)
-_NUMBER_RE = re.compile(
-    r"(?<![\w.-])(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:%|％|倍|亿|万)?(?![\w.-])"
-)
-_SOURCE_RE = re.compile(r"(?:数据源|来源|source)\s*[:：]\s*([^\n\r]{1,200})", re.IGNORECASE)
-_AS_OF_RE = re.compile(
-    r"(?:分析日|数据日期|截至|报告期|as\s+of|date)\s*[:：]?\s*(\d{4}-\d{2}-\d{2})",
-    re.IGNORECASE,
-)
-_REVISION_RE = re.compile(r"(最终|final|预估|preliminary|provisional)", re.IGNORECASE)
 _MAX_CONTENT = 200_000
-_MISSING_VALUES = {
-    "",
-    "--",
-    "-",
-    "—",
-    "–",
-    "n/a",
-    "na",
-    "none",
-    "null",
-    "nan",
-    "暂无",
-    "缺失",
-    "未披露",
-    "无数据",
-}
-_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
-_FIELD_LINE_RE = re.compile(
-    r"^\s*[-*]?\s*([^:：|\n]{1,40}?)\s*[:：]\s*"
-    r"(--|—|–|-|n/a|na|none|null|nan|暂无|缺失|未披露|无数据)\s*$",
-    re.IGNORECASE,
-)
-_TABLE_HEADER_WORDS = {
-    "字段",
-    "项目",
-    "指标",
-    "名称",
-    "field",
-    "item",
-    "metric",
-    "name",
-}
-
-
 def _safe(value: str) -> str:
     cleaned = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(value).strip())
     return cleaned.strip("._-") or "unknown"
@@ -135,108 +94,6 @@ def reset_evidence_for_run(ticker: str, trade_date: str, run_id: str = "") -> No
             evidence_path(ticker, trade_date, run_id).unlink(missing_ok=True)
         except OSError:
             pass
-
-
-def _is_missing_value(value: Any) -> bool:
-    text = str(value or "").strip().lower()
-    return text in _MISSING_VALUES or text.startswith("数据缺失")
-
-
-def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
-    """Extract field-level missing states from explicit markers and tables."""
-    states: list[dict[str, Any]] = []
-    seen: set[str] = set()
-
-    def add(field: str, reason: str) -> None:
-        field = str(field).strip().strip("*` ")
-        if not field or field.lower() in _TABLE_HEADER_WORDS or field in seen:
-            return
-        seen.add(field)
-        states.append(
-            {
-                "field": field,
-                "state": "missing",
-                "reason": reason,
-                "retryable": status == "error",
-            }
-        )
-
-    for item in EXPLICIT_MISSING_RE.findall(text):
-        add(item, "tool reported a missing value")
-
-    for line in text.splitlines():
-        if "|" in line and not _TABLE_SEPARATOR_RE.match(line):
-            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-            if len(cells) >= 2 and _is_missing_value(cells[1]):
-                add(cells[0], "table cell has no value")
-            continue
-        match = _FIELD_LINE_RE.match(line)
-        if match:
-            add(match.group(1), "field has no value")
-
-    return states
-
-
-def _merge_field_states(
-    primary: list[dict[str, Any]],
-    secondary: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    merged: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for state in list(primary) + list(secondary):
-        if not isinstance(state, dict):
-            continue
-        field = str(state.get("field", "")).strip()
-        if not field or field in seen:
-            continue
-        seen.add(field)
-        merged.append(state)
-    return merged
-
-
-def parse_metadata(
-    content: Any,
-    *,
-    status: str = "success",
-    tool_name: str = "",
-) -> dict[str, Any]:
-    text = "" if content is None else str(content)
-    source_match = _SOURCE_RE.search(text)
-    as_of_match = _AS_OF_RE.search(text)
-    revision_match = _REVISION_RE.search(text[:2000])
-    generic_states = _field_states_from_text(text, status=status)
-    dedicated = parse_tool_fields(tool_name, text, status=status)
-    field_states = _merge_field_states(
-        dedicated.get("field_states", []), generic_states
-    )
-    missing = sorted(
-        {
-            state["field"]
-            for state in field_states
-            if state.get("state", "missing") == "missing"
-        }
-    )
-    revision = dedicated.get("revision")
-    if revision is None and revision_match:
-        revision = (
-            "provisional"
-            if revision_match.group(1).lower().startswith(
-                ("预估", "preliminary", "provisional")
-            )
-            else "final"
-        )
-    return {
-        "source": dedicated.get("source") or (
-            source_match.group(1).strip() if source_match else ""
-        ),
-        "as_of": dedicated.get("as_of") or (
-            as_of_match.group(1) if as_of_match else ""
-        ),
-        "revision": revision,
-        "fallback": dedicated.get("fallback", ""),
-        "missing_items": missing,
-        "field_states": field_states,
-    }
 
 
 def record_tool_evidence(
@@ -412,54 +269,6 @@ def evidence_header(record: dict[str, Any], *, content: str) -> str:
     if missing:
         parts.append("missing: " + ", ".join(str(item) for item in missing))
     return " | ".join(parts) + "\n" + content
-
-
-def citation_ids(text: str) -> list[str]:
-    return list(dict.fromkeys(match.group(1).lower() for match in _CITATION_RE.finditer(text or "")))
-
-
-def _looks_like_date_or_time(text: str, start: int, end: int, token: str) -> bool:
-    prev = text[start - 1] if start > 0 else ""
-    nxt = text[end] if end < len(text) else ""
-    tail = text[end: end + 3]
-    if prev in "-/.:" or nxt in "-/.:":
-        return True
-    if token.isdigit() and len(token) == 4 and 1900 <= int(token) <= 2100:
-        if prev == "年" or "年" in tail:
-            return True
-    return False
-
-
-def audit_report_citations(
-    text: str,
-    *,
-    known_ids: Iterable[str] | None = None,
-) -> dict[str, Any]:
-    """Check whether numeric claims are followed/preceded by a known evidence id."""
-    known = {str(item).lower() for item in (known_ids or ())}
-    numbers = 0
-    cited = 0
-    uncited: list[str] = []
-    for match in _NUMBER_RE.finditer(text or ""):
-        token = match.group(0)
-        if _looks_like_date_or_time(text, match.start(), match.end(), token):
-            continue
-        numbers += 1
-        after = text[match.end(): min(len(text), match.end() + 70)]
-        ids = [item.lower() for item in _CITATION_RE.findall(after)]
-        valid = any(item in known for item in ids) if known else bool(ids)
-        if valid:
-            cited += 1
-        elif len(uncited) < 5:
-            snippet = re.sub(r"\s+", " ", text[max(0, match.start() - 30): match.end() + 30]).strip()
-            uncited.append(snippet[:160])
-    return {
-        "numbers": numbers,
-        "cited_numbers": cited,
-        "uncited_numbers": numbers - cited,
-        "coverage": (cited / numbers) if numbers else 1.0,
-        "uncited_samples": uncited,
-    }
 
 
 def citation_summary(

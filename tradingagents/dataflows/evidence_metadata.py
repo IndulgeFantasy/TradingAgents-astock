@@ -1,0 +1,152 @@
+"""Generic evidence metadata: source/as_of and table-empty field states."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from tradingagents.dataflows.data_quality import EXPLICIT_MISSING_RE
+from tradingagents.dataflows.field_parsers import parse_tool_fields
+
+
+_SOURCE_RE = re.compile(r"(?:数据源|来源|source)\s*[:：]\s*([^\n\r]{1,200})", re.IGNORECASE)
+_AS_OF_RE = re.compile(
+    r"(?:分析日|数据日期|截至|报告期|as\s+of|date)\s*[:：]?\s*(\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+_REVISION_RE = re.compile(r"(最终|final|预估|preliminary|provisional)", re.IGNORECASE)
+
+_MISSING_VALUES = {
+    "",
+    "--",
+    "-",
+    "—",
+    "–",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "nan",
+    "暂无",
+    "缺失",
+    "未披露",
+    "无数据",
+}
+_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
+_FIELD_LINE_RE = re.compile(
+    r"^\s*[-*]?\s*([^:：|\n]{1,40}?)\s*[:：]\s*"
+    r"(--|—|–|-|n/a|na|none|null|nan|暂无|缺失|未披露|无数据)\s*$",
+    re.IGNORECASE,
+)
+_TABLE_HEADER_WORDS = {
+    "字段",
+    "项目",
+    "指标",
+    "名称",
+    "field",
+    "item",
+    "metric",
+    "name",
+}
+
+
+def _is_missing_value(value: Any) -> bool:
+    text = str(value or "").strip().lower()
+    return text in _MISSING_VALUES or text.startswith("数据缺失")
+
+
+def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
+    """Extract field-level missing states from explicit markers and tables."""
+    states: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(field: str, reason: str) -> None:
+        field = str(field).strip().strip("*` ")
+        if not field or field.lower() in _TABLE_HEADER_WORDS or field in seen:
+            return
+        seen.add(field)
+        states.append(
+            {
+                "field": field,
+                "state": "missing",
+                "reason": reason,
+                "retryable": status == "error",
+            }
+        )
+
+    for item in EXPLICIT_MISSING_RE.findall(text):
+        add(item, "tool reported a missing value")
+
+    for line in text.splitlines():
+        if "|" in line and not _TABLE_SEPARATOR_RE.match(line):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) >= 2 and _is_missing_value(cells[1]):
+                add(cells[0], "table cell has no value")
+            continue
+        match = _FIELD_LINE_RE.match(line)
+        if match:
+            add(match.group(1), "field has no value")
+
+    return states
+
+
+def _merge_field_states(
+    primary: list[dict[str, Any]],
+    secondary: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for state in list(primary) + list(secondary):
+        if not isinstance(state, dict):
+            continue
+        field = str(state.get("field", "")).strip()
+        if not field or field in seen:
+            continue
+        seen.add(field)
+        merged.append(state)
+    return merged
+
+
+def parse_metadata(
+    content: Any,
+    *,
+    status: str = "success",
+    tool_name: str = "",
+) -> dict[str, Any]:
+    text = "" if content is None else str(content)
+    source_match = _SOURCE_RE.search(text)
+    as_of_match = _AS_OF_RE.search(text)
+    revision_match = _REVISION_RE.search(text[:2000])
+    generic_states = _field_states_from_text(text, status=status)
+    dedicated = parse_tool_fields(tool_name, text, status=status)
+    field_states = _merge_field_states(
+        dedicated.get("field_states", []), generic_states
+    )
+    missing = sorted(
+        {
+            state["field"]
+            for state in field_states
+            if state.get("state", "missing") == "missing"
+        }
+    )
+    revision = dedicated.get("revision")
+    if revision is None and revision_match:
+        revision = (
+            "provisional"
+            if revision_match.group(1).lower().startswith(
+                ("预估", "preliminary", "provisional")
+            )
+            else "final"
+        )
+    return {
+        "source": dedicated.get("source") or (
+            source_match.group(1).strip() if source_match else ""
+        ),
+        "as_of": dedicated.get("as_of") or (
+            as_of_match.group(1) if as_of_match else ""
+        ),
+        "revision": revision,
+        "fallback": dedicated.get("fallback", ""),
+        "missing_items": missing,
+        "field_states": field_states,
+    }
