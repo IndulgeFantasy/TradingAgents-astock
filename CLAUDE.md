@@ -48,6 +48,7 @@
 
 ### 关键路径
 - `tradingagents/contracts/limits.py` - 工程边界单一来源（上下文估算/证据长度/限流/递归/LLM 超时）
+- `tradingagents/contracts/tools.py` - `Provenance` / `ToolResult`（content_and_artifact）
 - `tradingagents/config/paths.py` - `Paths` / `resolve_paths()`，所有应用文件一次解析
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
@@ -260,6 +261,18 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ⚠️ 统计依赖 provider 返回 usage metadata；拿不到 usage 的 provider 只计调用次数、不计 token。
 ⚠️ 进程内 registry 是 per-run 的；换进程 resume 会重新计数（旧进程用量不可恢复）。
 
+### 工具结果契约（v0.5.23，P1）
+`contracts/tools.py` 定义 `Provenance` / `ToolResult`。需要结构化来源的工具用 LangChain
+`@tool(..., response_format="content_and_artifact")` 返回 `(text, ToolResult(...))`：
+`text` 是模型读到的内容，必须与旧输出逐字节一致（`tests/golden/tools/` 锁定）；
+artifact 携带 source / as_of / revision / fallback / subject / payload。
+`get_stock_kline_full` / `get_financial_quarterly` 已带结构化 payload；
+`get_stock_data` / `get_fund_flow` / `get_dragon_tiger_board` 暂用
+`evidence_metadata.tool_result_from_text()` 附加 provenance，文本契约不变。
+`missing_data.make_tool_call_recorder` 把 `ToolMessage.artifact` 传给
+`record_tool_evidence`，artifact 的字段优先于文本解析；没有 artifact 的工具行为不变。
+**新增工具时优先直接构造 `ToolResult`**；纯文本 vendor 才用 `tool_result_from_text()`。
+
 ### 5 个核心工具的字段级解析（v0.5.23）
 `dataflows/field_parsers.py` 为 `get_stock_kline_full`、`get_stock_data`、三张财报、
 `get_fund_flow`、`get_dragon_tiger_board`、`get_lockup_expiry`、`get_financial_quarterly`、
@@ -297,8 +310,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-888 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 883 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+894 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 889 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

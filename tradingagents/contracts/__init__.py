@@ -5,6 +5,7 @@ limits (tool rounds, analysis timeout, token/cost budgets) are resolved from
 config instead; see :mod:`tradingagents.contracts.limits` for the distinction.
 """
 
+from .tools import Provenance, ToolResult  # noqa: F401
 from .limits import (  # noqa: F401
     ANALYSIS_RESERVE_SECONDS,
     ANALYSIS_RESERVE_SHARE,
@@ -23,6 +24,8 @@ from .limits import (  # noqa: F401
 )
 
 __all__ = [
+    "Provenance",
+    "ToolResult",
     "ANALYSIS_RESERVE_SECONDS",
     "ANALYSIS_RESERVE_SHARE",
     "CHARS_PER_TOKEN",

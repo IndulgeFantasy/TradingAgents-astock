@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **888 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 883 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **894 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 889 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -155,6 +155,7 @@ Breaking changes within the 0.x line are called out explicitly.
   `classify_error()`：`route_to_vendor` 只在“源暂时答不了”（未配置/被拒/配额/限流/
   传输失败/不支持）时换源；`no_data` 是市场事实、`invalid` 是请求问题，两者都停止换源；
   空字符串/`None` 视为成功的空结果，不会扩散到所有数据源。
+
 ### P1 正确性与预算：后验收益按基准日历、时间预算留收尾
 
 - `graph/returns.py` 的后验收益改用沪深300交易日历对齐：入场是分析日或之后第一个
@@ -165,6 +166,20 @@ Breaking changes within the 0.x line are called out explicitly.
   min(120, timeout * 0.25)`，到达研究截止即停止开新工具轮并写部分报告，硬墙仍是
   `timeout`；旧 checkpoint 缺 `reserve_seconds` 时自动补算。`time_expired` 是硬墙，
   新增 `research_time_expired` 是研究截止。
+
+### P1 工具结果契约：content_and_artifact 与结构化 provenance
+
+- 新增 `tradingagents/contracts/tools.py` 的 `Provenance` / `ToolResult`：工具可以返回
+  `(text, ToolResult)`，`text` 仍是模型读到的内容，artifact 携带 source / as_of /
+  revision / fallback / subject / payload。
+- `get_stock_kline_full`、`get_financial_quarterly` 改为
+  `response_format="content_and_artifact"`，payload 是结构化 K 线 / 财务数据；
+  `get_stock_data` / `get_fund_flow` / `get_dragon_tiger_board` 通过
+  `evidence_metadata.tool_result_from_text()` 附加 provenance，文本契约暂时不变。
+- `record_tool_evidence(..., artifact=...)` 优先使用 artifact 的 source / as_of /
+  revision / fallback；没有 artifact 的工具继续走文本解析，行为不变。
+- 新增 `tests/golden/tools/` 锁死 K 线 / 季频输出逐字节一致，并验证
+  `ToolMessage.artifact` 在证据链路中生效。
 
 ## [0.5.22] — 2026-10-31
 

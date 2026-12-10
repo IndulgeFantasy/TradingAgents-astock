@@ -1,0 +1,238 @@
+"""A content-and-artifact tool keeps its text and exposes structured provenance."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from langchain_core.messages import ToolMessage
+
+from tradingagents.agents.utils import playwright_tools as pt
+from tradingagents.contracts.tools import Provenance, ToolResult
+
+GOLDEN = Path(__file__).parent / "golden" / "tools" / "get_stock_kline_full.txt"
+QUARTERLY_GOLDEN = (
+    Path(__file__).parent / "golden" / "tools" / "get_financial_quarterly.txt"
+)
+
+
+class _FakeClient:
+    def stock_kline_full(self, code, days):
+        return {
+            "success": True,
+            "data": [
+                {
+                    "date": "2026-01-02",
+                    "close": 10.5,
+                    "pctChg": 1.2,
+                    "turnover": 2.3,
+                    "volume": 12345.0,
+                },
+                {
+                    "date": "2026-01-05",
+                    "close": 10.8,
+                    "pctChg": 2.857,
+                    "turnover": 3.1,
+                    "volume": 23456.0,
+                },
+            ],
+            "stock_name": "测试股份",
+            "warning": "",
+            "limit_prices": {
+                "limit_up": 11.88,
+                "limit_down": 9.72,
+                "price": 10.8,
+                "last_close": 10.5,
+            },
+        }
+
+
+def _invoke(monkeypatch, **args):
+    monkeypatch.setattr(pt, "_get_client", lambda: _FakeClient())
+    call = {
+        "name": "get_stock_kline_full",
+        "args": {"code": "688017", "curr_date": "2026-01-05", "days": 3, **args},
+        "id": "call_1",
+        "type": "tool_call",
+    }
+    return pt.get_stock_kline_full.invoke(call)
+
+
+def test_kline_text_is_byte_identical_and_carries_an_artifact(monkeypatch):
+    message = _invoke(monkeypatch)
+
+    assert isinstance(message, ToolMessage)
+    assert message.content == GOLDEN.read_text(encoding="utf-8")
+    assert isinstance(message.artifact, ToolResult)
+    assert message.artifact.text == message.content
+    assert message.artifact.provenance.source == "东财push2his"
+    assert message.artifact.provenance.as_of == "2026-01-05"
+    assert message.artifact.provenance.revision == "final"
+    assert message.artifact.provenance.subject == "688017"
+    assert message.artifact.payload["records"][0]["close"] == 10.5
+
+
+def test_tool_error_is_text_without_an_artifact(monkeypatch):
+    monkeypatch.setattr(pt, "_get_client", lambda: _FakeClient())
+    call = {
+        "name": "get_stock_kline_full",
+        "args": {"code": "688017", "curr_date": "not-a-date", "days": 3},
+        "id": "call_2",
+        "type": "tool_call",
+    }
+    message = pt.get_stock_kline_full.invoke(call)
+
+    assert isinstance(message, ToolMessage)
+    assert message.content.startswith("[K线增强] curr_date 格式错误")
+    assert message.artifact is None
+
+
+def test_financial_quarterly_text_is_byte_identical_and_carries_an_artifact(
+    monkeypatch,
+):
+    period = {
+        "period": "2025-09-30",
+        "report_date": "2025-09-30",
+        "YOYNI_label": "10.0%",
+        "YOYRevenue_label": "5.0%",
+        "YOYCoreProfit_label": "8.0%",
+        "ROE_label": "12.0%",
+        "GrossMargin_label": "30.0%",
+        "NetMargin_label": "15.0%",
+        "DebtRatio_label": "40.0%",
+        "ROEDiluted_label": "11.5%",
+        "EPS": 1.23,
+        "CFOToNP": 1.1,
+        "Revenue": 100.0,
+        "NetProfit": 15.0,
+        "CoreProfit": 14.0,
+        "BPS": 8.0,
+        "CapitalReserve": 2.0,
+        "RetainedEarning": 3.0,
+        "CFPS": 1.05,
+        "OperatingCycle": 120.0,
+        "InventoryTurnover": 5.0,
+        "InventoryDays": 72.0,
+        "ReceivableDays": 48.0,
+        "CurrentRatio": 1.8,
+        "QuickRatio": 1.2,
+        "ConservativeQuickRatio": 1.0,
+        "EquityRatio": 0.6,
+    }
+
+    class _QuarterlyClient:
+        def financial_quarterly(self, code):
+            return {
+                "success": True,
+                "data": [period],
+                "changes": [],
+                "audit": [],
+                "assets": [],
+                "liabilities": [],
+                "balance_sheet": {},
+                "income_statement": {},
+                "cash_flow": {},
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: _QuarterlyClient())
+    message = pt.get_financial_quarterly.invoke(
+        {
+            "name": "get_financial_quarterly",
+            "args": {"code": "688017", "curr_date": "2025-12-31"},
+            "id": "call_3",
+            "type": "tool_call",
+        }
+    )
+
+    assert message.content == QUARTERLY_GOLDEN.read_text(encoding="utf-8")
+    assert isinstance(message.artifact, ToolResult)
+    assert message.artifact.provenance.source == "同花顺F10"
+    assert message.artifact.provenance.as_of == "2025-12-31"
+    assert message.artifact.provenance.revision == "final"
+    assert message.artifact.payload["latest"]["period"] == "2025-09-30"
+
+
+def test_routed_tools_keep_text_and_attach_provenance(monkeypatch):
+    from tradingagents.agents.utils import core_stock_tools, signal_data_tools
+
+    text = "Source: 东财push2his\nas of 2026-01-05\nclose 10.80"
+    monkeypatch.setattr(core_stock_tools, "route_to_vendor", lambda *args: text)
+    monkeypatch.setattr(signal_data_tools, "route_to_vendor", lambda *args: text)
+
+    cases = [
+        (
+            core_stock_tools.get_stock_data,
+            {"symbol": "688017", "start_date": "2026-01-01", "end_date": "2026-01-05"},
+            "688017",
+        ),
+        (
+            signal_data_tools.get_fund_flow,
+            {"ticker": "688017", "curr_date": "2026-01-05", "include_history": False},
+            "688017",
+        ),
+        (
+            signal_data_tools.get_dragon_tiger_board,
+            {"ticker": "688017", "curr_date": "2026-01-05", "look_back_days": 30},
+            "688017",
+        ),
+    ]
+
+    for tool, args, subject in cases:
+        message = tool.invoke(
+            {"name": tool.name, "args": args, "id": "call_x", "type": "tool_call"}
+        )
+        assert message.content == text
+        assert isinstance(message.artifact, ToolResult)
+        assert message.artifact.provenance.source == "东财push2his"
+        assert message.artifact.provenance.as_of == "2026-01-05"
+        assert message.artifact.provenance.subject == subject
+
+
+def test_evidence_prefers_artifact_provenance(tmp_path, monkeypatch):
+    from tradingagents.dataflows import evidence as evidence_module
+
+    monkeypatch.setattr(evidence_module, "_EVIDENCE_DIR", tmp_path / "evidence")
+    artifact = ToolResult(
+        text="text without a source line",
+        provenance=Provenance(
+            source="artifact-source",
+            as_of="2026-01-05",
+            revision="final",
+            fallback="artifact-fallback",
+            subject="688017",
+        ),
+    )
+
+    record = evidence_module.record_tool_evidence(
+        ticker="688017",
+        trade_date="2026-01-05",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="text without a source line",
+        artifact=artifact,
+    )
+
+    assert record is not None
+    assert record["source"] == "artifact-source"
+    assert record["as_of"] == "2026-01-05"
+    assert record["revision"] == "final"
+    assert record["fallback"] == "artifact-fallback"
+
+
+def test_evidence_still_parses_text_without_an_artifact(tmp_path, monkeypatch):
+    from tradingagents.dataflows import evidence as evidence_module
+
+    monkeypatch.setattr(evidence_module, "_EVIDENCE_DIR", tmp_path / "evidence")
+
+    record = evidence_module.record_tool_evidence(
+        ticker="688017",
+        trade_date="2026-01-05",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="Source: 东财push2his\nas of 2026-01-05\nclose 10.80",
+    )
+
+    assert record is not None
+    assert record["source"] == "东财push2his"
+    assert record["as_of"] == "2026-01-05"

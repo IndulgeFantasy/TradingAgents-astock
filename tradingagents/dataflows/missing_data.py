@@ -426,6 +426,7 @@ def make_tool_call_recorder(stage: str):
                         status=status,
                         tool_call_id=tool_call_id,
                         run_id=run_id,
+                        artifact=getattr(item, "artifact", None),
                     )
                 except Exception:
                     record = None

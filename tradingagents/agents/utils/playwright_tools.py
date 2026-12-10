@@ -18,6 +18,8 @@ from typing import Annotated
 
 from langchain_core.tools import tool
 
+from tradingagents.contracts.tools import Provenance, ToolResult
+
 logger = logging.getLogger(__name__)
 
 from tradingagents.agents.utils.playwright_common import (
@@ -572,7 +574,7 @@ def get_market_context(curr_date: str) -> str:
         return f"[大盘数据] 获取异常: {e}"
 
 
-@tool("get_stock_kline_full")
+@tool("get_stock_kline_full", response_format="content_and_artifact")
 def get_stock_kline_full(
     code: str,
     curr_date: Annotated[
@@ -580,28 +582,29 @@ def get_stock_kline_full(
         "分析日期 yyyy-mm-dd；必须传当前分析日期。历史分析只返回该日及之前的K线",
     ],
     days: int = 120,
-) -> str:
+) -> tuple[str, ToolResult | None]:
     """获取个股完整K线数据（含换手率、涨跌幅、成交量）。数据源: 东财 push2his
 
     curr_date 必须传当前分析日期；历史复盘时只返回该日及之前的 K 线，
     不会把分析日之后的价格/涨跌停快照喂给模型。
     """
     if not (curr_date or "").strip():
-        return "[K线增强] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。"
+        return "[K线增强] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。", None
     if _parse_ymd(curr_date) is None:
-        return f"[K线增强] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+        return f"[K线增强] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd", None
     try:
         days = max(1, int(days))
         client = _get_client()
         fetch_days = _fetch_days_covering(days, curr_date)
         result = client.stock_kline_full(code, fetch_days)
         if not result.get("success"):
-            return f"[K线增强] {code}: {result.get('error', '')}"
+            return f"[K线增强] {code}: {result.get('error', '')}", None
         records = _filter_klines_as_of(result.get("data", []), curr_date, days)
         if not records:
             return (
                 f"[K线增强] {code}: 分析日 {curr_date} 及之前没有K线数据"
-                f"（已请求 {fetch_days} 根最新K线后按日期过滤）"
+                f"（已请求 {fetch_days} 根最新K线后按日期过滤）",
+                None,
             )
         avg_turn = sum(float(r.get("turnover") or 0) for r in records) / len(records)
         historical = str(curr_date)[:10] < date.today().isoformat()
@@ -664,39 +667,62 @@ def get_stock_kline_full(
             vol_str = _fmt_num(vol, '.0f') if vol is not None else "N/A"
             close_str = _fmt_num(close, '.2f') if close is not None else "N/A"
             lines.append(f"  {date_str:<12} {close_str:<10} {chg_str:<10} {turn_str:<8} {vol_str:<12}")
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        provenance = Provenance(
+            source="东财push2his",
+            as_of=str(curr_date)[:10],
+            revision="final" if historical else "preliminary",
+            fallback=(
+                "历史分析：已略去当前涨跌停价/最新价快照"
+                if historical else ""
+            ),
+            subject=code,
+            notes=(warning,) if warning else (),
+        )
+        payload = {
+            "code": code,
+            "name": stock_name,
+            "days": days,
+            "as_of": str(curr_date)[:10],
+            "historical": historical,
+            "records": records,
+            "limit_prices": lp,
+            "warning": warning,
+        }
+        return text, ToolResult(text=text, provenance=provenance, payload=payload)
     except Exception as e:
-        return f"[K线增强] 获取异常: {e}"
+        return f"[K线增强] 获取异常: {e}", None
 
 
-@tool("get_financial_quarterly")
+@tool("get_financial_quarterly", response_format="content_and_artifact")
 def get_financial_quarterly(
     code: str,
     curr_date: Annotated[
         str,
         "分析日期 yyyy-mm-dd；必须传当前分析日期。历史分析只保留该日之前已披露的报告期",
     ],
-) -> str:
+) -> tuple[str, ToolResult | None]:
     """获取财务综合数据（8期财务指标矩阵+指标变动说明+审计意见+资产负债构成）。数据源: 同花顺F10 finance.html
 
     curr_date 必须传当前分析日期；历史复盘时按法定披露截止日保守截断，
     不返回分析日之后才披露的财务数据。
     """
     if not (curr_date or "").strip():
-        return "[季频数据] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。"
+        return "[季频数据] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。", None
     cutoff_date = _parse_ymd(curr_date)
     if cutoff_date is None:
-        return f"[季频数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+        return f"[季频数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd", None
     try:
         client = _get_client()
         result = client.financial_quarterly(code)
         if not result.get("success"):
-            return f"[季频数据] {code}: {result.get('error', '')}"
+            return f"[季频数据] {code}: {result.get('error', '')}", None
         data = _filter_quarterly_as_of(result.get("data", []), curr_date)
         if not data:
             return (
                 f"[季频数据] {code}: 分析日 {curr_date} 及之前没有已披露的财务数据"
-                "（按法定披露截止日保守过滤）"
+                "（按法定披露截止日保守过滤）",
+                None,
             )
         historical = str(curr_date)[:10] < date.today().isoformat()
         latest = data[0]
@@ -833,9 +859,27 @@ def get_financial_quarterly(
                     )
                 lines.append(row)
 
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        provenance = Provenance(
+            source="同花顺F10",
+            as_of=str(curr_date)[:10],
+            revision="final" if historical else "preliminary",
+            fallback="按法定披露截止日保守截断",
+            subject=code,
+        )
+        payload = {
+            "code": code,
+            "as_of": str(curr_date)[:10],
+            "historical": historical,
+            "periods": data,
+            "latest": latest,
+            "audit": audit,
+            "assets": result.get("assets", []),
+            "liabilities": result.get("liabilities", []),
+        }
+        return text, ToolResult(text=text, provenance=provenance, payload=payload)
     except Exception as e:
-        return f"[季频数据] 获取异常: {e}"
+        return f"[季频数据] 获取异常: {e}", None
 
 
 @tool("get_stock_levels")

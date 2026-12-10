@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from tradingagents.contracts.tools import Provenance, ToolResult
 from tradingagents.dataflows.data_quality import EXPLICIT_MISSING_RE
 from tradingagents.dataflows.field_parsers import parse_tool_fields
 
@@ -150,3 +151,30 @@ def parse_metadata(
         "missing_items": missing,
         "field_states": field_states,
     }
+
+
+def tool_result_from_text(
+    text: Any,
+    *,
+    tool_name: str,
+    subject: str = "",
+    as_of: str = "",
+) -> ToolResult:
+    """Attach parsed provenance to a text-only vendor result.
+
+    Tools that already hold structured data should build ``Provenance``
+    directly.  This adapter is for vendor functions that still return prose:
+    the same parser the evidence ledger used runs once at the tool boundary.
+    """
+    value = "" if text is None else str(text)
+    metadata = parse_metadata(value, tool_name=tool_name)
+    return ToolResult(
+        text=value,
+        provenance=Provenance(
+            source=metadata.get("source", ""),
+            as_of=metadata.get("as_of") or str(as_of or ""),
+            revision=metadata.get("revision"),
+            fallback=metadata.get("fallback", ""),
+            subject=str(subject or ""),
+        ),
+    )

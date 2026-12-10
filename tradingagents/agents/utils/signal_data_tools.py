@@ -1,5 +1,7 @@
 from langchain_core.tools import tool
 from typing import Annotated
+from tradingagents.contracts.tools import ToolResult
+from tradingagents.dataflows.evidence_metadata import tool_result_from_text
 from tradingagents.dataflows.interface import route_to_vendor
 
 
@@ -82,14 +84,14 @@ def get_concept_blocks(
     return route_to_vendor("get_concept_blocks", ticker)
 
 
-@tool
+@tool("get_fund_flow", response_format="content_and_artifact")
 def get_fund_flow(
     ticker: Annotated[str, "A-stock code"],
     curr_date: Annotated[str, "Date in YYYY-MM-DD format"],
     include_history: Annotated[
         bool, "Include historical daily fund flow (last 20 days)"
     ] = True,
-) -> str:
+) -> tuple[str, ToolResult]:
     """
     Retrieve individual stock fund flow (main force vs retail investor).
     Realtime: minute-level super/large/medium/small order flow.
@@ -102,15 +104,21 @@ def get_fund_flow(
     Returns:
         str: Fund flow report with main force signal
     """
-    return route_to_vendor("get_fund_flow", ticker, curr_date, include_history)
+    text = route_to_vendor("get_fund_flow", ticker, curr_date, include_history)
+    return text, tool_result_from_text(
+        text,
+        tool_name="get_fund_flow",
+        subject=ticker,
+        as_of=curr_date,
+    )
 
 
-@tool
+@tool("get_dragon_tiger_board", response_format="content_and_artifact")
 def get_dragon_tiger_board(
     ticker: Annotated[str, "A-stock code (e.g. 000858)"],
     curr_date: Annotated[str, "Date in YYYY-MM-DD format"],
     look_back_days: Annotated[int, "Days to look back (default 30)"] = 30,
-) -> str:
+) -> tuple[str, ToolResult]:
     """
     Retrieve dragon-tiger board (龙虎榜) data for a stock.
     Shows recent LHB appearances, top buyer/seller seats (营业部),
@@ -122,7 +130,13 @@ def get_dragon_tiger_board(
     Returns:
         str: LHB appearances with seat details and institutional activity
     """
-    return route_to_vendor("get_dragon_tiger_board", ticker, curr_date, look_back_days)
+    text = route_to_vendor("get_dragon_tiger_board", ticker, curr_date, look_back_days)
+    return text, tool_result_from_text(
+        text,
+        tool_name="get_dragon_tiger_board",
+        subject=ticker,
+        as_of=curr_date,
+    )
 
 
 @tool

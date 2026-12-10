@@ -18,6 +18,7 @@ from typing import Any, Iterable
 
 from tradingagents.config.paths import resolve_paths
 from tradingagents.contracts.limits import EVIDENCE_MAX_CONTENT_CHARS
+from tradingagents.contracts.tools import Provenance, ToolResult
 from tradingagents.dataflows.evidence_citations import (
     audit_report_citations,
     citation_ids,
@@ -96,6 +97,32 @@ def reset_evidence_for_run(ticker: str, trade_date: str, run_id: str = "") -> No
             pass
 
 
+def _provenance_of(artifact: Any) -> Provenance | None:
+    if isinstance(artifact, ToolResult):
+        return artifact.provenance
+    if isinstance(artifact, Provenance):
+        return artifact
+    return None
+
+
+def _merge_provenance(
+    metadata: dict[str, Any], provenance: Provenance | None
+) -> dict[str, Any]:
+    """Structured values win over what the text parser guessed."""
+    if provenance is None:
+        return metadata
+    merged = dict(metadata)
+    if provenance.source:
+        merged["source"] = provenance.source
+    if provenance.as_of:
+        merged["as_of"] = provenance.as_of
+    if provenance.revision:
+        merged["revision"] = provenance.revision
+    if provenance.fallback:
+        merged["fallback"] = provenance.fallback
+    return merged
+
+
 def record_tool_evidence(
     *,
     ticker: str,
@@ -107,8 +134,14 @@ def record_tool_evidence(
     status: str = "success",
     tool_call_id: str = "",
     run_id: str = "",
+    artifact: Any = None,
 ) -> dict[str, Any] | None:
-    """Append one tool result and return its evidence record."""
+    """Append one tool result and return its evidence record.
+
+    ``artifact`` is the second half of a ``content_and_artifact`` tool result.
+    When it is a :class:`ToolResult` or :class:`Provenance`, its source, as-of,
+    revision and fallback take precedence over the text parser.
+    """
     ticker = str(ticker or "").strip().upper()
     trade_date = str(trade_date or "").strip()
     run_id = str(run_id or "").strip()
@@ -116,7 +149,10 @@ def record_tool_evidence(
         return None
     text = "" if content is None else str(content)
     normalized_args = _normalize_args(args)
-    metadata = parse_metadata(text, status=status, tool_name=tool_name)
+    metadata = _merge_provenance(
+        parse_metadata(text, status=status, tool_name=tool_name),
+        _provenance_of(artifact),
+    )
     injection_flags = detect_injection(text)
     with _EVIDENCE_LOCK:
         records = _load_unlocked(ticker, trade_date, run_id)
