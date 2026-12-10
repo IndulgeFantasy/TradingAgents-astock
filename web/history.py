@@ -11,12 +11,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from tradingagents.config.paths import resolve_paths
 from tradingagents.dataflows.config import get_data_cache_dir, get_results_dir
 
 
 logger = logging.getLogger(__name__)
 
-_INCOMPLETE_TASKS_FILE = Path.home() / ".tradingagents" / "incomplete_tasks.json"
+_INCOMPLETE_TASKS_FILE = resolve_paths().incomplete_tasks
 _INCOMPLETE_TASKS_LOCK = threading.Lock()
 
 

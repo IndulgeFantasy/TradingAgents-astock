@@ -139,6 +139,24 @@ Breaking changes within the 0.x line are called out explicitly.
 - 全量测试基线更新为 **856 passed / 34 skipped**（playwright_service 正常时；服务不可达时
   相关 F10 用例自动跳过，为 851 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
+### P0 基础设施：工程常量、路径对象、数据源错误分类
+
+- 新增 `tradingagents/contracts/limits.py`（无依赖）：上下文估算、证据长度、东财限流间隔、
+  通达信重试间隔、图递归上限、LLM 超时/重试等工程边界集中定义。`llm_clients/budget`、
+  `agents/utils/run_budget`、`dataflows/evidence`、`dataflows/a_stock`、`default_config`
+  保留原常量名作为别名，行为与 import 路径不变。
+- 新增 `tradingagents/config/paths.py` 的 `Paths` / `resolve_paths()`：`results`、`cache`、
+  `sessions`、`evidence`、`missing_data`、`prompts`、`skills`、`memory_log`、`llm_config`
+  一次解析；
+  `sessions` / `evidence` / `missing_data` / `prompt_library` / Web 历史不再各自拼
+  `~/.tradingagents`。新增 `TRADINGAGENTS_HOME` 与缺失数据/未完成任务文件的环境变量覆盖，
+  现有环境变量优先级不变；`dataflows.config` 新增 `get_paths()`。
+- 新增 `tradingagents/dataflows/errors.py` 的 `DataError` / `ErrorKind` /
+  `classify_error()`：`route_to_vendor` 只在“源暂时答不了”（未配置/被拒/配额/限流/
+  传输失败/不支持）时换源；`no_data` 是市场事实、`invalid` 是请求问题，两者都停止换源；
+  空字符串/`None` 视为成功的空结果，不会扩散到所有数据源。
+- 快速全量测试更新为 **870 passed / 39 skipped**（服务正常时预期 875 passed / 34 skipped）。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

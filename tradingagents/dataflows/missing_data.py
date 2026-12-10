@@ -18,6 +18,7 @@ from typing import Any
 from langchain_core.messages import ToolMessage
 
 from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.config.paths import resolve_paths
 from tradingagents.dataflows.config import get_results_dir
 from tradingagents.dataflows.evidence import (
     evidence_header,
@@ -34,8 +35,9 @@ from tradingagents.tool_catalog import (
 )
 
 
-_MISSING_DATA_TASKS_FILE = Path.home() / ".tradingagents" / "missing_data_tasks.json"
-_MISSING_DATA_CACHE_DIR = Path.home() / ".tradingagents" / "missing_data_cache"
+_PATHS = resolve_paths()
+_MISSING_DATA_TASKS_FILE = _PATHS.missing_data_tasks
+_MISSING_DATA_CACHE_DIR = _PATHS.missing_data_cache
 _INDEX_LOCK = threading.RLock()
 # Keep the parsed index in memory between ToolNode calls.  The cache is
 # invalidated after writes and also notices external changes through the file

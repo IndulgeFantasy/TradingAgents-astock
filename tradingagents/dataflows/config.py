@@ -2,6 +2,8 @@ import tradingagents.default_config as default_config
 from pathlib import Path
 from typing import Dict, Optional
 
+from tradingagents.config.paths import Paths, resolve_paths
+
 # Use default config but allow it to be overridden
 _config: Optional[Dict] = None
 
@@ -28,16 +30,19 @@ def get_config() -> Dict:
     return _config.copy()
 
 
+def get_paths() -> Paths:
+    """Every path the application owns, with current config/env overrides."""
+    return resolve_paths(get_config())
+
+
 def get_results_dir() -> Path:
     """Current results directory (respects config/env overrides)."""
-    raw = get_config().get("results_dir") or default_config.DEFAULT_CONFIG["results_dir"]
-    return Path(str(raw)).expanduser()
+    return get_paths().results
 
 
 def get_data_cache_dir() -> Path:
     """Current checkpoint/cache directory (respects config/env overrides)."""
-    raw = get_config().get("data_cache_dir") or default_config.DEFAULT_CONFIG["data_cache_dir"]
-    return Path(str(raw)).expanduser()
+    return get_paths().cache
 
 
 # Initialize with default config

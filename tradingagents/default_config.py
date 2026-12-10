@@ -1,12 +1,22 @@
 import os
 
-_TRADINGAGENTS_HOME = os.path.join(os.path.expanduser("~"), ".tradingagents")
+from tradingagents.config.paths import resolve_paths
+from tradingagents.contracts.limits import (
+    DEFAULT_LLM_MAX_RETRIES,
+    DEFAULT_LLM_RETRY_DELAY_SECONDS,
+    DEFAULT_LLM_TIMEOUT_SECONDS,
+    DEFAULT_MAX_RECUR_LIMIT,
+    DEFAULT_MAX_TOOL_ROUNDS,
+)
+
+_PATHS = resolve_paths()
+_TRADINGAGENTS_HOME = str(_PATHS.home)
 
 DEFAULT_CONFIG = {
     "project_dir": os.path.abspath(os.path.join(os.path.dirname(__file__), ".")),
-    "results_dir": os.getenv("TRADINGAGENTS_RESULTS_DIR", os.path.join(_TRADINGAGENTS_HOME, "logs")),
-    "data_cache_dir": os.getenv("TRADINGAGENTS_CACHE_DIR", os.path.join(_TRADINGAGENTS_HOME, "cache")),
-    "memory_log_path": os.getenv("TRADINGAGENTS_MEMORY_LOG_PATH", os.path.join(_TRADINGAGENTS_HOME, "memory", "trading_memory.md")),
+    "results_dir": str(_PATHS.results),
+    "data_cache_dir": str(_PATHS.cache),
+    "memory_log_path": str(_PATHS.memory_log),
     # Optional cap on the number of resolved memory log entries. When set,
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.
@@ -41,14 +51,14 @@ DEFAULT_CONFIG = {
     #（"各家 SDK 自带 600 秒"只对裸 SDK 成立，本项目不走裸 SDK）。
     # ⚠️ 例外：claude_agent_sdk 订阅覆盖的**主路径**（AgentSDKChatModel 直连 Agent SDK
     # 子进程）不走该链路，暂不受此超时保护（已知缺口）。
-    "llm_timeout": 150,
+    "llm_timeout": DEFAULT_LLM_TIMEOUT_SECONDS,
     # 应用层重试次数，覆盖 408 / 409 / 429 / 5xx 与连接类错误（含读超时）——即 OpenAI SDK
     # 原本会重试的那一套。SDK 层恒 0 重试（仅限 OpenAI 兼容客户端，见 _resilience_kwargs），
     # 由 openai_client.invoke 按下面的退避节奏重试，而非 SDK 的 0.5s 起步退避。
-    "llm_max_retries": 3,
+    "llm_max_retries": DEFAULT_LLM_MAX_RETRIES,
     # 重试的初始退避（秒），指数翻倍：第 1 次重试等 5s、第 2 次 10s、第 3 次 20s...
     # 避免对刚报错的上游立即重试造成雪崩，也避免固定间隔在持续故障时反复撞击。
-    "llm_retry_delay": 5,
+    "llm_retry_delay": DEFAULT_LLM_RETRY_DELAY_SECONDS,
     # 可选：给单个角色单独指定模型（#39）。留空 = 全部角色沿用上面的
     # quick/deep 两档，行为与以前完全一致——大多数人只有一家模型，不需要碰这里。
     #
@@ -99,12 +109,12 @@ DEFAULT_CONFIG = {
     # Debate and discussion settings
     "max_debate_rounds": 1,
     "max_risk_discuss_rounds": 1,
-    "max_recur_limit": 150,
+    "max_recur_limit": DEFAULT_MAX_RECUR_LIMIT,
     # Per-analyst tool-round cap.  When an analyst reaches it, the node stops
     # calling tools and writes a report marked as partial instead of looping
     # until the graph recursion limit.  8 rounds are enough for the widest
     # analyst (market: up to 7 tools, usually in 2-4 rounds).
-    "max_analyst_tool_rounds": 8,
+    "max_analyst_tool_rounds": DEFAULT_MAX_TOOL_ROUNDS,
     # Whole-run wall-clock budget in seconds.  None keeps the previous
     # unlimited behaviour.  When set, analysts/debates stop starting new work
     # and the final decision includes a partial-report warning.

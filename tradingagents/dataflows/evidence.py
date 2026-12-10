@@ -10,13 +10,14 @@ the source metadata (not the whole payload).
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
+from tradingagents.config.paths import resolve_paths
+from tradingagents.contracts.limits import EVIDENCE_MAX_CONTENT_CHARS
 from tradingagents.dataflows.evidence_citations import (
     audit_report_citations,
     citation_ids,
@@ -24,13 +25,12 @@ from tradingagents.dataflows.evidence_citations import (
 from tradingagents.dataflows.evidence_metadata import parse_metadata
 from tradingagents.utils.prompt_safety import detect_injection
 
-_EVIDENCE_DIR = Path(
-    os.environ.get("TRADINGAGENTS_EVIDENCE_DIR", str(Path.home() / ".tradingagents" / "evidence"))
-).expanduser()
+_PATHS = resolve_paths()
+_EVIDENCE_DIR = _PATHS.evidence
 _EVIDENCE_LOCK = threading.RLock()
 _EVIDENCE_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
 
-_MAX_CONTENT = 200_000
+_MAX_CONTENT = EVIDENCE_MAX_CONTENT_CHARS
 def _safe(value: str) -> str:
     cleaned = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(value).strip())
     return cleaned.strip("._-") or "unknown"

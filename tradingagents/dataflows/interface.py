@@ -48,6 +48,7 @@ from .a_stock import (
 
 # Configuration and routing logic
 from .config import get_config
+from .errors import DataError, ErrorKind, classify_error
 
 # Tools organized by category
 TOOLS_CATEGORIES = {
@@ -211,13 +212,23 @@ def get_vendor(category: str, method: str = None) -> str:
     return config.get("data_vendors", {}).get(category, "default")
 
 def route_to_vendor(method: str, *args, **kwargs):
-    """Route method calls to appropriate vendor implementation with fallback support."""
-    category = get_category_for_method(method)
-    vendor_config = get_vendor(category, method)
-    primary_vendors = [v.strip() for v in vendor_config.split(',')]
+    """Route a method to a vendor, with typed fallback between sources.
 
+    A source that cannot answer *now* (no credential, quota, rate limit,
+    transport failure, unreadable payload) is skipped for the next one.
+    ``no_data`` stops routing because it is an answer about the market, and
+    ``invalid`` stops it because the request itself must change.
+
+    A vendor that returns an empty string or ``None`` is treated as a
+    successful empty answer, not a failure: a legitimately empty result (no
+    dragon-tiger board in 30 days) must not fan out into every source.
+    """
     if method not in VENDOR_METHODS:
         raise ValueError(f"Method '{method}' not supported")
+
+    category = get_category_for_method(method)
+    vendor_config = get_vendor(category, method)
+    primary_vendors = [v.strip() for v in vendor_config.split(",") if v.strip()]
 
     # Build fallback chain: primary vendors first, then remaining available vendors
     all_available_vendors = list(VENDOR_METHODS[method].keys())
@@ -226,6 +237,9 @@ def route_to_vendor(method: str, *args, **kwargs):
         if vendor not in fallback_vendors:
             fallback_vendors.append(vendor)
 
+    failed: list[tuple[str, str]] = []
+    last: DataError | None = None
+
     for vendor in fallback_vendors:
         if vendor not in VENDOR_METHODS[method]:
             continue
@@ -233,12 +247,41 @@ def route_to_vendor(method: str, *args, **kwargs):
         vendor_impl = VENDOR_METHODS[method][vendor]
         impl_func = vendor_impl[0] if isinstance(vendor_impl, list) else vendor_impl
 
+        cause: BaseException | None = None
         try:
             return impl_func(*args, **kwargs)
-        except AlphaVantageRateLimitError:
-            continue  # Only rate limits trigger fallback
+        except DataError as exc:
+            # The failure explains itself; do not make it its own cause.
+            failure = exc.with_source(vendor)
+        except AlphaVantageRateLimitError as exc:
+            failure = DataError(
+                ErrorKind.RATE_LIMITED,
+                str(exc).strip() or "Alpha Vantage rate limit",
+                source=vendor,
+            )
+            cause = exc
+        except Exception as exc:
+            failure = classify_error(exc, source=vendor)
+            cause = exc
 
-    raise RuntimeError(f"No available vendor for '{method}'")
+        if not failure.fallback_allowed:
+            if cause is None:
+                raise failure
+            raise failure from cause
+
+        failed.append((vendor, failure.kind))
+        last = failure
+
+    detail = ", ".join(f"{vendor} ({kind})" for vendor, kind in failed)
+    message = f"No available vendor for '{method}'"
+    if detail:
+        message = f"{message}: {detail}"
+    raise DataError(
+        last.kind if last is not None else ErrorKind.UNAVAILABLE,
+        message,
+        after=[vendor for vendor, _ in failed],
+        fallback=False,
+    ) from last
 
 
 # ── Playwright vendor registration (data-layer implementations) ──

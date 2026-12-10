@@ -6,10 +6,10 @@ import json
 import logging
 import os
 from datetime import date
-from pathlib import Path
 
 import streamlit as st
 
+from tradingagents.config.paths import resolve_paths
 from tradingagents.dataflows.config import get_data_cache_dir
 from tradingagents.graph.checkpointer import clear_checkpoint
 from tradingagents.llm_clients.model_catalog import MODEL_OPTIONS
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # 放用户目录而不是包目录：pip 安装时包目录在 site-packages（常只读、升级即清空），
 # git clone 用户则会在仓库里多出一个未跟踪文件。~/.tradingagents/ 是本项目其它用户态
 # 数据（logs / cache / memory）已经在用的位置。
-_LLM_CONFIG_PATH = Path(os.path.expanduser("~")) / ".tradingagents" / "llm_config.json"
+_LLM_CONFIG_PATH = resolve_paths().llm_config
 # 侧栏「个人 Claude 订阅覆盖」选项的取值；selectbox 的 widget 键是 subscription_scope_idx，
 # 恢复时必须写这个索引，只写派生值 subscription_scope 会在渲染时被覆盖回默认。
 _SCOPE_VALUES = ["off", "deep", "all"]

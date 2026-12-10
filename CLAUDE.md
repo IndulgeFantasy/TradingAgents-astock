@@ -47,10 +47,13 @@
 - **确定性评级解析**（`rating.py`）：零 LLM 调用的启发式解析，集中定义避免漂移
 
 ### 关键路径
+- `tradingagents/contracts/limits.py` - 工程边界单一来源（上下文估算/证据长度/限流/递归/LLM 超时）
+- `tradingagents/config/paths.py` - `Paths` / `resolve_paths()`，所有应用文件一次解析
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
+- `tradingagents/dataflows/errors.py` - `DataError` / `ErrorKind` / `classify_error()`
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
-- `tradingagents/dataflows/field_parsers.py` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
+- `tradingagents/dataflows/field_parsers/` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
 - `tradingagents/utils/prompt_safety.py` - 外部文本“数据非指令”边界与注入扫描
 - `tradingagents/tool_catalog.py` - 7 个分析师工具名/标签单一事实源
 - `tradingagents/dataflows/playwright_vendor.py` - data 层 playwright vendor 实现
@@ -183,13 +186,27 @@ ToolNode 列表**；`tests/test_tool_registry.py` 会检查 7 个角色的一致
   用显式导入。`tests/test_layering.py` 会静态检查这些边界。
 
 ### 配置路径统一（v0.5.23）
-`results_dir` / `data_cache_dir` 一律通过
-`dataflows.config.get_results_dir()` / `get_data_cache_dir()` 读取，不要在入口里直接用
-`DEFAULT_CONFIG[...]`。Web 历史、Web 侧栏清理、`missing_data.analysis_log_path`、
-CLI `--clear-checkpoints` 都已切到 helper；否则用户改配置或环境变量后，历史列表、
-缺失数据同步、checkpoint 清理会各看一个目录。`tests/test_config_paths.py` 锁定该行为。
+所有应用文件由 `tradingagents/config/paths.py` 的 `resolve_paths()` 解析成 `Paths`
+（results / cache / sessions / evidence / missing_data / prompts / skills / memory_log）。
+`results_dir` / `data_cache_dir` 通过 `dataflows.config.get_results_dir()` /
+`get_data_cache_dir()` / `get_paths()` 读取，不要在入口里直接用 `DEFAULT_CONFIG[...]`。
+Web 历史、Web 侧栏清理、`missing_data.analysis_log_path`、CLI `--clear-checkpoints`、
+会话/证据/提示词目录都已切到 helper；否则用户改配置或环境变量后，历史列表、缺失数据同步、
+checkpoint 清理会各看一个目录。`TRADINGAGENTS_HOME` 可整体改根目录，单项目录仍保留各自
+环境变量。`tests/test_config_paths.py` / `tests/test_paths.py` 锁定该行为。
 会话归档 `_sanitize_config` 也补齐了新预算字段（`max_analyst_tool_rounds`、
 `analysis_timeout`、token/成本预算、`model_pricing`、`role_llms`、vendors）。
+
+### 工程常量与数据源错误分类（v0.5.23）
+`tradingagents/contracts/limits.py` 是工程边界的单一来源（上下文估算、证据长度、东财限流、
+通达信重试、递归上限、LLM 超时/重试）；用户可配置的限制仍从 config 解析。旧模块保留原常量名
+作为别名，现有 import 与 monkeypatch 不受影响。
+`tradingagents/dataflows/errors.py` 的 `DataError` / `ErrorKind` 决定 `route_to_vendor`
+是否换源：`not_configured` / `rejected` / `quota` / `rate_limited` / `unavailable` /
+`unsupported` 换源；`no_data`（市场事实）与 `invalid`（请求问题）停止。空字符串/`None`
+是成功的空结果，不换源。
+⚠️ **新增 vendor 失败时优先抛 `DataError`**，不要返回错误散文；错误散文会让路由层无法
+分类，只能由 `field_parsers` 事后猜。
 
 ### 大文件拆分（v0.5.23，第一/二批）
 为降低单文件职责密度，先拆无状态/纯逻辑部分，**保留原 import 路径的 re-export**：
@@ -272,8 +289,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-856 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 851 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+875 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 870 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

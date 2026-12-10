@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from tradingagents.config.paths import resolve_paths
 from tradingagents.events import EVENT_SCHEMA_VERSION, EventType, utc_now
 from tradingagents.utils.file_lock import file_lock
 from tradingagents.utils.redaction import redact_obj
@@ -28,10 +29,12 @@ _SAFE_PART_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def sessions_dir() -> Path:
-    raw = os.environ.get("TRADINGAGENTS_SESSIONS_DIR", "").strip()
-    if raw:
-        return Path(raw).expanduser()
-    return Path.home() / ".tradingagents" / "sessions"
+    """Directory of the append-only session archives.
+
+    Resolved per call so a caller that sets ``TRADINGAGENTS_SESSIONS_DIR``
+    after import still sees it, as before.
+    """
+    return resolve_paths().sessions
 
 
 def _safe_part(value: str) -> str:
@@ -90,7 +93,7 @@ class SessionInfo:
 
 
 class SessionStore:
-    """Read and write session JSONL files under ``~/.tradingagents/sessions``."""
+    """Read and write session JSONL files (``TRADINGAGENTS_SESSIONS_DIR``)."""
 
     def __init__(self, root: Path | str | None = None) -> None:
         self.root = Path(root).expanduser() if root is not None else sessions_dir()

@@ -19,10 +19,12 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from tradingagents.contracts.limits import DEFAULT_MAX_TOOL_ROUNDS
+
 # A round is one assistant message carrying tool calls.  A round may contain
 # several parallel tool calls; counting rounds (not calls) keeps a normal
-# seven-tool analyst from burning the budget in two turns.
-DEFAULT_MAX_TOOL_ROUNDS = 8
+# seven-tool analyst from burning the budget in two turns.  The default value
+# lives in tradingagents/contracts/limits.py.
 PARTIAL_REPORT_MARKER = "> ⚠️ 分析预算已用尽"
 
 _REASON_LABELS = {

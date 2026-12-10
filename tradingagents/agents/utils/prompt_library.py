@@ -7,44 +7,35 @@ checklists add role-specific research methods; a missing skill file is not an
 error and simply means no overlay.
 
 Skill search order (first wins):
-1. ``~/.tradingagents/skills/<role>/SKILL.md``
-2. ``~/.tradingagents/skills/<role>.md``
+1. ``$TRADINGAGENTS_SKILLS_DIR/<role>/SKILL.md`` (default ``~/.tradingagents/skills``)
+2. ``$TRADINGAGENTS_SKILLS_DIR/<role>.md``
 3. ``tradingagents/skills/<role>/SKILL.md``
 4. ``tradingagents/skills/<role>.md``
 
 Prompt search order (first wins):
-1. ``~/.tradingagents/prompts/analysts/<role>.md``
+1. ``$TRADINGAGENTS_PROMPTS_DIR/analysts/<role>.md`` (default ``~/.tradingagents/prompts``)
 2. ``tradingagents/prompts/analysts/<role>.md``
 3. the optional Python ``default`` for soft-fallback callers
+
+Both defaults follow ``TRADINGAGENTS_HOME``; see ``tradingagents/config/paths.py``.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Any
 
+from tradingagents.config.paths import resolve_paths
+
 logger = logging.getLogger(__name__)
 
+_PATHS = resolve_paths()
 _BUILTIN_DIR = Path(__file__).resolve().parents[2] / "skills"
-_USER_DIR = Path(
-    os.environ.get(
-        "TRADINGAGENTS_SKILLS_DIR",
-        str(Path.home() / ".tradingagents" / "skills"),
-    )
-).expanduser()
+_USER_DIR = _PATHS.skills
 _PROMPT_BUILTIN_DIR = Path(__file__).resolve().parents[2] / "prompts" / "analysts"
-_PROMPT_USER_DIR = (
-    Path(
-        os.environ.get(
-            "TRADINGAGENTS_PROMPTS_DIR",
-            str(Path.home() / ".tradingagents" / "prompts"),
-        )
-    ).expanduser()
-    / "analysts"
-)
+_PROMPT_USER_DIR = _PATHS.prompts / "analysts"
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 _CACHE: dict[tuple[str, float], str] = {}
 

@@ -34,6 +34,10 @@ import urllib.request
 import pandas as pd
 import numpy as np
 
+from tradingagents.contracts.limits import (
+    EM_MIN_INTERVAL_SECONDS,
+    MOOTDX_RETRY_AFTER_SECONDS,
+)
 from tradingagents.dataflows.cyq import _compute_cyq, _CYQ_KLINE_COUNT
 import requests as _requests
 
@@ -264,7 +268,7 @@ _TDX_CANARY_SYMBOL = "600519"
 # 全部服务器都验不过之后，隔多久才允许再探一轮（秒）。没有这个负缓存，
 # 每一次取数都会把整张服务器表重探一遍（10 台 × TCP 超时），把"取不到数"
 # 放大成"每个请求卡几十秒"。
-_MOOTDX_RETRY_AFTER_S = 300.0
+_MOOTDX_RETRY_AFTER_S = MOOTDX_RETRY_AFTER_SECONDS
 _mootdx_unavailable_until = 0.0
 
 # ⚠️ 曾经加过「连续 N 台协议失败就停手」的提前退出，已移除：三台远端拒绝**证明不了**
@@ -551,7 +555,9 @@ _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 _EM_SESSION = _requests.Session()
 _EM_SESSION.headers.update({"User-Agent": _UA})
 # 两次东财请求最小间隔(秒)；批量多 Agent 场景可设环境变量 EM_MIN_INTERVAL=1.5~2 降速。
-_EM_MIN_INTERVAL = float(os.environ.get("EM_MIN_INTERVAL", "1.0"))
+_EM_MIN_INTERVAL = float(
+    os.environ.get("EM_MIN_INTERVAL", str(EM_MIN_INTERVAL_SECONDS))
+)
 _em_last_call = [0.0]  # 模块级上次东财请求时间戳
 _em_lock = threading.Lock()  # 保护 _em_last_call 的串行限流
 
@@ -809,13 +815,10 @@ def _load_ohlcv_astock(symbol: str, curr_date: str) -> pd.DataFrame:
     Mirrors stockstats_utils.load_ohlcv but uses mootdx instead of yfinance.
     Returns DataFrame with columns: Date, Open, High, Low, Close, Volume
     """
-    from .config import get_config
+    from .config import get_data_cache_dir
 
     code = _normalize_ticker(symbol)
-    config = get_config()
-    cache_dir = config.get(
-        "data_cache_dir", os.path.expanduser("~/.tradingagents/cache")
-    )
+    cache_dir = str(get_data_cache_dir())
     os.makedirs(cache_dir, exist_ok=True)
 
     cache_file = os.path.join(cache_dir, f"{code}-astock-daily.csv")
@@ -2196,12 +2199,9 @@ def get_hot_stocks(
 
 def _northbound_cache_path() -> str:
     """Path to local CSV cache for northbound daily close snapshots."""
-    from .config import get_config
+    from .config import get_data_cache_dir
 
-    config = get_config()
-    cache_dir = config.get(
-        "data_cache_dir", os.path.expanduser("~/.tradingagents/cache")
-    )
+    cache_dir = str(get_data_cache_dir())
     os.makedirs(cache_dir, exist_ok=True)
     return os.path.join(cache_dir, "northbound_daily.csv")
 

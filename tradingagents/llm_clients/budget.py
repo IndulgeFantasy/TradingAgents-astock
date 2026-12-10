@@ -24,14 +24,18 @@ from langchain_core.messages import (
 )
 from langchain_core.runnables import Runnable
 
+from tradingagents.contracts.limits import (
+    CHARS_PER_TOKEN,
+    DEFAULT_OUTPUT_TOKENS,
+    MIN_TRUNCATED_CHARS,
+    RESERVE_TOKENS,
+)
+
 logger = logging.getLogger(__name__)
 
 # Market data tokenizes densely (digits/tables); two characters per token is
-# deliberately conservative and matches the TS project's estimator.
-CHARS_PER_TOKEN = 2.0
-DEFAULT_OUTPUT_TOKENS = 8_192
-RESERVE_TOKENS = 2_048
-MIN_TRUNCATED_CHARS = 240
+# deliberately conservative and matches the TS project's estimator.  The
+# values themselves live in tradingagents/contracts/limits.py.
 
 
 def _content_text(message: BaseMessage) -> str:
