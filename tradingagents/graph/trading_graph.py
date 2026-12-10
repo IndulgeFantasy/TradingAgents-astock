@@ -43,45 +43,8 @@ from tradingagents.dataflows.evidence import (
     reset_evidence_for_run,
 )
 
-# Import the new abstract tool methods from agent_utils
-from tradingagents.agents.utils.agent_utils import (
-    get_indicators,
-    get_fundamentals,
-    get_balance_sheet,
-    get_cashflow,
-    get_income_statement,
-    get_news,
-    get_company_events,
-    get_global_news,
-    get_profit_forecast,
-    get_hot_stocks,
-    get_northbound_flow,
-    get_concept_blocks,
-    get_fund_flow,
-    get_dragon_tiger_board,
-    get_lockup_expiry,
-    get_industry_comparison,
-    get_chip_distribution,
-    get_limit_up_pool,
-    analyze_pattern,
-    verify_stock_valuation,
-    get_stock_basic,
-    get_stock_homepage,
-    get_stock_industry_peers,
-    get_stock_holder,
-    get_stock_dividend,
-    get_stock_equity_history,
-    get_stock_position,
-    get_market_context,
-    get_stock_kline_full,
-    get_financial_quarterly,
-    get_stock_levels,
-    get_industry_hotmap,
-    get_web_search,
-    get_article_content,
-    get_stock_news,
-    get_f10_news,
-)
+# Analyst tool sets are the single source of truth for bind_tools and ToolNode.
+from tradingagents.agents.utils.agent_utils import ANALYST_TOOLSETS
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
@@ -646,99 +609,17 @@ class TradingAgentsGraph:
         return kwargs
 
     def _create_tool_nodes(self) -> Dict[str, ToolNode]:
-        """Create tool nodes for different data sources.
+        """Create ToolNodes from the same ANALYST_TOOLSETS registry as analysts.
 
-        Each ToolNode must match the analyst's tools list exactly.
-        If the LLM knows about a tool (via bind_tools), the ToolNode must
-        be able to execute it, otherwise LangGraph raises 'tool not found'.
+        Each ToolNode must match the analyst's bind_tools list exactly.  Keeping
+        both sides derived from one registry removes the old four-list drift.
         """
         return {
-            "market": ToolNode(
-                [
-                    get_stock_kline_full,
-                    get_indicators,
-                    get_market_context,
-                    get_stock_levels,
-                    get_chip_distribution,
-                    get_industry_hotmap,
-                    analyze_pattern,
-                ],
-                wrap_tool_call=make_tool_call_recorder("market"),
-            ),
-            "social": ToolNode(
-                [
-                    get_news,
-                    get_fund_flow,
-                    get_market_context,
-                    get_industry_hotmap,
-                ],
-                wrap_tool_call=make_tool_call_recorder("social"),
-            ),
-            "news": ToolNode(
-                [
-                    get_news,
-                    get_global_news,
-                    get_web_search,
-                    get_article_content,
-                    get_stock_news,
-                    get_f10_news,
-                ],
-                wrap_tool_call=make_tool_call_recorder("news"),
-            ),
-            "fundamentals": ToolNode(
-                [
-                    get_fundamentals,
-                    get_balance_sheet,
-                    get_cashflow,
-                    get_income_statement,
-                    get_profit_forecast,
-                    get_industry_comparison,
-                    get_financial_quarterly,
-                    get_stock_homepage,
-                    get_stock_industry_peers,
-                    get_company_events,
-                    get_stock_holder,
-                    get_stock_dividend,
-                    verify_stock_valuation,
-                ],
-                wrap_tool_call=make_tool_call_recorder("fundamentals"),
-            ),
-            "policy": ToolNode(
-                [
-                    get_news,
-                    get_global_news,
-                ],
-                wrap_tool_call=make_tool_call_recorder("policy"),
-            ),
-            "hot_money": ToolNode(
-                [
-                    get_stock_kline_full,
-                    get_news,
-                    get_company_events,
-                    get_hot_stocks,
-                    get_northbound_flow,
-                    get_concept_blocks,
-                    get_fund_flow,
-                    get_dragon_tiger_board,
-                    get_industry_comparison,
-                    get_industry_hotmap,
-                    get_stock_position,
-                    get_stock_holder,
-                    get_limit_up_pool,
-                ],
-                wrap_tool_call=make_tool_call_recorder("hot_money"),
-            ),
-            "lockup": ToolNode(
-                [
-                    get_company_events,
-                    get_news,
-                    get_lockup_expiry,
-                    get_stock_basic,
-                    get_stock_holder,
-                    get_stock_equity_history,
-                ],
-                wrap_tool_call=make_tool_call_recorder("lockup"),
-            ),
+            role: ToolNode(
+                list(ANALYST_TOOLSETS[role]),
+                wrap_tool_call=make_tool_call_recorder(role),
+            )
+            for role in ANALYST_TOOLSETS
         }
 
     def _fetch_returns(

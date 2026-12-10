@@ -1,13 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_company_events,
-    get_lockup_expiry,
-    get_news,
-    get_stock_basic,
-    get_stock_equity_history,
-    get_stock_holder,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -25,14 +20,7 @@ def create_lockup_watcher(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = [
-            get_company_events,
-            get_news,
-            get_lockup_expiry,
-            get_stock_basic,
-            get_stock_holder,
-            get_stock_equity_history,
-        ]
+        tools = list(ANALYST_TOOLSETS["lockup"])
 
         system_message = (
             load_prompt(

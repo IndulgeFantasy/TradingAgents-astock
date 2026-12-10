@@ -52,6 +52,7 @@
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
 - `tradingagents/dataflows/field_parsers.py` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
 - `tradingagents/utils/prompt_safety.py` - 外部文本“数据非指令”边界与注入扫描
+- `tradingagents/tool_catalog.py` - 7 个分析师工具名/标签单一事实源
 - `tradingagents/observability.py` - 运行级 token/成本/延迟指标与预算 registry
 - `tradingagents/agents/utils/agent_utils.py` - 工具聚合导入
 - `tradingagents/agents/utils/prompt_library.py` - 分析师提示词/技能 Markdown 加载
@@ -162,6 +163,13 @@ lockup）。交互式 CLI 也必须走 `graph.prepare_graph_run()` + `graph.fina
 不要手写 `create_initial_state` / `attach_evidence_snapshot`；否则 missing_data 快照、
 run_metrics、memory log 和 checkpoint 清理都会与 Web/headless 不一致。
 
+### 工具注册表单一事实源（v0.5.23）
+`tradingagents/tool_catalog.py` 是分析师工具名与工具标签的唯一来源；
+`agent_utils.ANALYST_TOOLSETS` 从它解析出真实工具对象。分析师 `bind_tools`、
+`TradingAgentsGraph._create_tool_nodes`、`missing_data` 重试注册表全部从这一份派生。
+**新增工具时改 `ANALYST_TOOL_NAMES` + `TOOL_LABELS`，不要再复制 analyst tools 列表或
+ToolNode 列表**；`tests/test_tool_registry.py` 会检查 7 个角色的一致性。
+
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
 `prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /
@@ -229,8 +237,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-845 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 840 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+848 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 843 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

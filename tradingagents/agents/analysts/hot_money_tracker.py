@@ -1,20 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_concept_blocks,
-    get_dragon_tiger_board,
-    get_fund_flow,
-    get_hot_stocks,
-    get_industry_comparison,
-    get_industry_hotmap,
-    get_company_events,
-    get_limit_up_pool,
-    get_news,
-    get_northbound_flow,
-    get_stock_holder,
-    get_stock_kline_full,
-    get_stock_position,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -32,21 +20,7 @@ def create_hot_money_tracker(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = [
-            get_stock_kline_full,
-            get_news,
-            get_company_events,
-            get_hot_stocks,
-            get_northbound_flow,
-            get_concept_blocks,
-            get_fund_flow,
-            get_dragon_tiger_board,
-            get_industry_comparison,
-            get_industry_hotmap,
-            get_stock_position,
-            get_stock_holder,
-            get_limit_up_pool,
-        ]
+        tools = list(ANALYST_TOOLSETS["hot_money"])
 
         system_message = (
             load_prompt(

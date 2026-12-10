@@ -9,10 +9,7 @@
 2. 提示词点名的工具必须真的绑上了——否则模型按提示词去调，调不到。
 """
 
-import inspect
-import re
-
-from tradingagents.agents.analysts import social_media_analyst as sma
+from tradingagents.agents.utils.agent_utils import ANALYST_TOOLSETS
 from tradingagents.agents.utils.prompt_library import load_builtin_prompt
 
 
@@ -22,41 +19,23 @@ def _social_prompt() -> str:
     )
 
 
-def _tool_names_in_source(func) -> set:
-    """从 create_social_media_analyst 源码里取出 tools 列表的成员名。"""
-    src = inspect.getsource(func)
-    block = re.search(r"tools = \[(.*?)\]", src, re.S)
-    assert block, "找不到 tools 列表"
-    return {t.strip().rstrip(",") for t in block.group(1).split("\n") if t.strip().rstrip(",")
-            and not t.strip().startswith("#")}
-
-
 EXPECTED_TOOLS = {"get_news", "get_fund_flow", "get_market_context", "get_industry_hotmap"}
 
 
 def test_analyst_binds_quantitative_tools():
     """光有新闻不足以判断情绪，资金流/大盘情绪/行业热力必须都在。"""
-    assert _tool_names_in_source(sma.create_social_media_analyst) == EXPECTED_TOOLS
+    assert {tool.name for tool in ANALYST_TOOLSETS["social"]} == EXPECTED_TOOLS
 
 
 def test_graph_tool_node_matches_analyst_tools():
     """图里注册的 social 工具必须与分析师绑定的一致，否则运行时才炸。"""
     import tradingagents.graph.trading_graph as tg
 
-    src = inspect.getsource(tg.TradingAgentsGraph._create_tool_nodes)
-    social_block = re.search(
-        r'"social": ToolNode\(\s*\[(.*?)\]\s*'
-        r'(?:,\s*wrap_tool_call\s*=\s*make_tool_call_recorder\("social"\))?\s*,?\s*\)',
-        src,
-        re.S,
-    )
-    assert social_block, "找不到 social 的 ToolNode 定义"
-    registered = {
-        t.strip().rstrip(",")
-        for t in social_block.group(1).split("\n")
-        if t.strip().rstrip(",") and not t.strip().startswith("#")
-    }
-    assert registered == EXPECTED_TOOLS
+    graph = tg.TradingAgentsGraph.__new__(tg.TradingAgentsGraph)
+    nodes = graph._create_tool_nodes()
+
+    assert set(nodes) == set(ANALYST_TOOLSETS)
+    assert set(nodes["social"].tools_by_name) == EXPECTED_TOOLS
 
 
 def test_prompt_names_every_bound_tool():

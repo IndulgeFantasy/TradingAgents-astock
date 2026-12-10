@@ -1,14 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_indicators,
-    get_market_context,
-    get_stock_kline_full,
-    get_stock_levels,
-    get_chip_distribution,
-    get_industry_hotmap,
-    analyze_pattern,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -27,15 +21,7 @@ def create_market_analyst(llm):
         # User-configurable analysis window (#16). None → previous default (~30).
         lookback = get_config().get("market_lookback_days") or 30
 
-        tools = [
-            get_stock_kline_full,
-            get_indicators,
-            get_market_context,
-            get_stock_levels,
-            get_chip_distribution,
-            get_industry_hotmap,
-            analyze_pattern,
-        ]
+        tools = list(ANALYST_TOOLSETS["market"])
 
         system_message = (
             load_prompt(

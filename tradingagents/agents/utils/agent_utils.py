@@ -2,6 +2,7 @@ from langchain_core.messages import HumanMessage, RemoveMessage
 import logging
 
 from tradingagents.utils.prompt_safety import safety_instruction
+from tradingagents.tool_catalog import ANALYST_TOOL_NAMES
 
 
 # Import tools from separate utility files
@@ -58,6 +59,25 @@ from tradingagents.agents.utils.analysis_tools import (
 from tradingagents.agents.utils.financial_rigor import (
     verify_stock_valuation,
 )
+
+
+_missing_tool_names = [
+    name
+    for names in ANALYST_TOOL_NAMES.values()
+    for name in names
+    if name not in globals()
+]
+if _missing_tool_names:
+    raise ImportError(
+        "tool_catalog references tools not exported by agent_utils: "
+        + ", ".join(sorted(set(_missing_tool_names)))
+    )
+
+# The single source of truth for analyst bind_tools / ToolNode registration.
+ANALYST_TOOLSETS: dict[str, tuple] = {
+    role: tuple(globals()[name] for name in names)
+    for role, names in ANALYST_TOOL_NAMES.items()
+}
 
 
 _EVIDENCE_INSTRUCTION = (

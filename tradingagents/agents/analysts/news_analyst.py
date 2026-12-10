@@ -1,14 +1,9 @@
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_article_content,
-    get_web_search,
-    get_global_news,
-    get_news,
-    get_stock_news,
-    get_f10_news,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -43,14 +38,7 @@ def create_news_analyst(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = [
-            get_news,
-            get_global_news,
-            get_web_search,
-            get_article_content,
-            get_stock_news,
-            get_f10_news,
-        ]
+        tools = list(ANALYST_TOOLSETS["news"])
 
         system_message = (
             load_prompt(

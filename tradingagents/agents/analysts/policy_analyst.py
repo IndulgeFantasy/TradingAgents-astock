@@ -1,9 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_global_news,
-    get_news,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -21,10 +20,7 @@ def create_policy_analyst(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = [
-            get_news,
-            get_global_news,
-        ]
+        tools = list(ANALYST_TOOLSETS["policy"])
 
         system_message = (
             load_prompt(

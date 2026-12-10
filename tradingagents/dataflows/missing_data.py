@@ -32,6 +32,10 @@ from tradingagents.dataflows.evidence import (
 )
 from tradingagents.dataflows.field_parsers import parse_tool_fields
 from tradingagents.dataflows.utils import safe_ticker_component
+from tradingagents.tool_catalog import (
+    REGISTERED_TOOL_NAMES as _REGISTERED_TOOL_NAMES,
+    TOOL_LABELS,
+)
 
 
 _MISSING_DATA_TASKS_FILE = Path.home() / ".tradingagents" / "missing_data_tasks.json"
@@ -48,89 +52,10 @@ STAGE_LABELS = {
     s["id"]: (s["stage_name"], s["report_key"]) for s in ANALYST_STAGES
 }
 
-TOOL_LABELS = {
-    "get_stock_data": "K线行情",
-    "get_indicators": "技术指标",
-    "get_fundamentals": "综合基本面",
-    "get_balance_sheet": "资产负债表",
-    "get_cashflow": "现金流量表",
-    "get_income_statement": "利润表",
-    "get_news": "个股新闻",
-    "get_global_news": "宏观新闻",
-    "get_company_events": "公司大事/股东变动",
-    "get_profit_forecast": "机构一致预期",
-    "get_hot_stocks": "热门股题材",
-    "get_northbound_flow": "北向资金",
-    "get_concept_blocks": "概念板块",
-    "get_fund_flow": "个股资金流",
-    "get_dragon_tiger_board": "龙虎榜",
-    "get_lockup_expiry": "限售解禁",
-    "get_industry_comparison": "行业对比",
-    # A-share fork specific tools
-    "get_chip_distribution": "筹码分布",
-    "get_limit_up_pool": "涨停池",
-    "get_stock_basic": "个股基础信息",
-    "get_stock_homepage": "综合概要",
-    "get_stock_industry_peers": "同业对标",
-    "get_stock_holder": "股东研究",
-    "get_stock_dividend": "分红融资",
-    "get_stock_equity_history": "股本历史",
-    "get_stock_position": "个股持仓",
-    "get_market_context": "大盘环境",
-    "get_stock_kline_full": "增强K线",
-    "get_financial_quarterly": "季频财务",
-    "get_stock_levels": "支撑压力位",
-    "get_industry_hotmap": "行业热力图",
-    "get_web_search": "网页搜索",
-    "get_article_content": "文章正文",
-    "get_stock_news": "个股新闻（东财）",
-    "get_f10_news": "F10新闻",
-    "analyze_pattern": "K线形态",
-    "verify_stock_valuation": "估值验算",
-}
+# TOOL_LABELS / _REGISTERED_TOOL_NAMES come from tradingagents/tool_catalog.py
+# (single source of truth shared with ANALYST_TOOLSETS).
 
-# Registry order is also the retry/display order. Keep names (not tool objects)
-# here so adding a tool only touches one list; the actual callables are looked
-# up lazily from agent_utils to avoid an import cycle at module load.
-_REGISTERED_TOOL_NAMES: tuple[str, ...] = (
-    "get_stock_data",
-    "get_indicators",
-    "get_fundamentals",
-    "get_balance_sheet",
-    "get_cashflow",
-    "get_income_statement",
-    "get_news",
-    "get_global_news",
-    "get_company_events",
-    "get_profit_forecast",
-    "get_hot_stocks",
-    "get_northbound_flow",
-    "get_concept_blocks",
-    "get_fund_flow",
-    "get_dragon_tiger_board",
-    "get_lockup_expiry",
-    "get_industry_comparison",
-    "get_chip_distribution",
-    "get_limit_up_pool",
-    "get_stock_basic",
-    "get_stock_homepage",
-    "get_stock_industry_peers",
-    "get_stock_holder",
-    "get_stock_dividend",
-    "get_stock_equity_history",
-    "get_stock_position",
-    "get_market_context",
-    "get_stock_kline_full",
-    "get_financial_quarterly",
-    "get_stock_levels",
-    "get_industry_hotmap",
-    "get_web_search",
-    "get_article_content",
-    "get_stock_news",
-    "get_f10_news",
-    "analyze_pattern",
-    "verify_stock_valuation",
-)
+
 
 # Failure patterns / explicit-missing regex live in data_quality.py so
 # quality_gate and missing_data share the same vocabulary.

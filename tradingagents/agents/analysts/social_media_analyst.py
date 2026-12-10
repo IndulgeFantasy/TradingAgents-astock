@@ -1,5 +1,10 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from tradingagents.agents.utils.agent_utils import build_instrument_context, get_analyst_prompt_suffix, get_fund_flow, get_industry_hotmap, get_market_context, get_news, retry_report_generation
+from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
+    build_instrument_context,
+    get_analyst_prompt_suffix,
+    retry_report_generation,
+)
 from tradingagents.agents.utils.prompt_library import load_prompt
 from tradingagents.agents.utils.run_budget import budget_exhausted_reason, force_partial_report
 from tradingagents.dataflows.config import get_config
@@ -16,12 +21,7 @@ def create_social_media_analyst(llm):
         # 情绪不能只靠读新闻推断（#61）：光看文本，模型很容易把"这条新闻听起来利好"
         # 当成"市场情绪乐观"，而资金可能正在流出。加上资金流 / 热度榜 / 量价三样
         # 可核对的硬数据，让情绪判断有据可依，也能暴露"消息面与资金面背离"。
-        tools = [
-            get_news,
-            get_fund_flow,
-            get_market_context,
-            get_industry_hotmap,
-        ]
+        tools = list(ANALYST_TOOLSETS["social"])
 
         system_message = (
             load_prompt(

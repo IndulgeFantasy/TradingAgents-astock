@@ -1,20 +1,8 @@
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.utils.agent_utils import (
+    ANALYST_TOOLSETS,
     build_instrument_context,
     get_analyst_prompt_suffix,
-    get_balance_sheet,
-    get_cashflow,
-    get_financial_quarterly,
-    get_fundamentals,
-    get_income_statement,
-    get_industry_comparison,
-    get_company_events,
-    get_profit_forecast,
-    get_stock_holder,
-    get_stock_dividend,
-    get_stock_homepage,
-    get_stock_industry_peers,
-    verify_stock_valuation,
     retry_report_generation,
 )
 from tradingagents.agents.utils.prompt_library import load_prompt
@@ -30,21 +18,7 @@ def create_fundamentals_analyst(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = [
-            get_fundamentals,
-            get_balance_sheet,
-            get_cashflow,
-            get_income_statement,
-            get_profit_forecast,
-            get_industry_comparison,
-            get_financial_quarterly,
-            get_stock_homepage,
-            get_stock_industry_peers,
-            get_company_events,
-            get_stock_holder,
-            get_stock_dividend,
-            verify_stock_valuation,
-        ]
+        tools = list(ANALYST_TOOLSETS["fundamentals"])
 
         system_message = (
             load_prompt(
