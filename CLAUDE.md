@@ -53,6 +53,9 @@
 - `tradingagents/dataflows/field_parsers.py` - K线/财报三表/资金流/龙虎榜/解禁字段级解析
 - `tradingagents/utils/prompt_safety.py` - 外部文本“数据非指令”边界与注入扫描
 - `tradingagents/tool_catalog.py` - 7 个分析师工具名/标签单一事实源
+- `tradingagents/dataflows/playwright_vendor.py` - data 层 playwright vendor 实现
+- `tradingagents/services/missing_retry.py` - 重试工具解析（service 层，避免 dataflows→agents）
+- `tradingagents/utils/stats_handler.py` - CLI/Web 共享 LLM 统计回调
 - `tradingagents/observability.py` - 运行级 token/成本/延迟指标与预算 registry
 - `tradingagents/agents/utils/agent_utils.py` - 工具聚合导入
 - `tradingagents/agents/utils/prompt_library.py` - 分析师提示词/技能 Markdown 加载
@@ -170,6 +173,15 @@ run_metrics、memory log 和 checkpoint 清理都会与 Web/headless 不一致�
 **新增工具时改 `ANALYST_TOOL_NAMES` + `TOOL_LABELS`，不要再复制 analyst tools 列表或
 ToolNode 列表**；`tests/test_tool_registry.py` 会检查 7 个角色的一致性。
 
+### 分层边界（v0.5.23）
+- **dataflows 不得 import agents**：playwright vendor 实现放在
+  `dataflows/playwright_vendor.py`；重试工具解析放在 `services/missing_retry.py`；
+- **web 不得 import cli**：`StatsCallbackHandler` 在 `utils/stats_handler.py`，
+  `cli/stats_handler.py` 只是兼容 shim；
+- `agents/__init__.py` 只 eager import 轻量 state 类型，factory 走 `__getattr__` 懒加载；
+- `graph/setup.py` / `trading_graph.py` 禁止 `from tradingagents.agents import *`，
+  用显式导入。`tests/test_layering.py` 会静态检查这些边界。
+
 ### 分析师提示词在 Markdown（v0.5.23）
 7 个分析师的内置提示词在 `tradingagents/prompts/analysts/<role>.md`，由
 `prompt_library.load_prompt` 读取并渲染 `{{current_date}}` / `{{ticker}}` /
@@ -237,8 +249,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-848 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 843 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+851 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 846 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

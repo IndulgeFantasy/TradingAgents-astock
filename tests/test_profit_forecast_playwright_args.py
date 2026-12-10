@@ -38,14 +38,14 @@ def test_playwright_impl_accepts_two_positional_args(monkeypatch):
     """双参调用（ticker, curr_date）不应再抛 TypeError。"""
     pytest_import = __import__("pytest")
     pytest_import.importorskip("langchain_core")
-    from tradingagents.agents.utils import playwright_tools
+    from tradingagents.dataflows import playwright_vendor
 
     from datetime import date
 
-    monkeypatch.setattr(playwright_tools, "_get_client", lambda: _make_fake_client())
+    monkeypatch.setattr(playwright_vendor, "_get_client", lambda: _make_fake_client())
     # Use the actual current date so this test does not turn into a historical
     # run (and therefore start asserting the future-function notice) as time passes.
-    out = playwright_tools.get_profit_forecast_playwright("600519", date.today().isoformat())
+    out = playwright_vendor.get_profit_forecast_playwright("600519", date.today().isoformat())
     assert "机构盈利预测" in out
     assert "贵州茅台" in out
     assert "未来函数" not in out
@@ -55,10 +55,10 @@ def test_playwright_impl_historical_date_adds_future_notice(monkeypatch):
     """复盘历史日期时必须带未来函数告警（与 a_stock 实现一致）。"""
     pytest_import = __import__("pytest")
     pytest_import.importorskip("langchain_core")
-    from tradingagents.agents.utils import playwright_tools
+    from tradingagents.dataflows import playwright_vendor
 
-    monkeypatch.setattr(playwright_tools, "_get_client", lambda: _make_fake_client())
-    out = playwright_tools.get_profit_forecast_playwright("600519", "2026-07-01")
+    monkeypatch.setattr(playwright_vendor, "_get_client", lambda: _make_fake_client())
+    out = playwright_vendor.get_profit_forecast_playwright("600519", "2026-07-01")
     assert "未来函数" in out
     assert "2026-07-01" in out
     assert "机构盈利预测" in out
@@ -68,9 +68,9 @@ def test_playwright_impl_accepts_single_arg_for_backward_compat(monkeypatch):
     """仅传 ticker（无 curr_date）仍可用。"""
     pytest_import = __import__("pytest")
     pytest_import.importorskip("langchain_core")
-    from tradingagents.agents.utils import playwright_tools
+    from tradingagents.dataflows import playwright_vendor
 
-    monkeypatch.setattr(playwright_tools, "_get_client", lambda: _make_fake_client())
-    out = playwright_tools.get_profit_forecast_playwright("600519")
+    monkeypatch.setattr(playwright_vendor, "_get_client", lambda: _make_fake_client())
+    out = playwright_vendor.get_profit_forecast_playwright("600519")
     assert "机构盈利预测" in out
     assert "未来函数" not in out

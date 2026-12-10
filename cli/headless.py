@@ -257,7 +257,7 @@ def run_headless(
             )
             return 2
 
-    from cli.stats_handler import StatsCallbackHandler
+    from tradingagents.utils.stats_handler import StatsCallbackHandler
     from tradingagents.graph.trading_graph import TradingAgentsGraph
 
     stats = StatsCallbackHandler()

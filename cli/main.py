@@ -37,7 +37,7 @@ from tradingagents.dataflows.evidence import source_line
 from cli.models import AnalystType
 from cli.utils import *
 from cli.announcements import fetch_announcements, display_announcements
-from cli.stats_handler import StatsCallbackHandler
+from tradingagents.utils.stats_handler import StatsCallbackHandler
 
 console = Console()
 

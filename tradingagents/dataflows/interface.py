@@ -241,25 +241,14 @@ def route_to_vendor(method: str, *args, **kwargs):
     raise RuntimeError(f"No available vendor for '{method}'")
 
 
-# ── Playwright vendor registration (deferred to avoid circular import) ──
-# playwright_tools.py imports from agents.utils which imports from interface,
-# so we register the playwright vendor implementations at module load time
-# using a lazy import that executes after all top-level imports are resolved.
-def _register_playwright_vendor():
-    try:
-        from tradingagents.agents.utils.playwright_tools import (
-            get_concept_blocks_playwright,
-            get_fund_flow_playwright,
-            get_profit_forecast_playwright,
-        )
-        VENDOR_METHODS["get_profit_forecast"]["playwright"] = get_profit_forecast_playwright
-        VENDOR_METHODS["get_concept_blocks"]["playwright"] = get_concept_blocks_playwright
-        VENDOR_METHODS["get_fund_flow"]["playwright"] = get_fund_flow_playwright
-    except ImportError as e:
-        import logging
-        logging.getLogger(__name__).warning(
-            "playwright vendor not registered: %s", e
-        )
+# ── Playwright vendor registration (data-layer implementations) ──
+# These live under dataflows so the router does not import the agent layer.
+from .playwright_vendor import (  # noqa: E402
+    get_concept_blocks_playwright,
+    get_fund_flow_playwright,
+    get_profit_forecast_playwright,
+)
 
-
-_register_playwright_vendor()
+VENDOR_METHODS["get_profit_forecast"]["playwright"] = get_profit_forecast_playwright
+VENDOR_METHODS["get_concept_blocks"]["playwright"] = get_concept_blocks_playwright
+VENDOR_METHODS["get_fund_flow"]["playwright"] = get_fund_flow_playwright

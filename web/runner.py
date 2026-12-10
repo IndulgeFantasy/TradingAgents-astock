@@ -124,7 +124,7 @@ def _run(
     emitter: EventEmitter | None = None,
 ) -> None:
     """Execute the full pipeline in the current thread."""
-    from cli.stats_handler import StatsCallbackHandler
+    from tradingagents.utils.stats_handler import StatsCallbackHandler
     from tradingagents.graph.trading_graph import TradingAgentsGraph
 
     stats = StatsCallbackHandler()

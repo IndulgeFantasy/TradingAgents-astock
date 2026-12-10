@@ -653,15 +653,9 @@ def sync_missing_snapshot_to_analysis_log(
 
 
 def _tool_registry() -> dict[str, Any]:
-    from tradingagents.agents.utils import agent_utils
+    from tradingagents.services.missing_retry import build_tool_registry
 
-    missing = [name for name in _REGISTERED_TOOL_NAMES if not hasattr(agent_utils, name)]
-    if missing:
-        raise ImportError(
-            "missing_data tool registry references names not exported by "
-            f"agent_utils: {', '.join(missing)}"
-        )
-    return {name: getattr(agent_utils, name) for name in _REGISTERED_TOOL_NAMES}
+    return build_tool_registry()
 
 
 def _with_required_date(tool: Any, args: Any, trade_date: str) -> Any:
