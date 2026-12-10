@@ -698,12 +698,21 @@ def _eps_forecast_playwright(code: str):
 # ---------------------------------------------------------------------------
 
 
-def _sina_kline_fallback(code: str, start_date: str = None, end_date: str = None) -> pd.DataFrame:
+def _sina_kline_fallback(
+    code: str,
+    start_date: str = None,
+    end_date: str = None,
+    *,
+    prefix: str | None = None,
+    datalen: int = 800,
+) -> pd.DataFrame:
     """Fetch daily K-line from Sina HTTP API as mootdx fallback.
 
     Returns DataFrame with columns: Date, Open, High, Low, Close, Volume.
+    ``prefix`` lets callers fetch an index such as CSI 300 (sh000300); the
+    default derives it from the code.
     """
-    prefix = "sh" if code.startswith("6") else "sz"
+    prefix = prefix or ("sh" if code.startswith("6") else "sz")
     url = (
         "http://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
         "CN_MarketData.getKLineData"
@@ -712,7 +721,7 @@ def _sina_kline_fallback(code: str, start_date: str = None, end_date: str = None
         "symbol": f"{prefix}{code}",
         "scale": "240",  # daily
         "ma": "no",
-        "datalen": "800",
+        "datalen": str(max(50, int(datalen))),
     }
     r = _requests.get(url, params=params, timeout=15)
     r.raise_for_status()

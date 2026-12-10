@@ -1,0 +1,217 @@
+"""Markdown report for a point-in-time evaluation."""
+
+from __future__ import annotations
+
+from typing import Mapping, Sequence
+
+from tradingagents.evaluation.metrics import (
+    MIN_MEANINGFUL_SAMPLE,
+    RATINGS,
+    format_pct,
+    format_rate,
+)
+
+_VERDICT_TEXT = {
+    "insufficient_sample": "样本不足，任何比率都可能是噪音。",
+    "negative_edge": (
+        "跟随信号的方向性 alpha 置信区间低于 0；本次样本中信号是反向的。"
+    ),
+    "no_edge_vs_always_long": "方向正确率不高于 always-long 基线。",
+    "no_edge_detected": "未检测到 alpha 置信区间高于 0 的证据。",
+    "candidate_edge": (
+        "本次样本中 alpha 的 95% CI 高于 0 且方向正确率高于 0.5；"
+        "仍需样本外验证，不等于可交易策略。"
+    ),
+}
+
+
+def _row(label: str, sample: Mapping, *, rate: bool = False) -> str:
+    mean = sample.get("mean")
+    low = sample.get("ci_low")
+    high = sample.get("ci_high")
+    if rate:
+        value = format_rate(mean)
+    else:
+        value = format_pct(mean)
+    interval = (
+        "n/a"
+        if low is None or high is None
+        else f"[{low:+.3f}, {high:+.3f}]"
+        if not rate
+        else f"[{low:.1%}, {high:.1%}]"
+    )
+    return (
+        f"| {label} | {value} | {interval} | "
+        f"{sample.get('n', 0)} | {sample.get('n_clusters', 0)} |"
+    )
+
+
+def render_report(
+    *,
+    eval_id: str,
+    dates: Sequence[str],
+    tickers: Sequence[str],
+    mode: str,
+    summary: Mapping,
+    records: Sequence[Mapping],
+    pipeline: str,
+    model: str,
+    horizons: Sequence[int],
+    elapsed_seconds: float = 0.0,
+) -> str:
+    errors = [record for record in records if record.get("error")]
+    lines = [
+        f"# Signal Evaluation `{eval_id}`",
+        "",
+        f"- mode: **{mode}**",
+        f"- pipeline: {pipeline}",
+        f"- model: {model}",
+        f"- dates: {len(dates)} ({dates[0] if dates else 'n/a'} .. {dates[-1] if dates else 'n/a'})",
+        f"- tickers: {len(tickers)} ({', '.join(tickers)})",
+        f"- horizons: {', '.join(str(h) for h in horizons)} benchmark sessions",
+        f"- records: {len(records)} ({len(errors)} errors)",
+        f"- wall time: {elapsed_seconds:.1f}s",
+        "",
+        "> ⚠️ **这是一次 point-in-time 信号评估，不是可交易回测。**",
+        "> 未计交易成本、滑点、仓位限制、T+1 执行细节和幸存者偏差；",
+        "> 结论只说明“这些评级在本次样本里有没有信息量”，不是收益承诺。",
+        "",
+    ]
+
+    resolved = summary.get("n_with_outcomes", 0)
+    if resolved < MIN_MEANINGFUL_SAMPLE:
+        lines.extend(
+            [
+                f"> ⚠️ 只有 **{resolved}** 条记录有前向收益，少于 "
+                f"{MIN_MEANINGFUL_SAMPLE} 条；下面的比率基本是噪音。",
+                "",
+            ]
+        )
+
+    for horizon in horizons:
+        data = (summary.get("horizons") or {}).get(horizon) or {}
+        lines.extend(
+            [
+                f"## {horizon} sessions",
+                "",
+                "| metric | value | 95% cluster-bootstrap CI | n | clusters |",
+                "|---|---:|---:|---:|---:|",
+                _row("Direction accuracy", data.get("direction") or {}, rate=True),
+                _row("Signal alpha (signed)", data.get("alpha") or {}),
+                _row("Stock alpha (directional)", data.get("stock_alpha") or {}),
+                _row("Baseline: always long", data.get("baseline_always_long") or {}, rate=True),
+                _row("Baseline: 20d momentum", data.get("baseline_momentum") or {}, rate=True),
+                "",
+                f"**Verdict:** `{data.get('verdict', 'n/a')}` — "
+                f"{_VERDICT_TEXT.get(data.get('verdict'), '')}",
+                "",
+            ]
+        )
+
+        rating_table = data.get("by_rating") or {}
+        if rating_table:
+            lines.extend(
+                [
+                    "| rating | n | direction | avg alpha |",
+                    "|---|---:|---:|---:|",
+                ]
+            )
+            for rating in RATINGS:
+                row = rating_table.get(rating) or {}
+                direction = row.get("direction") or {}
+                alpha = row.get("alpha") or {}
+                lines.append(
+                    f"| {rating} | {row.get('count', 0)} | "
+                    f"{format_rate(direction.get('mean'))} | "
+                    f"{format_pct(alpha.get('mean'))} |"
+                )
+            lines.append("")
+
+    # Per-ticker stability at the shortest horizon.
+    primary = horizons[0] if horizons else 5
+    by_ticker: dict[str, list[float]] = {}
+    for record in records:
+        if record.get("error"):
+            continue
+        outcome = (record.get("outcomes") or {}).get(primary)
+        if not isinstance(outcome, Mapping):
+            continue
+        alpha = outcome.get("alpha")
+        if alpha is None:
+            continue
+        by_ticker.setdefault(str(record.get("ticker", "")), []).append(float(alpha))
+
+    if by_ticker:
+        lines.extend(
+            [
+                f"## Per-ticker alpha ({primary} sessions)",
+                "",
+                "| ticker | n | avg alpha |",
+                "|---|---:|---:|",
+            ]
+        )
+        for ticker in sorted(by_ticker):
+            values = by_ticker[ticker]
+            lines.append(
+                f"| {ticker} | {len(values)} | "
+                f"{format_pct(sum(values) / len(values))} |"
+            )
+        lines.append("")
+
+    tokens = sum(int(record.get("tokens_total") or 0) for record in records)
+    cost_values = [
+        record.get("cost_usd")
+        for record in records
+        if record.get("cost_usd") is not None
+    ]
+    unpriced = sorted(
+        {
+            model
+            for record in records
+            for model in (record.get("unpriced_models") or [])
+        }
+    )
+    lines.extend(
+        [
+            "## Cost",
+            "",
+            f"- tokens: {tokens:,}",
+            f"- estimated cost: "
+            f"{'$' + format(sum(cost_values), '.4f') if cost_values else 'n/a'}",
+            f"- unpriced models: {', '.join(unpriced) if unpriced else 'none'}",
+            "",
+        ]
+    )
+
+    if errors:
+        lines.extend(["## Errors", ""])
+        for record in errors[:20]:
+            lines.append(
+                f"- {record.get('date')} {record.get('ticker')}: "
+                f"{record.get('error')}"
+            )
+        if len(errors) > 20:
+            lines.append(f"- ... {len(errors) - 20} more")
+        lines.append("")
+
+    lines.extend(
+        [
+            "## How to read this",
+            "",
+            "- `Direction accuracy` excludes Hold and counts a hit only when alpha has the "
+            "sign of the rating.",
+            "- `Signal alpha` is signed by the rating: a Sell whose stock outperforms is "
+            "negative. `Stock alpha` is unsigned and shows how the stocks themselves did.",
+            "- Confidence intervals resample **dates**, not individual decisions, because "
+            "decisions made on the same day share the market regime.",
+            "- Alpha is benchmark-relative (CSI 300); always-long is a naive baseline, "
+            "not a strategy.",
+            "- A candidate edge needs a sample outside this grid, a stable sign across "
+            "dates/regimes, and a cost-aware portfolio test before it means anything.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+__all__ = ["render_report"]

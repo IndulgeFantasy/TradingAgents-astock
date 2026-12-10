@@ -50,6 +50,7 @@
 - `tradingagents/contracts/limits.py` - 工程边界单一来源（上下文估算/证据长度/限流/递归/LLM 超时）
 - `tradingagents/contracts/tools.py` - `Provenance` / `ToolResult`（content_and_artifact）
 - `tradingagents/compute/` - 纯计算（K线形态 / Decimal 验算 / CYQ），不依赖 agents/dataflows
+- `tradingagents/evaluation/` + `scripts/evaluate_signals.py` - Phase 0 信号评估
 - `tradingagents/config/paths.py` - `Paths` / `resolve_paths()`，所有应用文件一次解析
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
@@ -85,6 +86,24 @@
 停牌按窗口内最后收盘标记，窗口按个股最后收盘裁剪；分析日与首个共同交易日相隔超过 15 天
 视为暂无数据、下次运行重试。⚠️ **不要按个股/基准各自 K 线行号偏移**——停牌会让两边
 窗口错位，alpha 不可比。
+
+### 信号评估（Phase 0，v0.5.23）
+`tradingagents/evaluation/` + `scripts/evaluate_signals.py`：
+- `--from-logs` 零 LLM 评分已保存的 `full_states_log_*.json`；`--plan` 只打印网格/
+  成本；`--run` 跑精简管线（默认 market/fundamentals/news，1 轮辩论、1 轮风控）。
+- 前向收益用沪深300交易日历，支持 5/20/60 sessions；停牌/数据不足标记为 None，
+  **不填 0**；`signal alpha` 按评级方向取符号（Sell 的股票跑赢记为负）。
+- 统计：按**日期**做 cluster bootstrap；always-long / 20d momentum 基线；
+  `negative_edge` 表示跟随信号的 alpha 置信区间显著低于 0。
+- 价格源 `auto` 先 playwright_service，失败回退 Sina HTTP（指数用 `sh` 前缀）；
+  `--refresh-prices` 强制刷新。
+- 成本：`--max-runs`（默认 8）、`--token-budget`、`--cost-budget`、
+  `--max-total-cost`（需 `--pricing`）。
+⚠️ 这是 point-in-time 信号评估，不是回测；没有交易成本/滑点/仓位/T+1。
+首评（2026-12-10，86 条已保存报告，2026-07..09）：5/20/60d 方向正确率
+31.3%/19.4%/27.0%，signal alpha -2.0%/-4.0%/-7.6%，三个 horizon 均
+`negative_edge`；样本为单边上涨期的旧版本报告，不能外推。详见
+`docs/phase0-evaluation.md`。
 
 ## 已知问题与注意事项
 
@@ -330,8 +349,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-911 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 906 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+928 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 923 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**
