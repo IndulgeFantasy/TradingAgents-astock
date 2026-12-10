@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **856 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 851 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **888 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 883 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -155,7 +155,16 @@ Breaking changes within the 0.x line are called out explicitly.
   `classify_error()`：`route_to_vendor` 只在“源暂时答不了”（未配置/被拒/配额/限流/
   传输失败/不支持）时换源；`no_data` 是市场事实、`invalid` 是请求问题，两者都停止换源；
   空字符串/`None` 视为成功的空结果，不会扩散到所有数据源。
-- 快速全量测试更新为 **870 passed / 39 skipped**（服务正常时预期 875 passed / 34 skipped）。
+### P1 正确性与预算：后验收益按基准日历、时间预算留收尾
+
+- `graph/returns.py` 的后验收益改用沪深300交易日历对齐：入场是分析日或之后第一个
+  个股也交易的基准交易日，退出是其后 `holding_days` 个基准交易日；个股停牌按窗口内
+  最后收盘标记，窗口按个股最后收盘裁剪，不再按各自 K 线行号偏移。分析日与首个共同
+  交易日相隔超过 15 天视为暂无数据，下次运行重试。
+- `run_budget` 给 `analysis_timeout` 增加收尾保留：`reserve_seconds =
+  min(120, timeout * 0.25)`，到达研究截止即停止开新工具轮并写部分报告，硬墙仍是
+  `timeout`；旧 checkpoint 缺 `reserve_seconds` 时自动补算。`time_expired` 是硬墙，
+  新增 `research_time_expired` 是研究截止。
 
 ## [0.5.22] — 2026-10-31
 

@@ -26,6 +26,11 @@ MIN_TRUNCATED_CHARS = 240
 # A normal analyst run: one round is one assistant message carrying tool calls.
 DEFAULT_MAX_TOOL_ROUNDS = 8
 
+# Of a wall-clock analysis budget, what is kept for writing the final report:
+# the smaller of this many seconds and this share of the budget.
+ANALYSIS_RESERVE_SECONDS = 120
+ANALYSIS_RESERVE_SHARE = 0.25
+
 # Evidence ledger: the most characters of one tool result kept for audit.
 EVIDENCE_MAX_CONTENT_CHARS = 200_000
 

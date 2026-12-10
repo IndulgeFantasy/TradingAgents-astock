@@ -1,5 +1,17 @@
 """Post-decision return lookup used by memory reflection.
 
+The benchmark (``000300``) defines the trading calendar.  Entry is the first
+benchmark session on or after the analysis date on which the stock also traded;
+exit is ``holding_days`` benchmark sessions later.  A stock suspended inside
+the window is marked at its last close at or before the exit, so the stock and
+the benchmark always cover the same calendar window.  If the stock stops
+trading before the window ends, the window is trimmed to its last close and the
+shorter holding period is reported.
+
+A gap of more than 15 days between the analysis date and the first common
+session is treated as missing data (too recent, wrong code or a long
+suspension) and retried on a later run.
+
 Kept outside ``trading_graph`` so the graph class is not responsible for the
 playwright client details.  The method delegates here for compatibility with
 existing callers/tests.
@@ -15,20 +27,42 @@ from tradingagents.dataflows.utils import safe_ticker_component
 
 logger = logging.getLogger(__name__)
 
+_BENCHMARK = "000300"
+_MAX_ENTRY_GAP_DAYS = 15
+
+
+def _bars_by_date(klines) -> dict[str, dict]:
+    """Index a K-line series by its date, ignoring malformed rows."""
+    return {
+        str(bar["date"]): bar
+        for bar in klines or []
+        if isinstance(bar, dict) and bar.get("date")
+    }
+
+
+def _first_on_or_after(dates: list[str], target: str) -> Optional[int]:
+    for index, day in enumerate(dates):
+        if day >= target:
+            return index
+    return None
+
+
+def _close(bar: dict) -> float:
+    return float(bar["close"])
+
 
 def fetch_returns(
     ticker: str, trade_date: str, holding_days: int = 5
 ) -> Tuple[Optional[float], Optional[float], Optional[int]]:
-    """Fetch raw and alpha return for ticker over holding_days from trade_date.
+    """Fetch raw and alpha return for ``ticker`` over ``holding_days`` sessions.
 
     Uses the playwright_service browser channel (Eastmoney pages) for K-line
     data instead of direct HTTP, because Eastmoney push2his rejects direct
     requests from non-browser clients (RemoteDisconnected).  The same channel
-    powers the get_stock_kline_full agent tool.
+    powers the ``get_stock_kline_full`` agent tool.
 
-    Returns (raw_return, alpha_return, actual_holding_days) or
-    (None, None, None) if price data is unavailable (too recent, delisted,
-    or network error).
+    Returns ``(raw_return, alpha_return, actual_holding_days)`` or
+    ``(None, None, None)`` if the observation cannot be settled yet.
     """
     try:
         from tradingagents.agents.utils import playwright_tools
@@ -37,7 +71,7 @@ def fetch_returns(
         if not code or len(code) != 6:
             return None, None, None
 
-        # 北交所（4/8开头）在部分行情源下数据不完整：提前警告，仍尝试获取
+        # 北交所代码在数据源里可能不完整，后验收益不可靠；不阻断，只告警。
         if code.startswith(("4", "8")):
             logger.warning(
                 "Cannot reliably resolve outcome for %s: %s is a Beijing Stock "
@@ -46,14 +80,12 @@ def fetch_returns(
                 ticker, code,
             )
 
-        # holding_days 按交易日计；+15 条 buffer 应对节假日/停牌。
-        # 为覆盖最近约 1 年内任意 trade_date，至少拉 250 条。
+        # holding_days 按交易日计；+15 天 buffer 应对周末/节假日，至少取约 250 天。
         fetch_count = max(holding_days + 15, 250)
 
         client = playwright_tools._get_client()
-        # 个股与沪深300基准均走 playwright_service（浏览器通道，规避东财 push2his 直连风控）
         stock_res = client.stock_kline_full(code, fetch_count)
-        bench_res = client.stock_kline_full("000300", fetch_count)
+        bench_res = client.stock_kline_full(_BENCHMARK, fetch_count)
 
         if not stock_res.get("success") or not bench_res.get("success"):
             err = stock_res.get("error") or bench_res.get("error") or "unknown"
@@ -63,55 +95,66 @@ def fetch_returns(
             )
             return None, None, None
 
-        stock_klines = stock_res.get("data", []) or []
-        bench_klines = bench_res.get("data", []) or []
+        stock_by_date = _bars_by_date(stock_res.get("data", []))
+        bench_by_date = _bars_by_date(bench_res.get("data", []))
+        if not stock_by_date or not bench_by_date:
+            return None, None, None
 
-        if not stock_klines or not bench_klines:
+        # The benchmark's sessions are the calendar both series are read on.
+        bench_days = sorted(bench_by_date)
+        start_index = _first_on_or_after(bench_days, trade_date)
+        if start_index is None:
+            return None, None, None
+
+        # A stock suspended on the analysis date enters when it trades again;
+        # it is not compared against a later benchmark row by itself.
+        entry_index = None
+        for index in range(start_index, len(bench_days)):
+            if bench_days[index] in stock_by_date:
+                entry_index = index
+                break
+        if entry_index is None:
             return None, None, None
 
         start_dt = datetime.strptime(trade_date, "%Y-%m-%d")
-
-        def _find_closest(klines, target_date):
-            """Find index of the first K-line on or after target_date."""
-            for i, k in enumerate(klines):
-                if k["date"] >= target_date:
-                    return i
-            return None
-
-        stock_idx = _find_closest(stock_klines, trade_date)
-        bench_idx = _find_closest(bench_klines, trade_date)
-
-        if stock_idx is None or bench_idx is None:
+        entry_day = bench_days[entry_index]
+        if (datetime.strptime(entry_day, "%Y-%m-%d") - start_dt).days > _MAX_ENTRY_GAP_DAYS:
+            logger.info(
+                "Outcome for %s on %s is not readable yet: first common session is %s",
+                ticker, trade_date, entry_day,
+            )
             return None, None, None
 
-        # 守卫：数据窗口不够老 —— 当 trade_date 早于 K 线起点（或个股长期
-        # 停牌）时，_find_closest 会退化为 index 0，导致从错误起点计算收益。
-        # 允许 ≤15 个自然日的宽容（周末+节假日），超过则视为数据不足。
-        for klines, idx in ((stock_klines, stock_idx), (bench_klines, bench_idx)):
-            gap_days = (datetime.strptime(klines[idx]["date"], "%Y-%m-%d") - start_dt).days
-            if gap_days > 15:
-                return None, None, None
-
-        # 宽容模式：个股/基准可用天数取最小，数据略不足时也返回部分持有期结果
-        stock_available = len(stock_klines) - stock_idx - 1
-        bench_available = len(bench_klines) - bench_idx - 1
-        actual_days = min(holding_days, stock_available, bench_available)
-
-        if actual_days < 1:
-            # 连 1 个交易日的数据都不够（如 trade_date 就是最近交易日），下次再试
+        window = bench_days[entry_index: entry_index + holding_days + 1]
+        stock_days = [day for day in window if day in stock_by_date]
+        if len(stock_days) < 2:
+            # Only the entry close (or nothing) is available: not enough for
+            # an observation, so retry on a later run.
             return None, None, None
 
-        stock_start_price = stock_klines[stock_idx]["close"]
-        stock_end_price = stock_klines[stock_idx + actual_days]["close"]
-        bench_start_price = bench_klines[bench_idx]["close"]
-        bench_end_price = bench_klines[bench_idx + actual_days]["close"]
+        # Trim to the stock's last close inside the window.  This keeps the
+        # benchmark exit on the same date and reports a shorter holding period
+        # when the stock stops trading before the window ends.
+        exit_day = stock_days[-1]
+        if exit_day != window[-1]:
+            window = window[: window.index(exit_day) + 1]
+            logger.info(
+                "Outcome for %s on %s settled over %d session(s): stock last close %s",
+                ticker, trade_date, len(window) - 1, exit_day,
+            )
 
-        if stock_start_price <= 0 or bench_start_price <= 0:
+        stock_entry = _close(stock_by_date[window[0]])
+        stock_exit = _close(stock_by_date[window[-1]])
+        bench_entry = _close(bench_by_date[window[0]])
+        bench_exit = _close(bench_by_date[window[-1]])
+
+        if stock_entry <= 0 or stock_exit <= 0 or bench_entry <= 0 or bench_exit <= 0:
             return None, None, None
 
-        raw = float((stock_end_price - stock_start_price) / stock_start_price)
-        bench_ret = float((bench_end_price - bench_start_price) / bench_start_price)
+        raw = float((stock_exit - stock_entry) / stock_entry)
+        bench_ret = float((bench_exit - bench_entry) / bench_entry)
         alpha = raw - bench_ret
+        actual_days = len(window) - 1
 
         return raw, alpha, actual_days
 

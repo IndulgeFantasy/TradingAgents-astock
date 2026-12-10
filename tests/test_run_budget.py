@@ -18,6 +18,9 @@ from tradingagents.agents.utils.run_budget import (
     force_partial_report,
     mark_budget_limit,
     new_analysis_budget,
+    partial_report_notice,
+    research_time_expired,
+    run_budget_exhausted,
     time_expired,
 )
 
@@ -72,6 +75,42 @@ def test_time_expiry():
     assert time_expired(budget) is True
     budget["started_at"] = time.time()
     assert time_expired(budget) is False
+
+
+def test_time_reserve_is_a_quarter_capped_at_two_minutes():
+    assert new_analysis_budget({})["reserve_seconds"] is None
+    assert new_analysis_budget({"analysis_timeout": 90})["reserve_seconds"] == 22.5
+    assert new_analysis_budget({"analysis_timeout": 3_600})["reserve_seconds"] == 120
+
+
+def test_research_deadline_stops_new_work_before_the_wall():
+    budget = new_analysis_budget({"analysis_timeout": 100})
+    budget["started_at"] = time.time() - 80  # research deadline is 75s
+
+    assert research_time_expired(budget) is True
+    assert time_expired(budget) is False
+    assert budget_exhausted_reason({"analysis_budget": budget}, []) == "time"
+    assert run_budget_exhausted({"analysis_budget": budget}) is True
+
+
+def test_old_budget_without_reserve_gets_one():
+    budget = ensure_analysis_budget(
+        {
+            "analysis_budget": {
+                "timeout_seconds": 100,
+                "started_at": time.time() - 80,
+            }
+        }
+    )
+    assert budget["reserve_seconds"] == 25
+    assert research_time_expired(budget) is True
+
+
+def test_time_partial_report_notice_names_the_reserve():
+    budget = new_analysis_budget({"analysis_timeout": 100})
+    notice = partial_report_notice("time", budget)
+    assert "收尾" in notice
+    assert "25" in notice
 
 
 def test_budget_exhausted_reason_prefers_time():

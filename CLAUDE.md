@@ -17,7 +17,7 @@
 | mootdx | TCP 7709 | OHLCV K线、财务快照、F10 文本 |
 | 腾讯财经 | HTTP (qt.gtimg.cn) | PE/PB/市值/换手率 |
 | 东方财富 datacenter | HTTP (datacenter-web) | 龙虎榜、限售解禁、板块行情 |
-| 东方财富 push2/push2his | HTTP (push2.eastmoney) | 实时行情、个股信息、板块列表、资金流(分钟+日级)、筹码分布(CYQ)、后验收益 |
+| 东方财富 push2/push2his | HTTP (push2.eastmoney) | 实时行情、个股信息、板块列表、资金流(分钟+日级)、筹码分布(CYQ) |
 | 东方财富 push2ex | HTTP (push2ex.eastmoney) | 涨停池/连板梯队 |
 | 东方财富 np-weblist | HTTP | 滚动新闻 |
 | 新浪财经 | HTTP (money.finance.sina) | K线历史、财报三表 |
@@ -78,7 +78,11 @@
 用户/LLM 输入 -> `safe_ticker_component` 检测中文 -> `resolve_ticker()` -> `_build_name_code_map()`（mootdx 全市场映射，缓存）-> 返回 6 位代码
 
 ### 后验反思闭环
-`_fetch_returns()` 使用东财 push2his HTTP API（而非 yfinance）获取个股和沪深300基准收益率，国内网络可靠可用。
+`_fetch_returns()` 走 playwright_service 的 K 线通道（东财页面），以沪深300为交易日历：
+入场=分析日或之后第一个个股也交易的基准交易日，退出=其后 `holding_days` 个基准交易日；
+停牌按窗口内最后收盘标记，窗口按个股最后收盘裁剪；分析日与首个共同交易日相隔超过 15 天
+视为暂无数据、下次运行重试。⚠️ **不要按个股/基准各自 K 线行号偏移**——停牌会让两边
+窗口错位，alpha 不可比。
 
 ## 已知问题与注意事项
 
@@ -97,7 +101,7 @@ v0.2.5 起完全移除 akshare 依赖，所有数据通过直连 HTTP API 或 pl
 `a_stock.py` 里所有指向 `eastmoney.com` 的请求统一走节流入口 `_em_get()`：`threading.Lock` 保护模块级时间戳串行限流（默认间隔 `EM_MIN_INTERVAL=1.0s`）+ 0.1~0.5s 随机抖动 + 复用 `requests.Session`（Keep-Alive）+ 默认 UA。Web UI 多 analyst 并发安全。批量场景可设 `EM_MIN_INTERVAL=1.5~2` 降速。
 
 ### yfinance 依赖（v0.2.19 移除顶层 import）
-`trading_graph.py` 不再顶层 `import yfinance`。后验收益获取改用东财 push2his HTTP API。`main.py` 默认配置改为 `a_stock` vendor。yfinance 仍作为可选 vendor 保留在 `interface.py` 中。
+`trading_graph.py` 不再顶层 `import yfinance`。后验收益改走 playwright_service K 线通道（不依赖 yfinance）。`main.py` 默认配置改为 `a_stock` vendor。yfinance 仍作为可选 vendor 保留在 `interface.py` 中。
 
 ### 未来函数防护（v0.5.1 新增，改数据层必读）
 历史日期上跑分析时，数据层**不得**把"今天"的数据当成分析日当天的事实——报告里完全
@@ -233,9 +237,13 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 分析预算与部分报告（v0.5.23）
 `tradingagents/agents/utils/run_budget.py` + `AgentState.analysis_budget` 实现运行级预算：
 `max_analyst_tool_rounds`（默认 8）按「带 tool_calls 的 assistant 消息」计轮，
-`analysis_timeout`（秒，None 关闭）从 `prepare_graph_run` 开始计时。超限时分析师走
-`force_partial_report`：不再 bind tools，基于已有数据写部分报告，报告头带
+`analysis_timeout`（秒，None 关闭）从 `prepare_graph_run` 开始计时，并分两段：
+`reserve_seconds = min(120, timeout * 0.25)` 留给最终报告；到达研究截止
+（`timeout - reserve`）后停止开新工具轮/辩论，写部分报告，硬墙仍是 `timeout`。
+超限时分析师走 `force_partial_report`：不再 bind tools，基于已有数据写部分报告，报告头带
 `> ⚠️ 分析预算已用尽`；时间超限后辩论直接跳到 judge，PM 最终决策追加预算告警。
+`time_expired` 是硬墙，`research_time_expired` 是研究截止——**不要用硬墙做开新研究的判据**，
+否则最终报告会被截断。
 ⚠️ **别把轮数改成按工具调用数计**——一次并行 7 个工具会被误判超限。
 ⚠️ **别在 `force_partial_report` 里 bind_tools**——模型可能继续要工具，等于预算没停。
 
@@ -289,8 +297,8 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-875 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 870 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+888 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 883 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

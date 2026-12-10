@@ -5,6 +5,11 @@ single call inside the model window.  This module handles the other failure
 mode: a run that keeps researching until the graph's recursion limit (or the
 user's patience) runs out, then fails without a report.
 
+A wall-clock budget is split into a research window and a reserve: new work
+stops when only the reserve is left, and the final no-tools report is written
+inside it.  ``time_expired`` is the hard wall; ``research_time_expired`` is the
+planning deadline that leaves the reserve.
+
 The budget lives in ``AgentState["analysis_budget"]`` so it is per-run and does
 not leak between concurrent Web sessions.  Analysts check it before binding
 tools; when it is exhausted they make one no-tools call and write a report
@@ -19,7 +24,11 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from tradingagents.contracts.limits import DEFAULT_MAX_TOOL_ROUNDS
+from tradingagents.contracts.limits import (
+    ANALYSIS_RESERVE_SECONDS,
+    ANALYSIS_RESERVE_SHARE,
+    DEFAULT_MAX_TOOL_ROUNDS,
+)
 
 # A round is one assistant message carrying tool calls.  A round may contain
 # several parallel tool calls; counting rounds (not calls) keeps a normal
@@ -55,12 +64,23 @@ def _positive_int(value: Any, default: int) -> int:
     return number if number > 0 else default
 
 
+def _time_reserve(timeout: float | None) -> float | None:
+    """Seconds kept back from ``timeout`` for the final report."""
+    if timeout is None:
+        return None
+    return min(ANALYSIS_RESERVE_SECONDS, timeout * ANALYSIS_RESERVE_SHARE)
+
+
 def new_analysis_budget(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Create the per-run budget stored in ``AgentState``."""
     config = config or {}
+    timeout = _positive_number(config.get("analysis_timeout"))
     return {
         "started_at": time.time(),
-        "timeout_seconds": _positive_number(config.get("analysis_timeout")),
+        "timeout_seconds": timeout,
+        # Research stops when only this reserve is left; the final no-tools
+        # report call runs inside it.
+        "reserve_seconds": _time_reserve(timeout),
         "max_tool_rounds": _positive_int(
             config.get("max_analyst_tool_rounds"), DEFAULT_MAX_TOOL_ROUNDS
         ),
@@ -80,6 +100,10 @@ def ensure_analysis_budget(state: dict[str, Any] | None) -> dict[str, Any]:
     budget = dict((state or {}).get("analysis_budget") or {})
     budget.setdefault("started_at", time.time())
     budget.setdefault("timeout_seconds", None)
+    budget.setdefault(
+        "reserve_seconds",
+        _time_reserve(_positive_number(budget.get("timeout_seconds"))),
+    )
     budget.setdefault("max_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
     budget.setdefault("token_budget", None)
     budget.setdefault("cost_budget_usd", None)
@@ -92,19 +116,43 @@ def reason_label(reason: str) -> str:
     return _REASON_LABELS.get(reason, reason)
 
 
-def time_expired(budget: dict[str, Any]) -> bool:
-    timeout = _positive_number(budget.get("timeout_seconds"))
+def _elapsed_seconds(budget: dict[str, Any]) -> float | None:
     started_at = budget.get("started_at")
-    if timeout is None or started_at is None:
-        return False
+    if started_at is None:
+        return None
     try:
-        elapsed = time.time() - float(started_at)
+        return time.time() - float(started_at)
     except (TypeError, ValueError):
+        return None
+
+
+def time_expired(budget: dict[str, Any]) -> bool:
+    """True at the hard wall (``timeout_seconds``)."""
+    timeout = _positive_number(budget.get("timeout_seconds"))
+    elapsed = _elapsed_seconds(budget)
+    if timeout is None or elapsed is None:
         return False
     return elapsed >= timeout
 
 
+def research_time_expired(budget: dict[str, Any]) -> bool:
+    """True when only the final-report reserve is left.
+
+    ``time_expired`` is the wall; this is the planning deadline.  Analysts and
+    debates stop starting new work here, so the report call runs inside the
+    reserve instead of being cut off at the wall.
+    """
+    timeout = _positive_number(budget.get("timeout_seconds"))
+    elapsed = _elapsed_seconds(budget)
+    if timeout is None or elapsed is None:
+        return False
+    reserve = _positive_number(budget.get("reserve_seconds")) or 0.0
+    deadline = max(0.0, timeout - min(reserve, timeout))
+    return elapsed >= deadline
+
+
 def time_budget_expired(state: dict[str, Any] | None) -> bool:
+    """True at the hard wall, for callers that must stop immediately."""
     return time_expired(ensure_analysis_budget(state))
 
 
@@ -120,7 +168,7 @@ def _run_usage_limit_hit(state: dict[str, Any] | None, reason: str) -> bool:
 def run_budget_exhausted(state: dict[str, Any] | None) -> bool:
     """True when time, token or cost budget says no new research should start."""
     return (
-        time_budget_expired(state)
+        research_time_expired(ensure_analysis_budget(state))
         or _run_usage_limit_hit(state, "tokens")
         or _run_usage_limit_hit(state, "cost")
     )
@@ -145,7 +193,7 @@ def budget_exhausted_reason(
 ) -> str | None:
     """Return ``"time"``, ``"steps"``, or ``None``."""
     budget = ensure_analysis_budget(state)
-    if time_expired(budget):
+    if research_time_expired(budget):
         return "time"
     if _run_usage_limit_hit(state, "tokens"):
         return "tokens"
@@ -165,7 +213,10 @@ def mark_budget_limit(budget: dict[str, Any], reason: str) -> dict[str, Any]:
         hits.append(reason)
         updated["limits_hit"] = hits
         notes = list(updated.get("notes") or [])
-        notes.append(f"{reason_label(reason)}已用尽，后续报告为部分报告。")
+        if reason == "time":
+            notes.append("时间预算已进入收尾阶段，后续报告为部分报告。")
+        else:
+            notes.append(f"{reason_label(reason)}已用尽，后续报告为部分报告。")
         updated["notes"] = notes
     return updated
 
@@ -179,7 +230,14 @@ def partial_report_notice(reason: str, budget: dict[str, Any]) -> str:
     elif reason == "cost":
         detail = "本次分析的累计成本预算已用尽"
     else:
-        detail = "本次分析的时间预算已用尽"
+        reserve = _positive_number(budget.get("reserve_seconds"))
+        if reserve:
+            detail = (
+                "本次分析的时间预算已进入收尾阶段"
+                f"（已为最终报告保留约 {int(reserve)} 秒）"
+            )
+        else:
+            detail = "本次分析的时间预算已用尽"
     return (
         "\n\n[系统提示] "
         f"{detail}。请立即停止调用任何工具，仅基于以上已经获取到的数据，"
