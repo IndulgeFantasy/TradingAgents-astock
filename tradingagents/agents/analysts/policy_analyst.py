@@ -27,7 +27,9 @@ def create_policy_analyst(llm):
                 "policy",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("policy")
+            + get_analyst_prompt_suffix(
+                "policy", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

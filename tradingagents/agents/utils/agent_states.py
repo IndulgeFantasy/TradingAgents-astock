@@ -82,3 +82,4 @@ class AgentState(MessagesState):
     ]
     final_trade_decision: Annotated[str, "Final decision made by the Risk Analysts"]
     past_context: Annotated[str, "Memory log context injected at run start (same-ticker decisions + cross-ticker lessons)"]
+    memory_context: Annotated[str, "Compact point-in-time memory for analysts/debate (not the PM's full context)"]

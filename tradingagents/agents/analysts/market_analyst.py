@@ -28,7 +28,9 @@ def create_market_analyst(llm):
                 "market",
                 values={"current_date": current_date, "lookback": lookback, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("market")
+            + get_analyst_prompt_suffix(
+                "market", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

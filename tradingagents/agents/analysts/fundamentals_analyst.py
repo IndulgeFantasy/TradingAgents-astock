@@ -25,7 +25,9 @@ def create_fundamentals_analyst(llm):
                 "fundamentals",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("fundamentals")
+            + get_analyst_prompt_suffix(
+                "fundamentals", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

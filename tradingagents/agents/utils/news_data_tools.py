@@ -64,6 +64,7 @@ def get_global_news(
 @tool
 def get_company_events(
     ticker: Annotated[str, "6-digit A-stock code (e.g. 600379). Must be numeric, NOT company name"],
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析只保留该日及之前的事件"],
 ) -> str:
     """
     Retrieve company events (公司大事) from 同花顺F10 event.html.
@@ -75,10 +76,23 @@ def get_company_events(
     机构调研(机构类别+调研机构名称列表).
     Args:
         ticker (str): 6-digit A-stock code, e.g. 600379
+        curr_date (str): 分析日期 yyyy-mm-dd
     Returns:
         str: Company events report
     """
     ok, code_or_message = _validate_a_stock_code("get_company_events", ticker)
     if not ok:
         return code_or_message
+    # Only the A-share vendor understands curr_date; yfinance/alpha_vantage
+    # keep their original one-argument signature.
+    from tradingagents.dataflows.config import get_config
+
+    cfg = get_config()
+    vendor = (
+        (cfg.get("tool_vendors") or {}).get("get_company_events")
+        or (cfg.get("data_vendors") or {}).get("news_data")
+        or "a_stock"
+    )
+    if str(vendor).strip().lower() == "a_stock":
+        return route_to_vendor("get_company_events", code_or_message, curr_date)
     return route_to_vendor("get_company_events", code_or_message)

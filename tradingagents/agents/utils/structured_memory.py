@@ -357,6 +357,7 @@ class StructuredMemoryLog:
         as_of: str | None = None,
         n_same: int = 5,
         n_cross: int = 3,
+        max_chars: int | None = None,
     ) -> str:
         """Render point-in-time memory for one ticker.
 
@@ -427,8 +428,11 @@ class StructuredMemoryLog:
                         f"as of {decision.get('effective')}: {_clip(lesson.get('text'), 500)}"
                     )
         text = "\n".join(lines).strip()
-        if len(text) > self.recall_chars:
-            text = text[: self.recall_chars - 1].rstrip() + "…"
+        limit = self.recall_chars
+        if max_chars is not None:
+            limit = min(limit, max(500, int(max_chars)))
+        if len(text) > limit:
+            text = text[: limit - 1].rstrip() + "…"
         return text
 
     def _format_decision(

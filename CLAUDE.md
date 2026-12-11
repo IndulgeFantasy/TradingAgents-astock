@@ -159,6 +159,14 @@ playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
 - **只有当前快照、没有历史时点值**：`get_market_context` / `get_industry_hotmap` /
   `get_stock_levels`。历史日期直接返回 `_snapshot_notice` 并**略去数值**，不得输出当前
   价格/涨跌停/支撑压力，避免模型把它们当成分析日事实。
+- **F10 / 公司事件工具（v0.5.24）全部必填 `curr_date`**：
+  `get_company_events` / `get_stock_holder` / `get_stock_position` /
+  `get_stock_homepage` / `get_stock_dividend` / `get_stock_equity_history` /
+  `get_stock_industry_peers` / `get_stock_basic`。有日期的按
+  `date/period/announcement_date` 截断；无日期的（担保、机构调研、机构持股明细、
+  行业对标、当前估值/质押）历史分析只告警并略去数值。
+  `get_fundamentals` / `get_profit_forecast` 历史分析直接返回告警，不输出当前
+  PE/PB/市值或一致预期。
 - 新增此类工具必须沿用同一契约；能截断就截断，不能截断就告警并略去，不能收了 `curr_date` 不用。
 
 新闻类工具（2026-12-11 修复）同样必须防前视：
@@ -220,6 +228,10 @@ lesson    decision/text/resolved/recorded/model
 
 - `get_past_context(ticker, as_of=trade_date)` 按 `recorded <= as_of` 过滤决策，
   outcome/lesson 还要 `resolved <= as_of`；历史复盘不会读到之后才发生的结算。
+- PM 仍用 `past_context`（5+3）；7 个分析师、Research Manager、Bull/Bear、
+  三个风控辩手用 `memory_context`（3+2，2000 字符），由
+  `get_analyst_prompt_suffix` / `get_memory_context_block` 注入。历史复盘不回退
+  到 Markdown（它没有结算时间戳，可能含未来 outcome）。
 - 结算在 `prepare_graph_run()` 开头执行，**遍历所有 ticker**（不再只结算当前票），
   每次最多 `memory_settlements_per_run` 条、最多 `memory_lessons_per_run` 次 LLM 反思。
 - 只结算 `exit < today` 的观察；`fqt=1`，股票和基准同源，outcome 记录

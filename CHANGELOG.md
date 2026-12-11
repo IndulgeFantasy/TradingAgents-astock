@@ -24,11 +24,25 @@ Breaking changes within the 0.x line are called out explicitly.
 - 工具结果缓存键加入 `_TOOL_CACHE_VERSION`，避免评估复用旧的未复权/未截断结果。
 - `docs/phase0-evaluation.md` 标注旧 86 条与 8 次结果产生于修复前，需重跑。
 
+### 修复：F10 / 公司事件工具的历史快照前视
+
+- `get_company_events` / `get_stock_holder` / `get_stock_position` /
+  `get_stock_homepage` / `get_stock_dividend` / `get_stock_equity_history` /
+  `get_stock_industry_peers` / `get_stock_basic` 全部必填 `curr_date`。
+- 有日期的节按 `date/period/announcement_date` 截断；无日期的节（担保、机构调研、
+  机构持股明细、行业对标、当前估值/质押）历史分析只返回 `_snapshot_notice`
+  并略去数值。
+- `get_fundamentals` / `get_profit_forecast` 历史分析不再输出当前 PE/PB/市值/
+  一致预期，只返回告警和可用数据缺口说明。
+- 三个分析师提示词同步工具签名；新增 `tests/test_f10_as_of.py` 覆盖每类截断。
+
 ### 新增：结构化记忆与跨 ticker 结算
 
 - `agents/utils/structured_memory.py` 在 Markdown 记忆旁维护
   `decisions / outcomes / lessons` JSONL；`get_past_context(ticker, as_of=...)`
   按 `recorded` / `resolved` 截断，历史复盘不会读到未来决策或未来结果。
+- 记忆不再只进 PM：7 个分析师、Research Manager、Bull/Bear、三个风控辩手
+  通过 `memory_context`（3+2、2000 字符）拿到精简教训；PM 保留 5+3 完整版。
 - 结算从“只结算当前 ticker”改为遍历所有 ticker，每次最多
   `memory_settlements_per_run` 条、`memory_lessons_per_run` 次 LLM 反思；
   `exit >= today` 不结算，超过 `memory_give_up_days` 标记 `unsettleable`。

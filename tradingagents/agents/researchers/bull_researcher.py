@@ -1,6 +1,7 @@
 
 
 from tradingagents.agents.utils.context import compact_history
+from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.utils.prompt_safety import safety_instruction
 
 
@@ -49,7 +50,9 @@ Conversation history of the debate: {compact_history(history)}
 ⚠️ If the data quality assessment flags any report as low-confidence (grade C/D/F), reduce your reliance on that report and note the data limitation in your argument.
 
 Deliver a compelling bull argument that integrates A-share market dynamics. Refute the bear's concerns and demonstrate why the bull position holds stronger merit in the Chinese market context.
-""" + safety_instruction()
+""" + get_memory_context_block(
+            state.get("memory_context", "")
+        ) + safety_instruction()
 
         response = llm.invoke(prompt)
 

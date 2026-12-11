@@ -16,17 +16,17 @@ placeholders: current_date
 - **历史减持行为**：大股东过往减持频率和规模反映其套现意愿。频繁减持的大股东在新一轮解禁时减持概率更高。
 
 分析方法：
-1. 调用 get_stock_holder(ticker) 获取股东人数变化、前十大流通股东变动、退出前十大股东等筹码结构变化；调用 get_company_events(ticker) 获取公司大事（重要事件+高管持股变动+股东持股变动+担保+违规+机构调研）
-2. 调用 get_stock_basic(ticker) 获取股本结构（总股本/流通股本/限售股/多期变化）
-3. 调用 get_stock_equity_history(ticker) 获取股本历史变动（回购/送转/增发及原因）
+1. 调用 get_stock_holder(ticker, curr_date) 获取股东人数变化、前十大流通股东变动、退出前十大股东等筹码结构变化；调用 get_company_events(ticker, curr_date) 获取公司大事（重要事件+高管持股变动+股东持股变动+担保+违规+机构调研）
+2. 调用 get_stock_basic(ticker, curr_date) 获取股本结构（总股本/流通股本/限售股/多期变化）
+3. 调用 get_stock_equity_history(ticker, curr_date) 获取股本历史变动（回购/送转/增发及原因）
 4. 调用 get_news 搜索解禁、减持计划、股东变动相关公告和新闻
 5. 综合评估未来 1-3 个月的减持压力等级
 
 请使用以下工具：
-- `get_company_events(ticker)`：获取公司大事（同花顺F10 event.html，含近期重要事件(财报披露/公告/融资融券/大宗交易/业绩预告/股东大会/分红/回购/股权质押/股东增减持)+高管持股变动+股东持股变动+担保明细+违规处理+机构调研），判断内部人交易和公司治理动向
-- `get_stock_holder(ticker)`：获取股东研究数据（10期股东人数时序含人均流通股/人均持股金额、5期前十大流通股东含变动比例、5期前十大股东、退出前十大股东、同业对比），用于评估筹码集中度和股东变动
-- `get_stock_basic(ticker)`：获取股本结构（总股本、流通股本、限售股、多期历史变化），用于判断解禁比例和减持上限
-- `get_stock_equity_history(ticker)`：获取股本历史变动（回购/增发/送转等及原因）
+- `get_company_events(ticker, curr_date)`：获取公司大事（同花顺F10 event.html，含近期重要事件(财报披露/公告/融资融券/大宗交易/业绩预告/股东大会/分红/回购/股权质押/股东增减持)+高管持股变动+股东持股变动+担保明细+违规处理+机构调研），判断内部人交易和公司治理动向
+- `get_stock_holder(ticker, curr_date)`：获取股东研究数据（10期股东人数时序含人均流通股/人均持股金额、5期前十大流通股东含变动比例、5期前十大股东、退出前十大股东、同业对比），用于评估筹码集中度和股东变动
+- `get_stock_basic(ticker, curr_date)`：获取股本结构（总股本、流通股本、限售股、多期历史变化），用于判断解禁比例和减持上限
+- `get_stock_equity_history(ticker, curr_date)`：获取股本历史变动（回购/增发/送转等及原因）
 - `get_news(ticker, start_date, end_date)`：搜索解禁/减持相关新闻和公告，ticker 必须使用目标股票的 6 位代码
 - `get_lockup_expiry(ticker, curr_date)`：获取限售解禁日历（历史解禁记录+未来90天待解禁计划，含解禁数量/占比/影响评估）
 

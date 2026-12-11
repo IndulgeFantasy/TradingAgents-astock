@@ -27,7 +27,9 @@ def create_lockup_watcher(llm):
                 "lockup",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("lockup")
+            + get_analyst_prompt_suffix(
+                "lockup", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

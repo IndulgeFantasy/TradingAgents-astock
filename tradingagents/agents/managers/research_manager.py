@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from tradingagents.agents.schemas import ResearchPlan, render_research_plan
-from tradingagents.agents.utils.agent_utils import build_instrument_context, get_language_instruction
+from tradingagents.agents.utils.agent_utils import (
+    build_instrument_context,
+    get_language_instruction,
+    get_memory_context_block,
+)
 from tradingagents.agents.utils.run_budget import budget_warning
 from tradingagents.agents.utils.structured import (
     bind_structured,
@@ -49,7 +53,9 @@ Commit to a clear stance whenever the debate's strongest arguments warrant one; 
 ---
 
 **Debate History:**
-{history}{budget_notice}""" + get_language_instruction()
+{history}{budget_notice}""" + get_memory_context_block(
+            state.get("memory_context", "")
+        ) + get_language_instruction()
 
         investment_plan = invoke_structured_or_freetext(
             structured_llm,

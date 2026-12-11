@@ -877,6 +877,25 @@ class TradingAgentsGraph:
             return self.memory_log.get_past_context(company_name)
         return ""
 
+    def _memory_context_for(self, company_name: str, trade_date: str) -> str:
+        """Compact memory for analysts and the debate, not the PM's full context."""
+        structured = getattr(self, "structured_memory", None)
+        if isinstance(structured, StructuredMemoryLog) and structured.enabled:
+            context = structured.get_past_context(
+                company_name,
+                as_of=str(trade_date),
+                n_same=3,
+                n_cross=2,
+                max_chars=2_000,
+            )
+            if context:
+                return context
+        # Legacy Markdown has no settlement timestamp; only use it for a
+        # current/future run, never for a historical replay.
+        if str(trade_date)[:10] >= date.today().isoformat():
+            return self.memory_log.get_past_context(company_name)[:2_000]
+        return ""
+
     def propagate(self, company_name, trade_date):
         """Run the trading agents graph for a company on a specific date.
 
@@ -955,10 +974,12 @@ class TradingAgentsGraph:
                 str(self.config.get("evidence_run_id") or ""),
             )
         past_context = self._past_context_for(company_name, trade_date)
+        memory_context = self._memory_context_for(company_name, trade_date)
         init_agent_state = self.propagator.create_initial_state(
             company_name,
             trade_date,
             past_context=past_context,
+            memory_context=memory_context,
             evidence_run_id=str(self.config.get("evidence_run_id") or ""),
             analysis_budget=new_analysis_budget(self.config),
         )

@@ -20,6 +20,7 @@ class Propagator:
         company_name: str,
         trade_date: str,
         past_context: str = "",
+        memory_context: str = "",
         evidence_run_id: str = "",
         analysis_budget: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
@@ -31,6 +32,7 @@ class Propagator:
             "evidence_run_id": str(evidence_run_id or ""),
             "analysis_budget": analysis_budget or {},
             "past_context": past_context,
+            "memory_context": memory_context,
             "investment_debate_state": InvestDebateState(
                 {
                     "bull_history": "",

@@ -27,7 +27,9 @@ def create_hot_money_tracker(llm):
                 "hot_money",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("hot_money")
+            + get_analyst_prompt_suffix(
+                "hot_money", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

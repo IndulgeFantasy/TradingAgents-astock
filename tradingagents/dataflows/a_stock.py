@@ -1177,12 +1177,16 @@ def get_fundamentals(
     """Get company fundamentals from Tencent + mootdx + Eastmoney + 同花顺."""
     code = _normalize_ticker(ticker)
 
+    if _is_historical(curr_date):
+        return (
+            _snapshot_notice(curr_date, "估值与实时基本面")
+            + "\n（当前 PE/PB/市值/换手率以及基于当前一致预期的字段已略去；"
+            "历史分析请使用 `get_balance_sheet` / `get_cashflow` / "
+            "`get_income_statement` / `get_financial_quarterly` 的已截断数据。）"
+        )
+
     try:
         lines = []
-        # 腾讯行情只有"此刻"的 PE/PB/市值，拿不到历史时点值。复盘历史日期时
-        # 必须明说，否则模型会把今天的估值写成分析日当天的事实（未来函数）。
-        if _is_historical(curr_date):
-            lines.append(_snapshot_notice(curr_date, "估值与行情数据"))
 
         # --- Tencent: real-time valuation ---
         try:
@@ -2040,12 +2044,17 @@ def get_global_news(
 
 def get_company_events(
     ticker: Annotated[str, "A-stock code"],
+    curr_date: Annotated[str, "analysis date yyyy-mm-dd"],
 ) -> str:
     """Get company events (重要事件+高管持股变动+股东持股变动+担保+违规) via 同花顺F10 event.html."""
     code = _normalize_ticker(ticker)
+    try:
+        datetime.strptime(str(curr_date)[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return f"[公司大事] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
 
     try:
-        result = _company_events_playwright(code)
+        result = _company_events_playwright(code, curr_date)
         if result is not None:
             return result
     except Exception as e:
@@ -2054,10 +2063,12 @@ def get_company_events(
     return f"[公司大事] {code}: playwright_service 不可用，无法获取公司大事数据。请确保 playwright_service 已启动。"
 
 
-def _company_events_playwright(code: str):
+def _company_events_playwright(code: str, curr_date: str = None):
     """Fetch company events via playwright_service (同花顺F10 event.html).
 
-    Returns rendered string, or None on failure.
+    Returns rendered string, or None on failure.  For a historical date the
+    dated sections are cut at that day; sections without a date (guarantees,
+    research visits) are current snapshots and are omitted.
     """
     try:
         from playwright_service.client import PlaywrightClient
@@ -2078,15 +2089,52 @@ def _company_events_playwright(code: str):
     violations = data.get("violations", []) or []
     research_visits = data.get("research_visits", []) or []
 
+    historical = _is_historical(curr_date)
+    cutoff = str(curr_date or "")[:10]
+    if historical:
+        def _le(value) -> bool:
+            text = str(value or "")[:10]
+            return (
+                len(text) == 10
+                and text[4] == "-"
+                and text[7] == "-"
+                and text <= cutoff
+            )
+
+        events = [e for e in events if _le(e.get("date"))]
+        exec_changes = [c for c in exec_changes if _le(c.get("date"))]
+        shareholder_changes = [
+            c for c in shareholder_changes
+            if _le(c.get("announcement_date"))
+        ]
+        violations = [v for v in violations if _le(v.get("date"))]
+        # No as-of date in the payload: current snapshots, omitted.
+        guarantees = []
+        research_visits = []
+
+    asof_notice = ""
+    if historical:
+        asof_notice = (
+            f"# 历史分析：公司大事仅保留 {cutoff} 及之前的记录；"
+            "担保/机构调研等无日期快照已略去。\n"
+        )
     if not events and not exec_changes and not shareholder_changes and not guarantees and not violations and not research_visits:
+        if historical:
+            return (
+                f"# 公司大事: {code}\n"
+                f"{asof_notice}\n"
+                "（分析日及之前没有可确认的公司大事记录；当前快照已略去。）"
+            )
         return None
 
     lines = [
         f"# 公司大事: {code}",
         f"# 数据源: 同花顺F10 (event.html)",
         f"# 获取时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        "",
     ]
+    if asof_notice:
+        lines.append(asof_notice)
+    lines.append("")
 
     # 1. 近期重要事件
     if events:
@@ -2153,7 +2201,6 @@ def _company_events_playwright(code: str):
             lines.append(f"  {' | '.join(parts)}")
 
     # 6. 机构调研
-    research_visits = data.get("research_visits", []) or []
     if research_visits:
         lines.append(f"\n## 机构调研 ({len(research_visits)} 组)")
         for r in research_visits:
@@ -2172,6 +2219,13 @@ def get_profit_forecast(
     """Get consensus EPS forecasts with forward valuation (同花顺 direct HTTP)."""
     code = _normalize_ticker(ticker)
 
+    if _is_historical(curr_date):
+        return (
+            _snapshot_notice(curr_date, "分析师一致预期")
+            + "\n（当前一致预期、前向估值与机构评级均为此刻快照，已略去；"
+            "历史分析没有该时点的一致预期版本。）"
+        )
+
     try:
         df = _ths_eps_forecast(code)
 
@@ -2184,10 +2238,6 @@ def get_profit_forecast(
             f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
         ]
-        # 一致预期是"当前"的分析师预测，没有历史时点版本。同上，必须明说。
-        if _is_historical(curr_date):
-            lines.insert(0, _snapshot_notice(curr_date, "分析师一致预期"))
-
         eps_by_year = {}
         for _, row in df.iterrows():
             year = str(row.iloc[0]) if len(row) > 0 else ""

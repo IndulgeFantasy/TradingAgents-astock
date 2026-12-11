@@ -61,37 +61,75 @@ def _get_client():
     return _client
 
 
+def _date_le(value, cutoff: str) -> bool:
+    """True when a source date is a real YYYY-MM-DD not after ``cutoff``."""
+    text = str(value or "")[:10]
+    return (
+        len(text) == 10
+        and text[4] == "-"
+        and text[7] == "-"
+        and text <= str(cutoff)[:10]
+    )
+
+
+def _asof_notice(curr_date: str, what: str) -> str:
+    """Notice for a tool that can keep dated records as of the analysis day."""
+    cutoff = _parse_ymd(curr_date)
+    if cutoff is None or cutoff >= date.today():
+        return ""
+    return (
+        f"# 历史分析：{what}仅保留 {curr_date} 及之前的记录；"
+        "无日期的当前快照已略去。\n"
+    )
+
+
 @tool("get_stock_basic")
-def get_stock_basic(code: str) -> str:
+def get_stock_basic(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析按该日截断"],
+) -> str:
     """获取股本结构（总股本、流通股本、限售股、多期历史变化）。数据源: 同花顺F10"""
+    if _parse_ymd(curr_date) is None:
+        return f"[股本结构] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_basic(code)
         if not result.get("success"):
             return f"[股本结构] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        cutoff = str(curr_date)[:10]
+        notice = _asof_notice(curr_date, "股本结构")
         lines = [
             f"# 股本结构: {data.get('name', code)} ({code})",
             f"# 数据源: 同花顺F10",
             _data_time_line(result),
+            notice,
             "",
         ]
-        ts = data.get("总股本")
-        fs = data.get("流通股本")
-        rs = data.get("限售A股")
-        if ts:
-            lines.append(f"A股总股本: {_fmt_num(ts, '.2f')}亿")
-        if fs:
-            pct = _fmt_num(fs / ts * 100, '.1f') if ts else "N/A"
-            lines.append(f"流通A股:   {_fmt_num(fs, '.2f')}亿 ({pct})")
-        if rs:
-            lines.append(f"限售A股:   {_fmt_num(rs, '.4f')}亿")
+        has_content = False
+        if not notice:
+            ts = data.get("总股本")
+            fs = data.get("流通股本")
+            rs = data.get("限售A股")
+            if ts:
+                lines.append(f"A股总股本: {_fmt_num(ts, '.2f')}亿")
+                has_content = True
+            if fs:
+                pct = _fmt_num(fs / ts * 100, '.1f') if ts else "N/A"
+                lines.append(f"流通A股:   {_fmt_num(fs, '.2f')}亿 ({pct})")
+                has_content = True
+            if rs:
+                lines.append(f"限售A股:   {_fmt_num(rs, '.4f')}亿")
+                has_content = True
         history = data.get("shareHistory", [])
+        if notice:
+            history = [h for h in history if _date_le(h.get("date"), cutoff)]
         if history:
             sorted_hist = sorted(history, key=lambda h: h.get("date", ""))
             lines.append(f"\n多期总股本变化 ({len(sorted_hist)} 期):")
             for h in sorted_hist:
                 lines.append(f"  {h.get('date','')}: {_fmt_num(h.get('totalShares'), '.2f')}亿")
+            has_content = True
             vals = [h.get("totalShares") for h in sorted_hist if h.get("totalShares") is not None]
             if len(set(str(v) for v in vals)) > 1:
                 changes = sum(1 for i in range(1, len(vals)) if vals[i] != vals[i-1])
@@ -104,7 +142,9 @@ def get_stock_basic(code: str) -> str:
                     lines.append(f"\n趋势: 近{len(vals)}期有{changes}次变化, 股本缩减 {pct:.2f}%（回购注销可能）")
                 else:
                     lines.append(f"\n趋势: 近{len(vals)}期有{changes}次变化, 整体波动")
-        if len(lines) <= 4:
+        if notice and not has_content:
+            lines.append("分析日及之前没有可确认的股本历史；当前股本快照已略去。")
+        if not has_content and not notice:
             return f"[股本结构] {code}: 无数据"
         return "\n".join(lines)
     except Exception as e:
@@ -112,14 +152,28 @@ def get_stock_basic(code: str) -> str:
 
 
 @tool("get_stock_homepage")
-def get_stock_homepage(code: str) -> str:
+def get_stock_homepage(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析略去当前估值快照"],
+) -> str:
     """获取同花顺F10首页综合信息（PE/PB/总市值/质押比例/大盘股分类）"""
+    if _parse_ymd(curr_date) is None:
+        return f"[首页] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_homepage(code)
         if not result.get("success"):
             return f"[首页] {code}: {result.get('error', '')}"
         d = result.get("data", {})
+        notice = _historical_notice(curr_date, "综合概要(PE/PB/市值/质押)")
+        if notice:
+            return (
+                f"# 综合概要: {d.get('name', code)} ({code})\n"
+                f"# 数据源: 同花顺F10\n"
+                f"{_data_time_line(result)}\n"
+                f"{notice}\n"
+                "（当前估值与质押快照已略去；历史分析请使用已截断的财报和 K 线数据。）"
+            )
         lines = [
             f"# 综合概要: {d.get('name', code)} ({code})",
             f"# 数据源: 同花顺F10",
@@ -150,8 +204,13 @@ def get_stock_homepage(code: str) -> str:
 
 
 @tool("get_stock_dividend")
-def get_stock_dividend(code: str) -> str:
+def get_stock_dividend(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析只保留该日及之前的方案"],
+) -> str:
     """获取分红融资数据（分红方案历史+分红诊断+增发/配股/增发获配明细），数据源: 同花顺F10 (astockpc #/bonus)"""
+    if _parse_ymd(curr_date) is None:
+        return f"[分红融资] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_dividend(code)
@@ -164,6 +223,59 @@ def get_stock_dividend(code: str) -> str:
             _data_time_line(result),
             "",
         ]
+
+        notice = _asof_notice(curr_date, "分红方案")
+        if notice:
+            cutoff = str(curr_date)[:10]
+            prog = data.get("programme") or {}
+            items = (((prog.get("data") or {}).get("page_result") or {}).get("data") or [])
+            kept = []
+            for it in items:
+                exd = it.get("ex_dividend_date")
+                reg = it.get("equity_registration_date")
+                report = it.get("date")
+                if _date_le(exd, cutoff):
+                    kept.append(it)
+                elif str(exd or "").strip() in ("", "--"):
+                    if _date_le(reg, cutoff):
+                        kept.append(it)
+                    elif (
+                        str(reg or "").strip() in ("", "--")
+                        and _date_le(report, cutoff)
+                    ):
+                        kept.append(it)
+            lines.append(notice)
+            if kept:
+                lines.append(f"\n## 分红方案历史 (分析日及之前，{len(kept)} 期)")
+                lines.append(f"  {'报告期':<12} {'方案':<24} {'登记日':<12} {'除息日':<12} {'总额(亿)':<10} {'支付率':<8} {'进度'}")
+                lines.append("  " + "-" * 96)
+                for it in kept[:10]:
+                    date = (it.get("date") or "")[:10]
+                    plan = (it.get("dividend_plan") or "")[:22]
+                    reg = it.get("equity_registration_date") or "--"
+                    exd = it.get("ex_dividend_date") or "--"
+                    total = it.get("stock_dividend_total")
+                    try:
+                        total_yi = f"{float(total) / 1e8:.2f}" if total else "--"
+                    except (TypeError, ValueError):
+                        total_yi = "--"
+                    pay = it.get("payment_rate")
+                    try:
+                        pay_s = f"{float(pay) * 100:.1f}%" if pay else "--"
+                    except (TypeError, ValueError):
+                        pay_s = "--"
+                    progress = it.get("progress_name") or "--"
+                    lines.append(
+                        f"  {date:<12} {plan:<24} {reg:<12} {exd:<12} "
+                        f"{total_yi:<10} {pay_s:<8} {progress}"
+                    )
+            else:
+                lines.append("分析日及之前没有可确认的分红方案。")
+            lines.append(
+                "\n（当前分红诊断、增发/配股、获配机构与累计派现快照已略去；"
+                "历史分析请使用已截断的财报和公告数据。）"
+            )
+            return "\n".join(lines)
 
         # 1. 分红方案历史
         prog = data.get("programme") or {}
@@ -268,14 +380,28 @@ def get_stock_dividend(code: str) -> str:
 
 
 @tool("get_stock_industry_peers")
-def get_stock_industry_peers(code: str) -> str:
+def get_stock_industry_peers(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析略去当前对标快照"],
+) -> str:
     """获取同行业公司财务指标对标（排名/每股收益/ROE/毛利率等）"""
+    if _parse_ymd(curr_date) is None:
+        return f"[行业对标] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_industry_peers(code)
         if not result.get("success"):
             return f"[行业对标] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        notice = _historical_notice(curr_date, "行业对标")
+        if notice:
+            return (
+                f"# 同行业对标: {data.get('industry', 'N/A')}\n"
+                f"# 数据源: 同花顺F10\n"
+                f"{_data_time_line(result)}\n"
+                f"{notice}\n"
+                "（当前行业排名与同行财务对标快照已略去；历史分析请使用已截断的财报数据。）"
+            )
         lines = [
             f"# 同行业对标: {data.get('industry', 'N/A')}",
             f"# 数据源: 同花顺F10",
@@ -296,18 +422,43 @@ def get_stock_industry_peers(code: str) -> str:
 
 
 @tool("get_stock_holder")
-def get_stock_holder(code: str) -> str:
+def get_stock_holder(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析按报告期截断"],
+) -> str:
     """获取股东研究数据（股东人数时序+前十大流通股东+前十大股东+退出股东+同业对比）"""
+    if _parse_ymd(curr_date) is None:
+        return f"[股东研究] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_holder(code)
         if not result.get("success"):
             return f"[股东研究] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        notice = _asof_notice(curr_date, "股东研究")
+        cutoff = str(curr_date)[:10]
+        if notice:
+            data["shareHolderCount"] = [
+                s for s in data.get("shareHolderCount", [])
+                if _date_le(s.get("date"), cutoff)
+            ]
+            data["top10Holders"] = [
+                t for t in data.get("top10Holders", [])
+                if _date_le(t.get("period"), cutoff)
+            ]
+            data["top10Shareholders"] = [
+                t for t in data.get("top10Shareholders", [])
+                if _date_le(t.get("period"), cutoff)
+            ]
+            # These sections carry no as-of date in the payload.
+            data["exitedFloatHolders"] = []
+            data["exitedShareholders"] = []
+            data["peerComparison"] = {}
         lines = [
             f"# 股东研究: {code}",
             f"# 数据源: 同花顺F10",
             _data_time_line(result),
+            notice,
             "",
         ]
 
@@ -398,7 +549,23 @@ def get_stock_holder(code: str) -> str:
                 for p in td[:5]:
                     lines.append(f"    {p.get('name',''):<12} 人数={p.get('count','')} 变化={p.get('change','')}")
 
-        if len(lines) <= 4:
+        has_content = any(
+            data.get(key)
+            for key in (
+                "shareHolderCount",
+                "top10Holders",
+                "top10Shareholders",
+                "exitedFloatHolders",
+                "exitedShareholders",
+            )
+        )
+        if not has_content and notice:
+            return (
+                f"# 股东研究: {code}\n"
+                f"{notice}\n"
+                "（分析日及之前没有可确认的股东数据；当前快照已略去。）"
+            )
+        if not has_content:
             return f"[股东研究] {code}: 无数据"
         return "\n".join(lines)
     except Exception as e:
@@ -406,18 +573,35 @@ def get_stock_holder(code: str) -> str:
 
 
 @tool("get_stock_equity_history")
-def get_stock_equity_history(code: str) -> str:
+def get_stock_equity_history(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析按变动日期截断"],
+) -> str:
     """获取股本历史变动（多期股本结构+历次变动原因）"""
+    if _parse_ymd(curr_date) is None:
+        return f"[股本历史] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_equity_history(code)
         if not result.get("success"):
             return f"[股本历史] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        notice = _asof_notice(curr_date, "股本历史变动")
+        cutoff = str(curr_date)[:10]
+        if notice:
+            data["shareStructure"] = [
+                s for s in data.get("shareStructure", [])
+                if _date_le(s.get("date"), cutoff)
+            ]
+            data["historicalChanges"] = [
+                h for h in data.get("historicalChanges", [])
+                if _date_le(h.get("date"), cutoff)
+            ]
         lines = [
             f"# 股本历史变动: {code}",
             f"# 数据源: 同花顺F10",
             _data_time_line(result),
+            notice,
             "",
         ]
         ss = data.get("shareStructure", [])
@@ -431,7 +615,13 @@ def get_stock_equity_history(code: str) -> str:
             lines.append(f"\n历次股本变动 ({len(hc)} 次):")
             for h in hc[:10]:
                 lines.append(f"  {h.get('date','')} {h.get('reason','')} -> 总股本={h.get('totalAfter','')}")
-        if len(lines) <= 4:
+        if not ss and not hc and notice:
+            return (
+                f"# 股本历史变动: {code}\n"
+                f"{notice}\n"
+                "（分析日及之前没有可确认的股本变动记录。）"
+            )
+        if not ss and not hc:
             return f"[股本历史] {code}: 无数据"
         return "\n".join(lines)
     except Exception as e:
@@ -439,18 +629,33 @@ def get_stock_equity_history(code: str) -> str:
 
 
 @tool("get_stock_position")
-def get_stock_position(code: str) -> str:
+def get_stock_position(
+    code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必填，历史分析按报告期截断"],
+) -> str:
     """获取主力持仓/机构持股数据（机构持股汇总5期+机构持股明细）"""
+    if _parse_ymd(curr_date) is None:
+        return f"[主力持仓] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_position(code)
         if not result.get("success"):
             return f"[主力持仓] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        notice = _asof_notice(curr_date, "机构持股")
+        cutoff = str(curr_date)[:10]
+        if notice:
+            data["institutionSummary"] = [
+                s for s in data.get("institutionSummary", [])
+                if _date_le(s.get("period"), cutoff)
+            ]
+            # The detail rows carry no report date in the payload.
+            data["institutionDetail"] = []
         lines = [
             f"# 主力持仓: {code}",
             f"# 数据源: 同花顺F10",
             _data_time_line(result),
+            notice,
             "",
         ]
         sm = data.get("institutionSummary", [])
@@ -460,6 +665,8 @@ def get_stock_position(code: str) -> str:
                 vals = [f"{s.get('period','')}={s.get('value','')}" for s in sm if s.get("label") == label]
                 if vals:
                     lines.append(f"  {label}: {' -> '.join(vals[:5])}")
+        if notice:
+            lines.append("\n（机构持股明细无报告期，历史分析已略去。）")
         dt = data.get("institutionDetail", [])
         if dt:
             lines.append(f"\n机构持股明细 ({len(dt)} 家):")
@@ -467,7 +674,13 @@ def get_stock_position(code: str) -> str:
                 change = d.get("change", "")
                 marker = "+" if "新进" in change or change.startswith("+") else ("-" if change.startswith("-") else "*")
                 lines.append(f"  {marker} {d.get('name',''):<16} 持股={d.get('shares','')} 占比={d.get('ratio','')} 增减={change}")
-        if len(lines) <= 4:
+        if not sm and not dt and notice:
+            return (
+                f"# 主力持仓: {code}\n"
+                f"{notice}\n"
+                "（分析日及之前没有可确认的机构持股报告期；当前明细已略去。）"
+            )
+        if not sm and not dt:
             return f"[主力持仓] {code}: 无数据"
         return "\n".join(lines)
     except Exception as e:

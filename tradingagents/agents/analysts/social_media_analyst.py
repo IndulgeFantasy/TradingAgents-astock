@@ -28,7 +28,9 @@ def create_social_media_analyst(llm):
                 "social",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("social")
+            + get_analyst_prompt_suffix(
+                "social", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

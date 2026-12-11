@@ -45,7 +45,9 @@ def create_news_analyst(llm):
                 "news",
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
-            + get_analyst_prompt_suffix("news")
+            + get_analyst_prompt_suffix(
+                "news", state.get("memory_context", "")
+            )
         )
 
         prompt = ChatPromptTemplate.from_messages(

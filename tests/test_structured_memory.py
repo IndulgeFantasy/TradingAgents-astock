@@ -50,6 +50,21 @@ def test_parse_pm_markdown_extracts_thesis_and_horizon():
     assert parsed["horizon"] == "3-6 months"
 
 
+def test_initial_state_and_analyst_suffix_carry_memory_context():
+    from tradingagents.agents.utils.agent_utils import get_analyst_prompt_suffix
+    from tradingagents.graph.propagation import Propagator
+
+    state = Propagator().create_initial_state(
+        "600519", "2026-01-05", memory_context="past lesson"
+    )
+    assert state["memory_context"] == "past lesson"
+
+    suffix = get_analyst_prompt_suffix("market", "past lesson")
+    assert "历史决策记忆" in suffix
+    assert "past lesson" in suffix
+    assert "不是当前证据" in suffix
+
+
 def test_reflector_settled_prompt_uses_observation_language():
     from tradingagents.graph.reflection import Reflector
 
