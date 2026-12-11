@@ -390,6 +390,16 @@ def _preserve_mootdx_bestip():
                 logger.debug("恢复 mootdx BESTIP 失败：%s", e)
 
 
+def _mootdx_disabled() -> bool:
+    """Evaluation/backtest escape hatch: fail fast instead of probing 14 servers."""
+    return os.environ.get("TRADINGAGENTS_DISABLE_MOOTDX", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _get_mootdx_client():
     """Lazy-init 健壮版 mootdx Quotes client（TCP 连接，可复用）。
 
@@ -402,6 +412,12 @@ def _get_mootdx_client():
     global _mootdx_client, _mootdx_unavailable_until
     if _mootdx_client is not None:
         return _mootdx_client
+
+    if _mootdx_disabled():
+        raise RuntimeError(
+            "mootdx disabled by TRADINGAGENTS_DISABLE_MOOTDX; "
+            "falling back to the Sina/Tencent sources"
+        )
 
     now = time.time()
     if now < _mootdx_unavailable_until:

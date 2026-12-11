@@ -51,6 +51,7 @@ class EvaluationConfig:
     tool_rounds: int = 3
     timeout_seconds: int = 300
     token_budget: int = 80_000
+    max_tokens: int | None = 32_768
     cost_budget_usd: float | None = None
     max_runs: int | None = None
     max_total_cost_usd: float | None = None
@@ -370,6 +371,7 @@ def _graph_config(config: EvaluationConfig, run_id: str) -> dict[str, Any]:
         "max_analyst_tool_rounds": config.tool_rounds,
         "analysis_timeout": config.timeout_seconds,
         "analysis_token_budget": config.token_budget,
+        "max_tokens": config.max_tokens,
         "analysis_cost_budget_usd": config.cost_budget_usd,
         "output_language": config.output_language,
         "market_lookback_days": 60,

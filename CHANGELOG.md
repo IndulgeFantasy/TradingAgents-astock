@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **934 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 929 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **939 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 934 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -236,6 +236,10 @@ Breaking changes within the 0.x line are called out explicitly.
   -3.5% / -5.0% / -11.8%，signal raw -2.3% / -3.1% / -8.3%，
   verdict 均 `insufficient_sample`。数据源故障（mootdx/push2）与输出截断使其
   不是干净样本；详见 `docs/phase0-evaluation.md`。
+- 评估提速：默认禁用 mootdx 探测（`TRADINGAGENTS_DISABLE_MOOTDX=1`）、
+  `max_tokens=32768`（避免 V4.1 的 `finish_reason=length`）、工具结果缓存
+  （`TRADINGAGENTS_TOOL_CACHE_DIR`）。实测单 run 564s，其中 LLM 调用约 528s；
+  下一阶段应减少调用次数/降低 reasoning effort。
 
 ## [0.5.22] — 2026-10-31
 

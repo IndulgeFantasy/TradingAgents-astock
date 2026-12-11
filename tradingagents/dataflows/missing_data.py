@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from functools import wraps
@@ -327,6 +328,73 @@ def cached_retry_output(
     return None
 
 
+_TOOL_CACHE_ENV = "TRADINGAGENTS_TOOL_CACHE_DIR"
+
+
+class ToolResultCache:
+    """Content-addressed cache for data tool results during an evaluation.
+
+    Keyed by tool name + normalized args, so a re-run of the same as-of
+    question does not re-fetch F10/K-line data.  It must stay opt-in (the
+    evaluation runner sets ``TRADINGAGENTS_TOOL_CACHE_DIR``); live analyses
+    need fresh data.
+    """
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+
+    @classmethod
+    def from_env(cls) -> "ToolResultCache | None":
+        raw = os.environ.get(_TOOL_CACHE_ENV, "").strip()
+        return cls(Path(raw).expanduser()) if raw else None
+
+    def _path(self, tool_name: str, args: dict[str, Any]) -> Path:
+        payload = json.dumps(
+            {"tool": tool_name, "args": args},
+            sort_keys=True,
+            ensure_ascii=False,
+            default=str,
+        )
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return self.root / f"{digest}.json"
+
+    def get(self, tool_name: str, args: dict[str, Any]) -> str | None:
+        path = self._path(tool_name, args)
+        if not path.exists():
+            return None
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        content = value.get("content")
+        return str(content) if content is not None else None
+
+    def set(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        content: Any,
+        status: str = "success",
+    ) -> None:
+        path = self._path(tool_name, args)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "tool": tool_name,
+                    "args": args,
+                    "content": "" if content is None else str(content),
+                    "status": status,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+
+
 def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str, Any], str, str]:
     state = getattr(request, "state", None) or {}
     ticker = str(state.get("company_of_interest", "")).strip().upper()
@@ -356,6 +424,35 @@ def make_tool_call_recorder(stage: str):
         ticker, trade_date, tool_name, args, tool_call_id, run_id = _request_context(
             stage, request
         )
+        tool_cache = ToolResultCache.from_env()
+
+        def _cached_response(value: Any) -> ToolMessage:
+            try:
+                record = record_tool_evidence(
+                    ticker=ticker,
+                    trade_date=trade_date,
+                    stage=stage,
+                    tool_name=tool_name,
+                    args=args,
+                    content=value,
+                    status="success",
+                    tool_call_id=tool_call_id,
+                    run_id=run_id,
+                )
+            except Exception:
+                record = None
+            content = (
+                evidence_header(record, content=str(value))
+                if record is not None
+                else str(value)
+            )
+            return ToolMessage(
+                content=content,
+                name=tool_name,
+                tool_call_id=tool_call_id,
+                status="success",
+            )
+
         cached = (
             cached_retry_output(
                 ticker=ticker,
@@ -369,31 +466,12 @@ def make_tool_call_recorder(stage: str):
             else None
         )
         if cached is not None and tool_call_id:
-            try:
-                record = record_tool_evidence(
-                    ticker=ticker,
-                    trade_date=trade_date,
-                    stage=stage,
-                    tool_name=tool_name,
-                    args=args,
-                    content=cached,
-                    status="success",
-                    tool_call_id=tool_call_id,
-                    run_id=run_id,
-                )
-            except Exception:
-                record = None
-            content = (
-                evidence_header(record, content=str(cached))
-                if record is not None
-                else cached
-            )
-            return ToolMessage(
-                content=content,
-                name=tool_name,
-                tool_call_id=tool_call_id,
-                status="success",
-            )
+            return _cached_response(cached)
+
+        if tool_call_id and tool_cache is not None:
+            cached_tool = tool_cache.get(tool_name, args)
+            if cached_tool is not None:
+                return _cached_response(cached_tool)
 
         response = execute(request)
         try:
@@ -430,6 +508,15 @@ def make_tool_call_recorder(stage: str):
                     )
                 except Exception:
                     record = None
+                if (
+                    tool_cache is not None
+                    and len(items) == 1
+                    and status == "success"
+                ):
+                    try:
+                        tool_cache.set(tool_name, args, content, status)
+                    except Exception:
+                        pass
                 updated.append(_prefix(item, record))
             return updated if isinstance(response, list) else updated[0]
         except Exception:

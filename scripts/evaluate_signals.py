@@ -16,6 +16,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from datetime import date, datetime, timedelta
@@ -81,6 +82,22 @@ def _parse_args(argv=None):
     parser.add_argument("--tool-rounds", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per run")
     parser.add_argument("--token-budget", type=int, default=80_000, help="tokens per run")
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=32_768,
+        help="per-response output limit; V4.1 supports far more than the 16384 capability floor",
+    )
+    parser.add_argument(
+        "--allow-mootdx",
+        action="store_true",
+        help="do not disable mootdx probing (evaluation defaults to disabled for speed)",
+    )
+    parser.add_argument(
+        "--no-tool-cache",
+        action="store_true",
+        help="do not reuse data tool results within this evaluation",
+    )
     parser.add_argument("--cost-budget", type=float, default=None, help="USD per run")
     parser.add_argument(
         "--max-runs",
@@ -203,6 +220,7 @@ def _config(args) -> EvaluationConfig:
         tool_rounds=args.tool_rounds,
         timeout_seconds=args.timeout,
         token_budget=args.token_budget,
+        max_tokens=args.max_tokens or None,
         cost_budget_usd=args.cost_budget,
         max_runs=None if args.max_runs == 0 else args.max_runs,
         max_total_cost_usd=args.max_total_cost,
@@ -251,7 +269,9 @@ def _plan(config: EvaluationConfig, *, from_logs: bool, args) -> None:
     print(f"  models:       {config.provider}/{config.quick_model} (deep={config.deep_model})")
     print(f"  price source: {args.price_source}")
     print(f"  per run:      timeout={config.timeout_seconds}s, tokens<={config.token_budget:,}, "
-          f"tool-rounds<={config.tool_rounds}")
+          f"tool-rounds<={config.tool_rounds}, max-tokens={config.max_tokens or 'provider default'}")
+    print(f"  mootdx:       {'enabled' if args.allow_mootdx else 'disabled (eval default)'}")
+    print(f"  tool cache:   {'off' if args.no_tool_cache else 'on'}")
     print(f"  rough calls:  ~{estimate_calls} LLM calls, ~{estimate_in:,} in / {estimate_out:,} out tokens")
     if config.pricing:
         prices = next(iter(config.pricing.values()))
@@ -275,6 +295,13 @@ def main(argv=None) -> int:
     if not args.plan and (args.run or from_logs):
         _load_env()
     config = _config(args)
+    if args.run:
+        if not args.allow_mootdx:
+            os.environ["TRADINGAGENTS_DISABLE_MOOTDX"] = "1"
+        if not args.no_tool_cache:
+            os.environ["TRADINGAGENTS_TOOL_CACHE_DIR"] = str(
+                config.output_dir / "tool_cache"
+            )
     if args.plan:
         _plan(config, from_logs=from_logs, args=args)
         return 0

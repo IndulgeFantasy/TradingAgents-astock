@@ -109,6 +109,35 @@ model: opencodego / deepseek-v4.1-flash
 “偏空”相反。说明问题不是固定看空/看多，而是**评级分布和校准都不稳定**。
 样本太小，不能外推；但“全 Overweight”本身已经是一个需要解释的信号。
 
+## 提速实测（2026-12-11）
+
+已做三项：
+
+1. **评估默认禁用 mootdx**（`TRADINGAGENTS_DISABLE_MOOTDX=1`），避免首轮探测
+   14 台 TCP 7709 服务器；`--allow-mootdx` 可恢复。
+2. **评估 `max_tokens=32768`**，避免 V4.1 在 16384 处 `finish_reason=length`；
+   全局默认仍为 16384，避免所有用户成本/延迟翻倍。V4.1 的模型上限是 384k 输出。
+3. **工具结果缓存**（`TRADINGAGENTS_TOOL_CACHE_DIR`），按 tool + args 落盘；
+   首次运行 19 条缓存，重复相同 as-of 调用直接复用。**只在评估中启用**。
+
+实测 1 次 run：
+
+```text
+wall_time         563.9s
+llm_calls         9
+avg LLM latency   58.7s
+max LLM latency   163.8s
+LLM time          ~528s（约 94%）
+evidence          19
+tokens            135,771
+cost              ~$0.0263
+```
+
+结论：**当前瓶颈是 LLM 推理延迟，不是数据源**。禁用 mootdx、缓存工具结果对总耗时
+帮助有限；下一阶段要减少节点/调用次数（例如跳过 bull/bear + 风控辩论，或只用
+market + fundamentals），或降低 reasoning effort。单纯再优化 K 线/数据抓取不会
+把 30 条样本从 5 小时降到可接受范围。
+
 ## 复现
 
 ```bash

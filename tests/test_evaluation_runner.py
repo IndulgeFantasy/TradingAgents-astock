@@ -82,6 +82,16 @@ def _config(tmp_path, **overrides):
     return base
 
 
+def test_graph_config_raises_the_output_limit(tmp_path):
+    from tradingagents.evaluation.runner import _graph_config
+
+    graph_config = _graph_config(_config(tmp_path), "run-1")
+
+    assert graph_config["max_tokens"] == 32_768
+    assert graph_config["memory_log_path"] == ""
+    assert graph_config["checkpoint_enabled"] is False
+
+
 def test_pipeline_grid_writes_records_and_report(tmp_path):
     calls = []
     result = run_evaluation(

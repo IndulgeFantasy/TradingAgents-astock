@@ -100,8 +100,13 @@
 - 价格源 `auto` 先 playwright_service，失败回退 Sina HTTP（指数用 `sh` 前缀）；
   playwright 冷启动首次请求可能失败并缓存约 15s，`PlaywrightPriceSource` 会重试一次
   （16s）；`--refresh-prices` 强制刷新。
+- 评估默认禁用 mootdx（`TRADINGAGENTS_DISABLE_MOOTDX=1`），否则首轮要探测 14 台
+  TCP 7709 服务器；默认 `max_tokens=32768`（V4.1 支持 384k 输出，全局默认仍 16384）；
+  默认启用工具结果缓存（`TRADINGAGENTS_TOOL_CACHE_DIR`），只用于 point-in-time 评估。
 - 成本：`--max-runs`（默认 8）、`--token-budget`、`--cost-budget`、
   `--max-total-cost`（需 `--pricing`）。
+⚠️ 实测单 run 564s，其中 9 次 LLM 调用平均 58.7s（合计约 528s）——**当前瓶颈是
+LLM 延迟，不是数据源**。继续提速要减少调用次数/降低 reasoning effort，而不是再优化 K 线。
 ⚠️ 这是 point-in-time 信号评估，不是回测；没有交易成本/滑点/仓位/T+1。
 首评（2026-12-11，86 条已保存报告，2026-07..09，沪深300 区间 -10.35%）：
 5/20/60d 相对方向正确率 31.3%/19.4%/27.0%，signal alpha -2.0%/-4.0%/-7.6%；
@@ -371,8 +376,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-934 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 929 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+939 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 934 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

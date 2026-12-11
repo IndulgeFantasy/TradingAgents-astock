@@ -28,6 +28,9 @@ def test_pipeline_plan_prints_grid_without_models(capsys):
     output = capsys.readouterr().out
     assert "Signal evaluation plan" in output
     assert "runs:" in output
+    assert "max-tokens=32768" in output
+    assert "mootdx:" in output
+    assert "tool cache:" in output
     assert "plan only" in output
     assert "rough cost" in output
 
