@@ -115,8 +115,9 @@ model: opencodego / deepseek-v4.1-flash
 
 1. **评估默认禁用 mootdx**（`TRADINGAGENTS_DISABLE_MOOTDX=1`），避免首轮探测
    14 台 TCP 7709 服务器；`--allow-mootdx` 可恢复。
-2. **评估 `max_tokens=32768`**，避免 V4.1 在 16384 处 `finish_reason=length`；
-   全局默认仍为 16384，避免所有用户成本/延迟翻倍。V4.1 的模型上限是 384k 输出。
+2. **V4 系列全局默认 `max_tokens=32768`**，避免 V4.1 在 16384 处
+   `finish_reason=length`；V4.1 的模型上限是 384k 输出。非 V4 模型仍用各自
+   provider/capability 默认，避免把 32k 强加给只支持 8k 的模型。
 3. **工具结果缓存**（`TRADINGAGENTS_TOOL_CACHE_DIR`），按 tool + args 落盘；
    首次运行 19 条缓存，重复相同 as-of 调用直接复用。**只在评估中启用**。
 

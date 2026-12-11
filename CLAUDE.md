@@ -101,7 +101,8 @@
   playwright 冷启动首次请求可能失败并缓存约 15s，`PlaywrightPriceSource` 会重试一次
   （16s）；`--refresh-prices` 强制刷新。
 - 评估默认禁用 mootdx（`TRADINGAGENTS_DISABLE_MOOTDX=1`），否则首轮要探测 14 台
-  TCP 7709 服务器；默认 `max_tokens=32768`（V4.1 支持 384k 输出，全局默认仍 16384）；
+  TCP 7709 服务器；V4 系列全局默认 `max_tokens=32768`（V4.1 支持 384k 输出；
+  非 V4 模型仍用各自 provider/capability 默认，不强行套 32k）；
   默认启用工具结果缓存（`TRADINGAGENTS_TOOL_CACHE_DIR`），只用于 point-in-time 评估。
 - 成本：`--max-runs`（默认 8）、`--token-budget`、`--cost-budget`、
   `--max-total-cost`（需 `--pricing`）。

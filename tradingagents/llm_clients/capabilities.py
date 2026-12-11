@@ -47,10 +47,11 @@ class ModelCapabilities:
 # 8192 是“各家 Anthropic 兼容端点普遍支持的档位”（anthropic_client.py
 # _THIRD_PARTY_DEFAULT_MAX_TOKENS = 8192，缘起 #91 “报告写到一半结束”）。
 # 但 V4 的 reasoning + 完整报告在 8192 下仍会截断，日志里已出现
-# finish_reason=length；现在默认放宽到 16384 作为起点（opencode-go 已启用
-# 流式，可缓解约 3 分钟 idle timeout，#1204）。仍仅作用于**经明确识别的
-# V4 模型**，不是全局上限；仍不够可用 TRADINGAGENTS_MAX_TOKENS=32768 覆盖。
-_DEEPSEEK_V4_DEFAULT_MAX_TOKENS = 16384
+# finish_reason=length；现在默认放宽到 32768（V4.1 的模型上限是 384k 输出，
+# opencode-go 已启用流式，可缓解约 3 分钟 idle timeout，#1204）。仍仅作用于
+# **经明确识别的 V4 模型**，不是所有 provider 的全局上限；其他模型继续用
+# 各自 capability/provider 默认，避免把 32k 强加给只支持 8k 的模型。
+_DEEPSEEK_V4_DEFAULT_MAX_TOKENS = 32768
 
 _DEEPSEEK_THINKING = ModelCapabilities(
     supports_tool_choice=False,

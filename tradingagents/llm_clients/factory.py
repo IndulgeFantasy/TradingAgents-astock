@@ -22,7 +22,7 @@ def _resolve_default_max_tokens(model: str | None = None) -> int:
 
     Precedence: explicit ``max_tokens`` kwarg (handled by ``setdefault``) >
     ``TRADINGAGENTS_MAX_TOKENS`` > model-specific capability > 32000.  The
-    model-specific value is what bounds DeepSeek V4 reasoning chains (16384);
+    model-specific value is what bounds DeepSeek V4 reasoning chains (32768);
     without consulting it here the global 32000 would silently override it.
     """
     env_mt = os.environ.get("TRADINGAGENTS_MAX_TOKENS")
