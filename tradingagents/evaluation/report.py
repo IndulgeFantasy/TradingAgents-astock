@@ -24,6 +24,19 @@ _VERDICT_TEXT = {
     ),
 }
 
+_VERDICT_TEXT_RAW = {
+    "insufficient_sample": "样本不足，任何比率都可能是噪音。",
+    "negative_edge": (
+        "跟随信号的原始收益置信区间低于 0；本次样本中信号是反向的。"
+    ),
+    "no_edge_vs_always_long": "方向正确率不高于 always-long 基线。",
+    "no_edge_detected": "未检测到原始收益置信区间高于 0 的证据。",
+    "candidate_edge": (
+        "本次样本中原始收益的 95% CI 高于 0 且方向正确率高于 0.5；"
+        "仍需样本外验证，不等于可交易策略。"
+    ),
+}
+
 
 def _row(label: str, sample: Mapping, *, rate: bool = False) -> str:
     mean = sample.get("mean")
@@ -96,14 +109,21 @@ def render_report(
                 "",
                 "| metric | value | 95% cluster-bootstrap CI | n | clusters |",
                 "|---|---:|---:|---:|---:|",
-                _row("Direction accuracy", data.get("direction") or {}, rate=True),
+                _row("Direction accuracy (vs CSI300)", data.get("direction") or {}, rate=True),
                 _row("Signal alpha (signed)", data.get("alpha") or {}),
+                _row("Direction accuracy (absolute)", data.get("direction_raw") or {}, rate=True),
+                _row("Signal raw return (signed)", data.get("raw") or {}),
                 _row("Stock alpha (directional)", data.get("stock_alpha") or {}),
-                _row("Baseline: always long", data.get("baseline_always_long") or {}, rate=True),
-                _row("Baseline: 20d momentum", data.get("baseline_momentum") or {}, rate=True),
+                _row("Stock raw return (directional)", data.get("stock_raw") or {}),
+                _row("Baseline: always long (alpha)", data.get("baseline_always_long") or {}, rate=True),
+                _row("Baseline: always long (raw)", data.get("baseline_always_long_raw") or {}, rate=True),
+                _row("Baseline: 20d momentum (alpha)", data.get("baseline_momentum") or {}, rate=True),
                 "",
-                f"**Verdict:** `{data.get('verdict', 'n/a')}` — "
+                f"**Relative verdict:** `{data.get('verdict', 'n/a')}` — "
                 f"{_VERDICT_TEXT.get(data.get('verdict'), '')}",
+                "",
+                f"**Absolute verdict:** `{data.get('verdict_raw', 'n/a')}` — "
+                f"{_VERDICT_TEXT_RAW.get(data.get('verdict_raw'), '')}",
                 "",
             ]
         )
@@ -112,18 +132,20 @@ def render_report(
         if rating_table:
             lines.extend(
                 [
-                    "| rating | n | direction | avg alpha |",
-                    "|---|---:|---:|---:|",
+                    "| rating | n | direction | avg alpha | avg raw |",
+                    "|---|---:|---:|---:|---:|",
                 ]
             )
             for rating in RATINGS:
                 row = rating_table.get(rating) or {}
                 direction = row.get("direction") or {}
                 alpha = row.get("alpha") or {}
+                raw = row.get("raw") or {}
                 lines.append(
                     f"| {rating} | {row.get('count', 0)} | "
                     f"{format_rate(direction.get('mean'))} | "
-                    f"{format_pct(alpha.get('mean'))} |"
+                    f"{format_pct(alpha.get('mean'))} | "
+                    f"{format_pct(raw.get('mean'))} |"
                 )
             lines.append("")
 
@@ -198,14 +220,17 @@ def render_report(
         [
             "## How to read this",
             "",
-            "- `Direction accuracy` excludes Hold and counts a hit only when alpha has the "
-            "sign of the rating.",
-            "- `Signal alpha` is signed by the rating: a Sell whose stock outperforms is "
-            "negative. `Stock alpha` is unsigned and shows how the stocks themselves did.",
+            "- `Direction accuracy` excludes Hold and counts a hit only when the return "
+            "has the sign of the rating.",
+            "- `Signal alpha` is signed by the rating and benchmark-relative: a Sell whose "
+            "stock outperforms CSI 300 is negative. `Signal raw return` is absolute.",
+            "- A Sell can be absolutely right and relatively wrong when the index falls "
+            "more than the stock; read both verdicts.",
+            "- `Stock alpha` / `Stock raw return` are unsigned and show how the stocks "
+            "themselves did.",
             "- Confidence intervals resample **dates**, not individual decisions, because "
             "decisions made on the same day share the market regime.",
-            "- Alpha is benchmark-relative (CSI 300); always-long is a naive baseline, "
-            "not a strategy.",
+            "- Always-long is a naive baseline, not a strategy.",
             "- A candidate edge needs a sample outside this grid, a stable sign across "
             "dates/regimes, and a cost-aware portfolio test before it means anything.",
             "",

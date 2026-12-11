@@ -136,8 +136,8 @@ Breaking changes within the 0.x line are called out explicitly.
   记录模型、输入/输出 token、延迟；`finalize_graph_run` 输出 `run_metrics`（含估算成本、
   按模型统计、证据数、工具失败率、缺失字段数、预算触发项），写入状态日志、
   `analysis.completed` 事件和 Web「运行指标」。成本需配置 `model_pricing`。
-- 全量测试基线更新为 **928 passed / 34 skipped**（playwright_service 正常时；服务不可达时
-  相关 F10 用例自动跳过，为 923 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
+- 全量测试基线更新为 **929 passed / 34 skipped**（playwright_service 正常时；服务不可达时
+  相关 F10 用例自动跳过，为 924 passed / 39 skipped；不含 `test_market_analyst_stability.py`）。
 
 ### P0 基础设施：工程常量、路径对象、数据源错误分类
 
@@ -207,12 +207,16 @@ Breaking changes within the 0.x line are called out explicitly.
   `--plan` 只打印网格/成本，`--run` 跑精简管线（默认 market/fundamentals/news，
   1 轮辩论、1 轮风控）。
 - 前向收益用沪深300交易日历，支持 5/20/60 sessions；停牌/数据不足标记为 None，
-  不填 0；`signal alpha` 按评级方向取符号；置信区间按日期做 cluster bootstrap。
-- 价格源 `auto`：playwright_service 优先，失败回退 Sina HTTP；Sina K 线支持指数前缀。
-- 首评（2026-12-10，86 条已保存报告，2026-07..09，41 个日期、22 只股票）：
-  5/20/60d 方向正确率 31.3%/19.4%/27.0%，signal alpha -2.0%/-4.0%/-7.6%，
-  三个 horizon 均 `negative_edge`。这是单边上涨期的旧版本样本，不能外推；
-  详见 `docs/phase0-evaluation.md`。
+  不填 0；`signal alpha` / `signal raw` 按评级方向取符号；按日期做 cluster bootstrap；
+  同时输出相对（alpha）与绝对（raw）两个 verdict。
+- 价格源 `auto`：playwright_service 优先，失败回退 Sina HTTP；冷启动首次请求可能
+  失败并缓存约 15s，客户端重试一次（16s）；Sina K 线支持指数前缀。
+- 首评（2026-12-11，86 条已保存报告，2026-07..09，41 个日期、22 只股票，
+  沪深300 区间 -10.35%）：5/20/60d 相对方向正确率 31.3%/19.4%/27.0%，
+  signal alpha -2.0%/-4.0%/-7.6%；绝对方向正确率 40.3%/26.9%/49.2%，
+  signal raw -1.2%/-2.7%/+1.0%。5/20d 绝对+相对均 `negative_edge`；
+  60d 相对 `negative_edge`、绝对 `no_edge_detected`。playwright 与 Sina 逐条一致；
+  旧版本报告、单一下跌 regime，不能外推。详见 `docs/phase0-evaluation.md`。
 
 ## [0.5.22] — 2026-10-31
 

@@ -201,6 +201,23 @@ def test_signed_alpha_reverses_a_wrong_sell():
     assert sell_only.mean == pytest.approx(-0.02)
 
 
+def test_absolute_and_relative_returns_can_disagree():
+    # A Sell on a stock that fell 5% while the index fell 8%: right in
+    # absolute terms, wrong relative to the benchmark.
+    record = {
+        "date": "2026-01-05",
+        "rating": "Sell",
+        "momentum_20d": -0.1,
+        "outcomes": {5: {"raw": -0.05, "alpha": 0.03}},
+    }
+
+    signed_raw = metrics.raw_sample([record], 5, signed=True)
+    signed_alpha = metrics.alpha_sample([record], 5, signed=True)
+
+    assert signed_raw.mean == pytest.approx(+0.05)
+    assert signed_alpha.mean == pytest.approx(-0.03)
+
+
 def test_rating_monotonicity_and_summary_are_serializable():
     records = []
     for rating, alpha in [

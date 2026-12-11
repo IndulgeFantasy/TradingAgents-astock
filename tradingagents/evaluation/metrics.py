@@ -95,12 +95,14 @@ def _outcome(record: Mapping, horizon: int) -> Mapping | None:
     return value if isinstance(value, Mapping) else None
 
 
-def _return(record: Mapping, horizon: int) -> float | None:
+def _return(
+    record: Mapping, horizon: int, field: str = "alpha"
+) -> float | None:
     outcome = _outcome(record, horizon)
     if outcome is None:
         return None
-    value = outcome.get("alpha")
-    if value is None:
+    value = outcome.get(field)
+    if value is None and field == "alpha":
         value = outcome.get("raw")
     try:
         return float(value) if value is not None else None
@@ -117,7 +119,7 @@ def _cluster(record: Mapping) -> str:
 
 
 def direction_pairs(
-    records: Iterable[Mapping], horizon: int
+    records: Iterable[Mapping], horizon: int, field: str = "alpha"
 ) -> tuple[list[float], list[str]]:
     """Hits (1/0) and their date clusters; Hold excluded."""
     values = []
@@ -126,22 +128,23 @@ def direction_pairs(
         direction = _rating_direction(record)
         if direction == 0:
             continue
-        alpha = _return(record, horizon)
-        if alpha is None:
+        value = _return(record, horizon, field)
+        if value is None:
             continue
-        values.append(1.0 if alpha * direction > 0 else 0.0)
+        values.append(1.0 if value * direction > 0 else 0.0)
         clusters.append(_cluster(record))
     return values, clusters
 
 
-def alpha_pairs(
+def return_pairs(
     records: Iterable[Mapping],
     horizon: int,
     *,
+    field: str = "alpha",
     directional_only: bool = True,
     signed: bool = False,
 ) -> tuple[list[float], list[str]]:
-    """Alpha values and date clusters.
+    """Returns (raw or alpha) and date clusters.
 
     ``signed=True`` multiplies by the rating direction, so a Sell whose stock
     outperforms contributes a negative signal alpha.  Hold is excluded when
@@ -153,16 +156,18 @@ def alpha_pairs(
         direction = _rating_direction(record)
         if directional_only and direction == 0:
             continue
-        alpha = _return(record, horizon)
-        if alpha is None:
+        value = _return(record, horizon, field)
+        if value is None:
             continue
-        values.append(alpha * direction if signed else alpha)
+        values.append(value * direction if signed else value)
         clusters.append(_cluster(record))
     return values, clusters
 
 
-def direction_values(records: Iterable[Mapping], horizon: int) -> list[float]:
-    return direction_pairs(records, horizon)[0]
+def direction_values(
+    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+) -> list[float]:
+    return direction_pairs(records, horizon, field)[0]
 
 
 def alpha_values(
@@ -172,13 +177,38 @@ def alpha_values(
     directional_only: bool = True,
     signed: bool = False,
 ) -> list[float]:
-    return alpha_pairs(
-        records, horizon, directional_only=directional_only, signed=signed
+    return return_pairs(
+        records,
+        horizon,
+        field="alpha",
+        directional_only=directional_only,
+        signed=signed,
     )[0]
 
 
-def direction_sample(records: Iterable[Mapping], horizon: int) -> Sample:
-    return _bootstrap(*direction_pairs(records, horizon))
+def direction_sample(
+    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+) -> Sample:
+    return _bootstrap(*direction_pairs(records, horizon, field))
+
+
+def return_sample(
+    records: Iterable[Mapping],
+    horizon: int,
+    *,
+    field: str = "alpha",
+    directional_only: bool = True,
+    signed: bool = False,
+) -> Sample:
+    return _bootstrap(
+        *return_pairs(
+            records,
+            horizon,
+            field=field,
+            directional_only=directional_only,
+            signed=signed,
+        )
+    )
 
 
 def alpha_sample(
@@ -188,43 +218,62 @@ def alpha_sample(
     directional_only: bool = True,
     signed: bool = False,
 ) -> Sample:
-    return _bootstrap(
-        *alpha_pairs(
-            records,
-            horizon,
-            directional_only=directional_only,
-            signed=signed,
-        )
+    return return_sample(
+        records,
+        horizon,
+        field="alpha",
+        directional_only=directional_only,
+        signed=signed,
     )
 
 
-def baseline_always_long(records: Iterable[Mapping], horizon: int) -> Sample:
-    """Hit rate of buying every recorded name (alpha > 0)."""
+def raw_sample(
+    records: Iterable[Mapping],
+    horizon: int,
+    *,
+    directional_only: bool = True,
+    signed: bool = False,
+) -> Sample:
+    return return_sample(
+        records,
+        horizon,
+        field="raw",
+        directional_only=directional_only,
+        signed=signed,
+    )
+
+
+def baseline_always_long(
+    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+) -> Sample:
+    """Hit rate of buying every recorded name (return > 0)."""
     values = []
     clusters = []
     for record in records:
-        alpha = _return(record, horizon)
-        if alpha is not None:
-            values.append(1.0 if alpha > 0 else 0.0)
+        value = _return(record, horizon, field)
+        if value is not None:
+            values.append(1.0 if value > 0 else 0.0)
             clusters.append(_cluster(record))
     return _bootstrap(values, clusters)
 
 
-def baseline_momentum(records: Iterable[Mapping], horizon: int) -> Sample:
+def baseline_momentum(
+    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+) -> Sample:
     """20-day momentum rule: long above zero, short below; Hold impossible."""
     values = []
     clusters = []
     for record in records:
         momentum = record.get("momentum_20d")
-        alpha = _return(record, horizon)
-        if momentum is None or alpha is None:
+        value = _return(record, horizon, field)
+        if momentum is None or value is None:
             continue
         try:
             momentum = float(momentum)
         except (TypeError, ValueError):
             continue
         direction = 1 if momentum >= 0 else -1
-        values.append(1.0 if alpha * direction > 0 else 0.0)
+        values.append(1.0 if value * direction > 0 else 0.0)
         clusters.append(_cluster(record))
     return _bootstrap(values, clusters)
 
@@ -236,10 +285,12 @@ def rating_table(records: Iterable[Mapping], horizon: int) -> dict[str, dict]:
         subset = [record for record in records if record.get("rating") == rating]
         direction = direction_sample(subset, horizon)
         alpha = alpha_sample(subset, horizon, directional_only=False)
+        raw = raw_sample(subset, horizon, directional_only=False)
         table[rating] = {
             "count": len(subset),
             "direction": direction.as_dict(),
             "alpha": alpha.as_dict(),
+            "raw": raw.as_dict(),
         }
     return table
 
@@ -300,23 +351,34 @@ def summarize(
     per_horizon = {}
     for horizon in horizons:
         alpha = alpha_sample(records, horizon, signed=True)
+        raw = raw_sample(records, horizon, signed=True)
         stock_alpha = alpha_sample(records, horizon, signed=False)
+        stock_raw = raw_sample(records, horizon, signed=False)
         alpha_all = alpha_sample(
             records, horizon, directional_only=False, signed=False
         )
         direction = direction_sample(records, horizon)
+        direction_raw = direction_sample(records, horizon, field="raw")
         baseline = baseline_always_long(records, horizon)
+        baseline_raw = baseline_always_long(records, horizon, field="raw")
         momentum = baseline_momentum(records, horizon)
+        momentum_raw = baseline_momentum(records, horizon, field="raw")
         per_horizon[int(horizon)] = {
             "alpha": alpha.as_dict(),
+            "raw": raw.as_dict(),
             "stock_alpha": stock_alpha.as_dict(),
+            "stock_raw": stock_raw.as_dict(),
             "alpha_all": alpha_all.as_dict(),
             "direction": direction.as_dict(),
+            "direction_raw": direction_raw.as_dict(),
             "baseline_always_long": baseline.as_dict(),
+            "baseline_always_long_raw": baseline_raw.as_dict(),
             "baseline_momentum": momentum.as_dict(),
+            "baseline_momentum_raw": momentum_raw.as_dict(),
             "by_rating": rating_table(records, horizon),
             "rating_monotonic": rating_monotonicity(records, horizon),
             "verdict": verdict(alpha, direction, baseline),
+            "verdict_raw": verdict(raw, direction_raw, baseline_raw),
         }
 
     resolved = sum(
@@ -356,6 +418,7 @@ __all__ = [
     "direction_pairs",
     "direction_sample",
     "direction_values",
+    "raw_sample",
     "format_pct",
     "format_rate",
     "rating_monotonicity",

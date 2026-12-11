@@ -92,18 +92,23 @@
 - `--from-logs` 零 LLM 评分已保存的 `full_states_log_*.json`；`--plan` 只打印网格/
   成本；`--run` 跑精简管线（默认 market/fundamentals/news，1 轮辩论、1 轮风控）。
 - 前向收益用沪深300交易日历，支持 5/20/60 sessions；停牌/数据不足标记为 None，
-  **不填 0**；`signal alpha` 按评级方向取符号（Sell 的股票跑赢记为负）。
+  **不填 0**；`signal alpha` / `signal raw` 都按评级方向取符号
+  （Sell 的股票跑赢/上涨记为负）。
 - 统计：按**日期**做 cluster bootstrap；always-long / 20d momentum 基线；
-  `negative_edge` 表示跟随信号的 alpha 置信区间显著低于 0。
+  同时输出相对（alpha）与绝对（raw）两个 verdict；`negative_edge` 表示对应口径的
+  收益置信区间显著低于 0。
 - 价格源 `auto` 先 playwright_service，失败回退 Sina HTTP（指数用 `sh` 前缀）；
-  `--refresh-prices` 强制刷新。
+  playwright 冷启动首次请求可能失败并缓存约 15s，`PlaywrightPriceSource` 会重试一次
+  （16s）；`--refresh-prices` 强制刷新。
 - 成本：`--max-runs`（默认 8）、`--token-budget`、`--cost-budget`、
   `--max-total-cost`（需 `--pricing`）。
 ⚠️ 这是 point-in-time 信号评估，不是回测；没有交易成本/滑点/仓位/T+1。
-首评（2026-12-10，86 条已保存报告，2026-07..09）：5/20/60d 方向正确率
-31.3%/19.4%/27.0%，signal alpha -2.0%/-4.0%/-7.6%，三个 horizon 均
-`negative_edge`；样本为单边上涨期的旧版本报告，不能外推。详见
-`docs/phase0-evaluation.md`。
+首评（2026-12-11，86 条已保存报告，2026-07..09，沪深300 区间 -10.35%）：
+5/20/60d 相对方向正确率 31.3%/19.4%/27.0%，signal alpha -2.0%/-4.0%/-7.6%；
+绝对方向正确率 40.3%/26.9%/49.2%，signal raw -1.2%/-2.7%/+1.0%。
+5/20d 绝对+相对均 `negative_edge`；60d 相对 `negative_edge`、绝对
+`no_edge_detected`。playwright_service 与 Sina 逐条一致；旧版本报告、单一下跌
+regime，不能外推。详见 `docs/phase0-evaluation.md`。
 
 ## 已知问题与注意事项
 
@@ -349,8 +354,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-928 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 923 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+929 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 924 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**

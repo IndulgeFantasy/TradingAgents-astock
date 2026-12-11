@@ -79,11 +79,32 @@ class PlaywrightPriceSource(PriceSource):
     cover the window plus its forward horizons.
     """
 
-    def __init__(self, cache_dir: Path, *, refresh: bool = False):
+    def __init__(
+        self,
+        cache_dir: Path,
+        *,
+        refresh: bool = False,
+        cold_retry_seconds: float = 16.0,
+    ):
         self.cache_dir = Path(cache_dir)
         self.refresh = refresh
+        self.cold_retry_seconds = cold_retry_seconds
+        self._cold_retry_used = False
 
     def get_bars(self, ticker: str, count: int) -> list[dict]:
+        try:
+            return self._get_bars(ticker, count)
+        except Exception:
+            # A freshly started playwright_service can miss the first page
+            # load and cache the failure for ~15s.  Retry once before letting
+            # the auto source fall back to Sina for the whole run.
+            if self._cold_retry_used:
+                raise
+            self._cold_retry_used = True
+            time.sleep(max(0.0, self.cold_retry_seconds))
+            return self._get_bars(ticker, count)
+
+    def _get_bars(self, ticker: str, count: int) -> list[dict]:
         path = self.cache_dir / f"{ticker}.json"
         if path.exists() and not self.refresh:
             try:
