@@ -371,8 +371,8 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-929 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 924 passed / 39 skipped。跳过的其余用例是没装的可选依赖
+934 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
+F10 用例自动跳过，为 929 passed / 39 skipped。跳过的其余用例是没装的可选依赖
 claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
 4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
 与提示词/数据层改动无关。出现其他 failed 就是真回归。**
