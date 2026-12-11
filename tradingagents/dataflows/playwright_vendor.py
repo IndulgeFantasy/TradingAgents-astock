@@ -86,11 +86,16 @@ def get_concept_blocks_playwright(
 
 def get_fund_flow_playwright(
     ticker: Annotated[str, "A-stock code"],
+    curr_date: Annotated[str, "Analysis date in YYYY-MM-DD format"] = None,
+    include_history: Annotated[bool, "Include daily history"] = True,
     *args,
     **kwargs,
 ) -> str:
     """资金流向分析（问财版）: 30日主力资金时间序列 + DDE散户数量 + 所属概念。"""
     try:
+        from tradingagents.dataflows.a_stock import _is_historical, _snapshot_notice
+
+        historical = bool(curr_date and _is_historical(curr_date))
         client = _get_client()
         result = client.fund_flow(ticker)
         if not result.get("success"):
@@ -98,13 +103,31 @@ def get_fund_flow_playwright(
         data = result.get("data", {})
         fund_flow = data.get("fund_flow", [])
         concepts = data.get("concepts", [])
+        dde_qty = data.get("dde_retail_quantity", [])
         stock_name = data.get("stock_name", "") or ticker
+        cutoff = str(curr_date or "")[:10]
+        if historical:
+            fund_flow = [
+                item for item in fund_flow
+                if str(item.get("date", ""))[:10] <= cutoff
+            ]
+            dde_qty = [
+                item for item in dde_qty
+                if str(item.get("date", ""))[:10] <= cutoff
+            ]
+            # Concept membership is a current snapshot with no as-of date.
+            concepts = []
 
         lines = [
             f"# 资金流向分析: {stock_name} ({ticker})",
             f"# 数据源: 同花顺问财 (playwright)",
-            "",
         ]
+        if historical:
+            lines.append(_snapshot_notice(curr_date, "资金流实时/DDE/概念快照"))
+            lines.append(
+                "（已按日期截断主力资金与 DDE 历史；当前概念归属已略去。）"
+            )
+        lines.append("")
 
         if fund_flow:
             lines.append(f"近{len(fund_flow)}日主力资金净流入 (元):")
@@ -136,7 +159,6 @@ def get_fund_flow_playwright(
         else:
             lines.append("资金流数据暂不可用")
 
-        dde_qty = data.get("dde_retail_quantity", [])
         if dde_qty:
             lines.append("")
             lines.append("【散户情绪指标】DDE散户数量变化（正=散户增加，负=散户减少）:")
@@ -189,6 +211,16 @@ def get_profit_forecast_playwright(
     注意: 签名与 a_stock 实现一致（ticker, curr_date）——经 route_to_vendor 以
     双参调用；历史日期在正文顶部加未来函数告警。
     """
+    if curr_date:
+        from tradingagents.dataflows.a_stock import _is_historical, _snapshot_notice
+
+        if _is_historical(curr_date):
+            return (
+                _snapshot_notice(curr_date, "分析师一致预期")
+                + "\n（当前 EPS/净利润一致预期、前向估值、机构评级与研报列表均为"
+                "此刻快照，已略去；历史分析没有该时点的一致预期版本。）"
+            )
+
     try:
         client = _get_client()
         result = client.eps_forecast(ticker)

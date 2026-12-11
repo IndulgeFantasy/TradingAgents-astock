@@ -3144,6 +3144,12 @@ def get_industry_comparison(
         Eastmoney gridlist#industry_board_2 page via playwright_service.
     """
     code = _normalize_ticker(ticker)
+    if _is_historical(trade_date):
+        return (
+            _snapshot_notice(trade_date, "行业横向对比")
+            + "\n（当前行业板块排名、涨跌幅、市值、换手率与涨跌家数快照已略去；"
+            "历史分析请使用已截断的财报和当日行业新闻。）"
+        )
     lines = [f"# 行业横向对比 | {code} | {trade_date}"]
 
     # 东财行业板块页面爬取 (playwright_service, 直连 HTTP 被封)

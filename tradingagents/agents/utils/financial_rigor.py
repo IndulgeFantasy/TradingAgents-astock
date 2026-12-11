@@ -27,9 +27,17 @@ logger = logging.getLogger(__name__)
 @tool("verify_stock_valuation")
 def verify_stock_valuation(
     code: Annotated[str, "A-stock code (e.g. 600519)"],
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析只返回告警并略去当前快照"],
 ) -> str:
     """验算个股估值指标（PE/PB/ROE/市值），使用精确十进制计算避免浮点误差。
     自动从 playwright_service 获取总股本/EPS/每股净资产，从腾讯行情获取实时股价后验算。"""
+    from tradingagents.dataflows.a_stock import _is_historical, _snapshot_notice
+
+    if _is_historical(curr_date):
+        return (
+            _snapshot_notice(curr_date, "估值验算(当前 PE/PB/市值/股价)")
+            + "\n（当前估值与实时股价快照已略去；历史分析请用已披露财报和 K 线自行验算。）"
+        )
     try:
         from tradingagents.agents.utils.playwright_tools import _get_client
         client = _get_client()

@@ -23,7 +23,7 @@
 - `get_stock_industry_peers(ticker, curr_date)`：获取同行业公司财务指标对标（行业排名、同行每股收益/ROE/毛利率对比）
 - `get_company_events(ticker, curr_date)`：获取公司大事（同花顺F10 event.html，含近期重要事件(财报披露/公告/融资融券/大宗交易/业绩预告/股东大会/分红/回购/股权质押/股东增减持)+高管持股变动+股东持股变动+担保明细+违规处理+机构调研），用于评估内部人交易和公司治理风险
 - `get_stock_holder(ticker, curr_date)`：获取股东研究数据（10期股东人数时序含人均流通股/人均持股金额、5期前十大流通股东含变动比例、5期前十大股东、退出前十大股东、同业对比），用于评估筹码集中度和股东变动
-- `verify_stock_valuation(code)`：使用精确十进制（Decimal）验算PE/PB/ROE，避免LLM心算浮点误差。自动从同花顺F10取数后验算
+- `verify_stock_valuation(code, curr_date)`：使用精确十进制（Decimal）验算PE/PB/ROE，避免LLM心算浮点误差；历史分析只告警并略去当前估值快照
 
 撰写详尽的基本面研究报告，给出具体数据支撑的分析结论（仅供研究参考，不构成投资建议）。报告末尾附 Markdown 表格汇总关键财务指标和估值水平。
 

@@ -12,7 +12,12 @@ import pytest
 from tradingagents.agents.utils import prompt_library
 
 ROLES = ["market", "social", "news", "fundamentals", "policy", "hot_money", "lockup"]
-GOLDEN_VALUES = {"current_date": "2026-12-08", "ticker": "600519", "lookback": 30}
+GOLDEN_VALUES = {
+    "current_date": "2026-12-08",
+    "ticker": "600519",
+    "lookback": 30,
+    "kline_days": 30,
+}
 GOLDEN_DIR = Path(__file__).parent / "golden" / "prompts"
 
 

@@ -19,14 +19,26 @@ def create_market_analyst(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
         # User-configurable analysis window (#16). None → previous default (~30).
-        lookback = get_config().get("market_lookback_days") or 30
+        try:
+            lookback = int(get_config().get("market_lookback_days") or 30)
+        except (TypeError, ValueError):
+            lookback = 30
+        lookback = max(5, lookback)
+        # 5/20-day volume needs at least 20 bars; the cumulative change follows
+        # the user's window.  Fetching max(lookback, 20) keeps both possible.
+        kline_days = max(lookback, 20)
 
         tools = list(ANALYST_TOOLSETS["market"])
 
         system_message = (
             load_prompt(
                 "market",
-                values={"current_date": current_date, "lookback": lookback, "ticker": state["company_of_interest"]},
+                values={
+                    "current_date": current_date,
+                    "lookback": lookback,
+                    "kline_days": kline_days,
+                    "ticker": state["company_of_interest"],
+                },
             )
             + get_analyst_prompt_suffix(
                 "market", state.get("memory_context", "")

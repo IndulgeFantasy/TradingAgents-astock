@@ -61,7 +61,8 @@ def test_playwright_impl_historical_date_adds_future_notice(monkeypatch):
     out = playwright_vendor.get_profit_forecast_playwright("600519", "2026-07-01")
     assert "未来函数" in out
     assert "2026-07-01" in out
-    assert "机构盈利预测" in out
+    assert "EPS一致预期" not in out
+    assert "Forward PE" not in out
 
 
 def test_playwright_impl_accepts_single_arg_for_backward_compat(monkeypatch):
