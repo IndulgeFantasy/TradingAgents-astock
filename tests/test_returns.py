@@ -142,10 +142,49 @@ def test_returns_request_forward_adjusted_bars():
     assert all(fqt == 1 for _, _, fqt in client.calls)
 
 
-def test_fetch_failure_returns_none():
-    with patch(
+def test_falls_back_to_tencent_qfq_when_playwright_fails(monkeypatch):
+    import pandas as pd
+
+    from tradingagents.dataflows import a_stock
+    from tradingagents.graph import returns
+
+    class FailingClient:
+        def stock_kline_full(self, code, days, fqt=None):
+            return {"success": False, "error": "down"}
+
+    def fake_qfq(ticker, **kwargs):
+        prices = BENCH_PRICES if ticker == BENCHMARK else [100, 101, 102, 103, 104, 106]
+        return pd.DataFrame(
+            {
+                "Date": pd.to_datetime(BENCH_DATES[: len(prices)]),
+                "Close": prices,
+            }
+        )
+
+    monkeypatch.setattr(
         "tradingagents.agents.utils.playwright_tools._get_client",
-        return_value=type(
+        lambda: FailingClient(),
+    )
+    monkeypatch.setattr(a_stock, "_tencent_qfq_kline", fake_qfq)
+
+    observation = returns.fetch_return_observation(
+        "688017", "2026-01-05", 5, today="2026-12-11"
+    )
+
+    assert observation is not None
+    assert observation.source == "tencent/qfq"
+    assert observation.raw == pytest.approx(0.06)
+    assert observation.alpha == pytest.approx(0.06 - 0.0125)
+
+
+def test_fetch_failure_returns_none(monkeypatch):
+    import pandas as pd
+
+    from tradingagents.dataflows import a_stock
+
+    monkeypatch.setattr(
+        "tradingagents.agents.utils.playwright_tools._get_client",
+        lambda: type(
             "Failing",
             (),
             {
@@ -155,8 +194,11 @@ def test_fetch_failure_returns_none():
                 }
             },
         )(),
-    ):
-        assert fetch_returns("688017", "2026-01-05", 5) == (None, None, None)
+    )
+    monkeypatch.setattr(
+        a_stock, "_tencent_qfq_kline", lambda *args, **kwargs: pd.DataFrame()
+    )
+    assert fetch_returns("688017", "2026-01-05", 5) == (None, None, None)
 
 
 def test_non_six_digit_ticker_is_rejected():

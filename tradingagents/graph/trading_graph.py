@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import json
 import uuid
+from datetime import date
 from typing import Dict, Any, Tuple, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -15,6 +16,10 @@ from tradingagents.llm_clients import ModelRuntime, create_llm_client
 
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import TradingMemoryLog
+from tradingagents.agents.utils.structured_memory import (
+    StructuredMemoryLog,
+    parse_decision_markdown,
+)
 from tradingagents.agents.utils.run_budget import new_analysis_budget
 from tradingagents.observability import (
     RunMetricsCallbackHandler,
@@ -340,6 +345,7 @@ class TradingAgentsGraph:
         self.role_runtimes = self._build_role_runtimes()
 
         self.memory_log = TradingMemoryLog(self.config)
+        self.structured_memory = StructuredMemoryLog(self.config)
 
         # Create tool nodes
         self.tool_nodes = self._create_tool_nodes()
@@ -672,6 +678,205 @@ class TradingAgentsGraph:
         if updates:
             self.memory_log.batch_update_with_outcomes(updates)
 
+    def _fetch_return_observation(
+        self,
+        ticker: str,
+        trade_date: str,
+        holding_days: int = 5,
+        benchmark: str = "000300",
+    ):
+        """Rich observation used by structured memory (prices + basis)."""
+        from .returns import fetch_return_observation
+
+        return fetch_return_observation(
+            ticker, trade_date, holding_days, benchmark=benchmark
+        )
+
+    def _migrate_legacy_pending(self) -> None:
+        """Seed structured memory from Markdown entries written before it existed.
+
+        The old log only knows the trade date, so it becomes ``recorded`` too;
+        that is the conservative choice for point-in-time recall (the entry is
+        never visible before the day it was about).
+        """
+        memory = getattr(self, "structured_memory", None)
+        if not isinstance(memory, StructuredMemoryLog) or not memory.enabled:
+            return
+        try:
+            pending = self.memory_log.get_pending_entries()
+            existing = {
+                str(item.get("id"))
+                for item in memory.fold()["decisions"]
+            }
+        except Exception as exc:
+            logger.warning("Could not read legacy pending entries: %s", str(exc)[:200])
+            return
+        for entry in pending:
+            ticker = str(entry.get("ticker") or "")
+            trade_date = str(entry.get("date") or "")[:10]
+            if not ticker or not trade_date:
+                continue
+            if memory.decision_id(ticker, trade_date) in existing:
+                continue
+            parsed = parse_decision_markdown(str(entry.get("decision") or ""))
+            memory.store_decision(
+                ticker=ticker,
+                trade_date=trade_date,
+                rating=str(entry.get("rating") or parsed["rating"]),
+                thesis=parsed["thesis"],
+                horizon=parsed["horizon"],
+                recorded=trade_date,
+            )
+
+    def _settle_structured_memory(self) -> None:
+        """Settle due decisions across tickers, then mirror them to Markdown.
+
+        Unlike the legacy same-ticker resolver this walks every structured
+        decision, so a name analysed once no longer stays pending forever.
+        Both the number of decisions and the number of paid lesson calls are
+        capped per run.
+        """
+        memory = getattr(self, "structured_memory", None)
+        if not isinstance(memory, StructuredMemoryLog) or not memory.enabled:
+            return
+
+        self._migrate_legacy_pending()
+
+        try:
+            limit = int(self.config.get("memory_settlements_per_run", 5) or 0)
+        except (TypeError, ValueError):
+            limit = 5
+        if limit <= 0:
+            return
+        try:
+            lesson_cap = int(self.config.get("memory_lessons_per_run", 2) or 0)
+        except (TypeError, ValueError):
+            lesson_cap = 2
+
+        updates: list[dict] = []
+        lessons_done = 0
+        for decision in memory.due_decisions(
+            limit=limit, include_lessons=lesson_cap > 0
+        ):
+            decision_id = str(decision.get("id") or "")
+            ticker = str(decision.get("ticker") or "")
+            effective = str(decision.get("effective") or "")[:10]
+            try:
+                sessions = int(
+                    (decision.get("observation") or {}).get("sessions") or 5
+                )
+                outcome = memory.outcome_for(decision_id)
+                if outcome is None:
+                    observation = self._fetch_return_observation(
+                        ticker,
+                        effective,
+                        sessions,
+                        benchmark=str(
+                            (decision.get("observation") or {}).get("benchmark")
+                            or "000300"
+                        ),
+                    )
+                    if observation is None:
+                        if memory.is_old_enough_to_give_up(decision):
+                            reason = (
+                                "no final prices after "
+                                f"{memory.give_up_days} days"
+                            )
+                            memory.record_outcome(
+                                decision_id,
+                                {
+                                    "state": "unsettleable",
+                                    "reason": reason,
+                                    "resolved": decision.get("recorded")
+                                    or effective,
+                                },
+                            )
+                            self.memory_log.mark_unsettleable(
+                                ticker, effective, reason
+                            )
+                        continue
+                    memory.record_outcome(decision_id, observation.as_dict())
+                    outcome = memory.outcome_for(decision_id)
+
+                if (
+                    outcome
+                    and outcome.get("state") == "settled"
+                    and memory.lesson_for(decision_id) is None
+                    and lessons_done < lesson_cap
+                ):
+                    try:
+                        lesson = self.reflector.reflect_on_settled_decision(
+                            decision, outcome
+                        )
+                    except Exception as exc:  # a lesson is optional
+                        logger.warning(
+                            "Structured memory lesson failed for %s: %s",
+                            decision_id,
+                            str(exc)[:200],
+                        )
+                        lesson = ""
+                    if lesson:
+                        memory.record_lesson(
+                            decision_id,
+                            lesson,
+                            model=str(self.config.get("deep_think_llm") or ""),
+                            resolved=outcome.get("resolved"),
+                        )
+                        lessons_done += 1
+
+                if outcome and outcome.get("state") == "settled":
+                    lesson = memory.lesson_for(decision_id)
+                    reflection = (
+                        str(lesson.get("text"))
+                        if lesson
+                        else (
+                            "Settled: "
+                            f"{float(outcome.get('raw', 0.0)):+.1%} raw, "
+                            f"{float(outcome.get('alpha', 0.0)):+.1%} alpha "
+                            f"over {outcome.get('sessions', sessions)} sessions."
+                        )
+                    )
+                    updates.append(
+                        {
+                            "ticker": ticker,
+                            "trade_date": effective,
+                            "raw_return": float(outcome.get("raw", 0.0)),
+                            "alpha_return": float(outcome.get("alpha", 0.0)),
+                            "holding_days": int(
+                                outcome.get("sessions", sessions)
+                            ),
+                            "reflection": reflection,
+                        }
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Structured memory settlement failed for %s: %s",
+                    decision_id,
+                    str(exc)[:200],
+                )
+
+        if updates:
+            self.memory_log.batch_update_with_outcomes(updates)
+
+    def _past_context_for(self, company_name: str, trade_date: str) -> str:
+        """Point-in-time memory for the PM prompt.
+
+        The legacy Markdown log has no settlement timestamp, so its reflection
+        may contain an outcome that happened after a historical analysis date.
+        Use it only for a current/future run; historical replays rely on the
+        structured store, which filters by ``recorded`` and ``resolved``.
+        """
+        structured = getattr(self, "structured_memory", None)
+        if isinstance(structured, StructuredMemoryLog):
+            context = structured.get_past_context(
+                company_name, as_of=str(trade_date)
+            )
+            if context:
+                return context
+        if str(trade_date)[:10] >= date.today().isoformat():
+            return self.memory_log.get_past_context(company_name)
+        return ""
+
     def propagate(self, company_name, trade_date):
         """Run the trading agents graph for a company on a specific date.
 
@@ -695,7 +900,11 @@ class TradingAgentsGraph:
         """
         self.ticker = company_name
 
-        # Resolve any pending memory-log entries for this ticker before the pipeline runs.
+        # Settle structured memory across tickers, then let the legacy
+        # same-ticker resolver handle entries written before the JSONL store
+        # existed.  Structured outcomes already mirror into the Markdown log,
+        # so this second call only sees genuinely old pending entries.
+        self._settle_structured_memory()
         self._resolve_pending_entries(company_name)
 
         checkpoint_enabled = self.config.get("checkpoint_enabled")
@@ -745,7 +954,7 @@ class TradingAgentsGraph:
                 str(trade_date),
                 str(self.config.get("evidence_run_id") or ""),
             )
-        past_context = self.memory_log.get_past_context(company_name)
+        past_context = self._past_context_for(company_name, trade_date)
         init_agent_state = self.propagator.create_initial_state(
             company_name,
             trade_date,
@@ -778,12 +987,25 @@ class TradingAgentsGraph:
         self._log_state(trade_date, final_state)
         mark_resolved_tasks_consumed(company_name, str(trade_date), run_id)
 
-        # Store decision for deferred reflection on the next same-ticker run.
+        # Store decision for deferred reflection.  The Markdown log keeps the
+        # full prose (and remains what `tradingagents performance` reads); the
+        # structured JSONL adds rating/thesis/horizon and later the outcome.
         self.memory_log.store_decision(
             ticker=company_name,
             trade_date=trade_date,
             final_trade_decision=final_state["final_trade_decision"],
         )
+        structured = getattr(self, "structured_memory", None)
+        if isinstance(structured, StructuredMemoryLog):
+            parsed = parse_decision_markdown(final_state["final_trade_decision"])
+            structured.store_decision(
+                ticker=company_name,
+                trade_date=trade_date,
+                rating=parsed["rating"],
+                thesis=parsed["thesis"],
+                horizon=parsed["horizon"],
+                model=str(self.config.get("deep_think_llm") or ""),
+            )
 
         # Clear checkpoint on successful completion to avoid stale state.
         if self.config.get("checkpoint_enabled"):

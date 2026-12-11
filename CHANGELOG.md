@@ -24,6 +24,19 @@ Breaking changes within the 0.x line are called out explicitly.
 - 工具结果缓存键加入 `_TOOL_CACHE_VERSION`，避免评估复用旧的未复权/未截断结果。
 - `docs/phase0-evaluation.md` 标注旧 86 条与 8 次结果产生于修复前，需重跑。
 
+### 新增：结构化记忆与跨 ticker 结算
+
+- `agents/utils/structured_memory.py` 在 Markdown 记忆旁维护
+  `decisions / outcomes / lessons` JSONL；`get_past_context(ticker, as_of=...)`
+  按 `recorded` / `resolved` 截断，历史复盘不会读到未来决策或未来结果。
+- 结算从“只结算当前 ticker”改为遍历所有 ticker，每次最多
+  `memory_settlements_per_run` 条、`memory_lessons_per_run` 次 LLM 反思；
+  `exit >= today` 不结算，超过 `memory_give_up_days` 标记 `unsettleable`。
+- outcome 记录 entry/exit、raw、benchmark return、alpha、`source`、`basis=qfq`、
+  `truncated`；结算同步回 Markdown，`tradingagents performance` 无需改格式。
+- `_migrate_legacy_pending()` 把旧 Markdown pending 条目补进 JSONL，升级前的记录
+  也能跨 ticker 结算。
+
 ## [0.5.23] — 2026-12-08
 
 ### 修复：历史日期分析仍把“当前快照”当成分析日事实

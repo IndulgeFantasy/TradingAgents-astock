@@ -46,6 +46,7 @@ class Paths:
     skills: Path
     incomplete_tasks: Path
     memory_log: Path
+    structured_memory: Path
     llm_config: Path
 
 
@@ -56,7 +57,8 @@ def resolve_paths(
     """Resolve all paths from ``config`` and the environment.
 
     ``config`` carries the user-facing directory settings (``results_dir``,
-    ``data_cache_dir``, ``memory_log_path``); the rest live in the environment.
+    ``data_cache_dir``, ``memory_log_path``, ``structured_memory_path``); the
+    rest live in the environment.
     """
     source = _source(env)
     cfg = config or {}
@@ -87,6 +89,11 @@ def resolve_paths(
         ),
         memory_log=configured(
             "memory_log_path", "TRADINGAGENTS_MEMORY_LOG_PATH", home / "memory" / "trading_memory.md"
+        ),
+        structured_memory=configured(
+            "structured_memory_path",
+            "TRADINGAGENTS_STRUCTURED_MEMORY_PATH",
+            home / "memory" / "trading_memory.jsonl",
         ),
         llm_config=_env_path(
             source, "TRADINGAGENTS_LLM_CONFIG_PATH", home / "llm_config.json"

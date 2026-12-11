@@ -209,6 +209,30 @@ alpha | holding]` 结构，且 holding 带 `d` 后缀）。
 怎么走，**与判断对错无关**。v0.5.2 曾把前者叫"胜率"，导致给 Sell 之后股价下跌（判断
 正确）被记成失败，v0.5.5 改正。
 
+### 结构化记忆与结算（v0.5.24 新增）
+`agents/utils/structured_memory.py` 在 Markdown 日志旁维护一份 JSONL：
+
+```text
+decision  id/effective/recorded/rating/horizon/thesis/observation{sessions,benchmark}
+outcome   decision/state/entry/exit/raw/benchmark_return/alpha/source/basis/resolved
+lesson    decision/text/resolved/recorded/model
+```
+
+- `get_past_context(ticker, as_of=trade_date)` 按 `recorded <= as_of` 过滤决策，
+  outcome/lesson 还要 `resolved <= as_of`；历史复盘不会读到之后才发生的结算。
+- 结算在 `prepare_graph_run()` 开头执行，**遍历所有 ticker**（不再只结算当前票），
+  每次最多 `memory_settlements_per_run` 条、最多 `memory_lessons_per_run` 次 LLM 反思。
+- 只结算 `exit < today` 的观察；`fqt=1`，股票和基准同源，outcome 记录
+  `source=playwright/eastmoney` 或 `tencent/qfq`、`basis=qfq`；停牌裁剪记 `truncated`。
+- 超过 `memory_give_up_days` 仍拿不到价格 → `unsettleable`，不再无限重试；
+  Markdown 同步标记为 `n/a`，`performance` 不会把它当成 0% 收益。
+- 每次结算会同步回 Markdown（`TradingMemoryLog.batch_update_with_outcomes`），
+  所以 `tradingagents performance` 仍读 Markdown，不需要改标签格式。
+- 启动时 `_migrate_legacy_pending()` 把旧 Markdown 的 pending 条目补进 JSONL，
+  升级后旧记录也能跨 ticker 结算。
+- `structured_memory_path` 可覆盖路径；不配时默认是 `memory_log_path` 的同名
+  `.jsonl`。评估 runner 显式关掉它（`structured_memory_path=""`）。
+
 ### 模型兼容性
 deepseek-v4-flash / deepseek-v4.1-flash 等模型在 tool call 时可能返回中文股票名而非
 6 位代码。`safe_ticker_component` 已加兜底自动转码，但不同模型表现仍有差异。

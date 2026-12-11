@@ -421,6 +421,10 @@ streamlit run web/app.py
 | `agent_sdk_model` / `agent_sdk_quick_model` | `"opus"` / `"sonnet"` | Agent SDK 使用的 Claude 模型别名 |
 | `checkpoint_enabled` | `False` | 启用 SQLite 断点续跑 |
 | `memory_log_max_entries` | `None` | 交易记忆最大条目数 |
+| `structured_memory_path` | `memory_log_path` 同目录 `.jsonl` | 结构化决策/结算/教训存储路径 |
+| `memory_settlements_per_run` | `5` | 每次运行最多结算多少条跨 ticker 决策 |
+| `memory_lessons_per_run` | `2` | 每次运行最多生成多少条 LLM 教训 |
+| `memory_give_up_days` | `45` | 超过多少天仍无价格则标记 `unsettleable` |
 
 ---
 

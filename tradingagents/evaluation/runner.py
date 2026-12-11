@@ -384,6 +384,7 @@ def _graph_config(config: EvaluationConfig, run_id: str) -> dict[str, Any]:
         "max_recur_limit": 100,
         "checkpoint_enabled": False,
         "memory_log_path": "",
+        "structured_memory_path": "",
         "results_dir": str(Path(config.output_dir) / "results"),
         "data_cache_dir": str(Path(config.output_dir) / "cache"),
         "model_pricing": config.pricing,

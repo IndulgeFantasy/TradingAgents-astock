@@ -133,6 +133,7 @@ def test_graph_config_raises_the_output_limit(tmp_path):
 
     assert graph_config["max_tokens"] == 32_768
     assert graph_config["memory_log_path"] == ""
+    assert graph_config["structured_memory_path"] == ""
     assert graph_config["checkpoint_enabled"] is False
 
 

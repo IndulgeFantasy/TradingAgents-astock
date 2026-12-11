@@ -17,6 +17,14 @@ DEFAULT_CONFIG = {
     "results_dir": str(_PATHS.results),
     "data_cache_dir": str(_PATHS.cache),
     "memory_log_path": str(_PATHS.memory_log),
+    # Structured decisions/outcomes/lessons (JSONL) default to a sibling of
+    # memory_log_path; set structured_memory_path to override.
+    # Settle at most this many due decisions per run (all tickers); lessons
+    # are capped separately so one run cannot spend the model budget.
+    "memory_settlements_per_run": 5,
+    "memory_lessons_per_run": 2,
+    "memory_give_up_days": 45,
+    "memory_recall_chars": 6000,
     # Optional cap on the number of resolved memory log entries. When set,
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.

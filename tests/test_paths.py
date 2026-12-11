@@ -22,6 +22,7 @@ def test_defaults_live_under_the_home(tmp_path):
     assert paths.skills == home / "skills"
     assert paths.incomplete_tasks == home / "incomplete_tasks.json"
     assert paths.memory_log == home / "memory" / "trading_memory.md"
+    assert paths.structured_memory == home / "memory" / "trading_memory.jsonl"
     assert paths.llm_config == home / "llm_config.json"
 
 
@@ -34,6 +35,7 @@ def test_per_entry_environment_variables_win(tmp_path):
         "TRADINGAGENTS_EVIDENCE_DIR": str(tmp_path / "evidence"),
         "TRADINGAGENTS_PROMPTS_DIR": str(tmp_path / "prompts"),
         "TRADINGAGENTS_SKILLS_DIR": str(tmp_path / "skills"),
+        "TRADINGAGENTS_STRUCTURED_MEMORY_PATH": str(tmp_path / "memory.jsonl"),
         "TRADINGAGENTS_LLM_CONFIG_PATH": str(tmp_path / "llm.json"),
     }
     paths = resolve_paths(env=env)
@@ -44,6 +46,7 @@ def test_per_entry_environment_variables_win(tmp_path):
     assert paths.evidence == tmp_path / "evidence"
     assert paths.prompts == tmp_path / "prompts"
     assert paths.skills == tmp_path / "skills"
+    assert paths.structured_memory == tmp_path / "memory.jsonl"
     assert paths.llm_config == tmp_path / "llm.json"
     # Entries without an override still follow the home.
     assert paths.missing_data_tasks == tmp_path / "home" / "missing_data_tasks.json"

@@ -216,6 +216,61 @@ class TradingMemoryLog:
         tmp_path.write_text(new_text, encoding="utf-8")
         tmp_path.replace(self._log_path)
 
+    def mark_unsettleable(
+        self,
+        ticker: str,
+        trade_date: str,
+        reason: str,
+    ) -> None:
+        """Close a pending entry when no reliable price observation exists.
+
+        The tag keeps ``n/a`` returns, so ``tradingagents performance`` skips
+        it instead of counting a fabricated zero; the reflection records why.
+        """
+        if not self._log_path or not self._log_path.exists():
+            return
+
+        text = self._log_path.read_text(encoding="utf-8")
+        blocks = text.split(self._SEPARATOR)
+        pending_prefix = f"[{trade_date} | {ticker} |"
+        updated = False
+        new_blocks = []
+        for block in blocks:
+            stripped = block.strip()
+            if not stripped:
+                new_blocks.append(block)
+                continue
+            lines = stripped.splitlines()
+            tag_line = lines[0].strip()
+            if (
+                not updated
+                and tag_line.startswith(pending_prefix)
+                and tag_line.endswith("| pending]")
+            ):
+                fields = [f.strip() for f in tag_line[1:-1].split("|")]
+                rating = fields[2]
+                new_tag = (
+                    f"[{trade_date} | {ticker} | {rating}"
+                    " | n/a | n/a | 0d]"
+                )
+                rest = "\n".join(lines[1:])
+                new_blocks.append(
+                    f"{new_tag}\n\n{rest.lstrip()}\n\nREFLECTION:\n"
+                    f"Unsettleable: {reason}"
+                )
+                updated = True
+            else:
+                new_blocks.append(block)
+
+        if not updated:
+            return
+        new_blocks = self._apply_rotation(new_blocks)
+        tmp_path = self._log_path.with_suffix(".tmp")
+        tmp_path.write_text(
+            self._SEPARATOR.join(new_blocks), encoding="utf-8"
+        )
+        tmp_path.replace(self._log_path)
+
     # --- Helpers ---
 
     def _apply_rotation(self, blocks: List[str]) -> List[str]:
