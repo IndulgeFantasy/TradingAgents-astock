@@ -35,18 +35,15 @@ def analyze_pattern(
     if _parse_ymd(curr_date) is None:
         return f"[K线形态] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
-        from tradingagents.agents.utils.playwright_tools import (
-            _fetch_days_covering,
-            _filter_klines_as_of,
-            _get_client,
-        )
-        client = _get_client()
-        fetch_days = _fetch_days_covering(days, curr_date)
-        # Keep the series forward-adjusted (same convention as the K-line tool).
-        result = client.stock_kline_full(code, fetch_days, fqt=1)
-        if not result.get("success"):
-            return f"[K线形态] {code}: {result.get('error', '')}"
-        records = _filter_klines_as_of(result.get("data", []), curr_date, days)
+        from tradingagents.dataflows.qfq_daily import get_qfq_daily
+
+        series = get_qfq_daily(code, curr_date, min_bars=days)
+        if series is None:
+            return (
+                f"[K线形态] {code}: K线源不可用"
+                "（playwright/腾讯 qfq 均失败）；未返回未复权兜底数据。"
+            )
+        records = series.bars[-days:]
         if not records or len(records) < 3:
             return (
                 f"[K线形态] {code}: 分析日 {curr_date} 及之前"
@@ -61,12 +58,12 @@ def analyze_pattern(
 
         patterns = _detect_patterns(opens, highs, lows, closes, volumes)
 
-        stock_name = result.get("stock_name", "")
+        stock_name = series.stock_name
         name_display = f" {stock_name}" if stock_name else ""
         lines = [
             f"# K线形态识别 {code}{name_display} | 近{len(records)}根K线",
             f"# 分析日: {str(curr_date)[:10]} | 仅使用该日及之前的K线",
-            f"# 数据源: 东财push2his",
+            f"# 数据源: {series.source} | 前复权",
             "",
         ]
 

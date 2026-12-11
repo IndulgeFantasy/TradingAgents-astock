@@ -919,6 +919,18 @@ class TradingAgentsGraph:
         """
         self.ticker = company_name
 
+        # A crashed run may leave memoized results behind; a new run must not
+        # reuse them even when it has the same ticker/date.
+        from tradingagents.dataflows import run_memo
+
+        run_memo.clear(
+            run_memo.scope_for(
+                company_name,
+                trade_date,
+                str(self.config.get("evidence_run_id") or ""),
+            )
+        )
+
         # Settle structured memory across tickers, then let the legacy
         # same-ticker resolver handle entries written before the JSONL store
         # existed.  Structured outcomes already mirror into the Markdown log,
@@ -1034,11 +1046,20 @@ class TradingAgentsGraph:
                 self.config["data_cache_dir"], company_name, str(trade_date)
             )
 
+        from tradingagents.dataflows import run_memo
+
+        run_memo.clear(run_memo.scope_for(company_name, trade_date, run_id))
+
         return self.process_signal(final_state["final_trade_decision"])
 
     def close_graph_run(self) -> None:
         """Close the active checkpointer context, if any."""
-        drop_run_metrics(str(self.config.get("evidence_run_id") or ""))
+        run_id = str(self.config.get("evidence_run_id") or "")
+        drop_run_metrics(run_id)
+        from tradingagents.dataflows import run_memo
+
+        if run_id:
+            run_memo.clear(run_id)
         if self._checkpointer_ctx is not None:
             self._checkpointer_ctx.__exit__(None, None, None)
             self._checkpointer_ctx = None

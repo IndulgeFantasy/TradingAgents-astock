@@ -36,6 +36,21 @@ Breaking changes within the 0.x line are called out explicitly.
   一致预期，只返回告警和可用数据缺口说明。
 - 三个分析师提示词同步工具签名；新增 `tests/test_f10_as_of.py` 覆盖每类截断。
 
+### 新增：共享 qfq 日线与 per-run 工具 memo
+
+- 新增 `dataflows/qfq_daily.py`：playwright 东财 `fqt=1` 优先、腾讯 qfq 兜底，
+  **不再用 mootdx raw 兜底**；缓存 `<data_cache_dir>/qfq/<code>/<fetch_day>.json`，
+  同一 `(code, fetch_day)` 单飞，带 `source/basis/as_of/revision/contract_version`。
+- `get_indicators` 改为读共享 qfq 序列，当天有 bar 就返回当天 RSI/MACD/均线；
+  缺当天 bar 时提示“最新可用日期”，不再写“非交易日”。
+- `get_stock_kline_full`、`analyze_pattern` 复用同一份 qfq 缓存；腾讯兜底缺换手率/
+  涨跌停价时明确标 N/A，不填 0、不估算。
+- 新增 `dataflows/run_memo.py`：同一次 run 内相同 `(run_id, tool, args)` 的成功结果
+  只执行一次，命中仍生成新的 evidence id；`prepare_graph_run` 开始与
+  `finalize/close` 清理，不跨 run 复用实盘数据。
+- 新增 `tool_memoization_enabled` 配置（默认 True）和
+  `TRADINGAGENTS_DISABLE_TOOL_MEMO` 环境变量。
+
 ### 新增：结构化记忆与跨 ticker 结算
 
 - `agents/utils/structured_memory.py` 在 Markdown 记忆旁维护

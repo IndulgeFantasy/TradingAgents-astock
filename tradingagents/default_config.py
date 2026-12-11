@@ -25,6 +25,8 @@ DEFAULT_CONFIG = {
     "memory_lessons_per_run": 2,
     "memory_give_up_days": 45,
     "memory_recall_chars": 6000,
+    # Memoize identical tool calls within one run (never across runs).
+    "tool_memoization_enabled": True,
     # Optional cap on the number of resolved memory log entries. When set,
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.

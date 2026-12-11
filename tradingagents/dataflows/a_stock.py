@@ -1116,8 +1116,10 @@ def get_indicators(
     curr_date: Annotated[str, "Current trading date, YYYY-mm-dd"],
     look_back_days: Annotated[int, "how many days to look back"],
 ) -> str:
-    """Get technical indicators using stockstats on mootdx OHLCV data."""
+    """Get technical indicators using stockstats on the shared qfq K-line series."""
     from stockstats import wrap
+
+    from .qfq_daily import get_qfq_daily
 
     code = _normalize_ticker(symbol)
 
@@ -1128,9 +1130,18 @@ def get_indicators(
         )
 
     try:
-        data = _load_ohlcv_astock(code, curr_date)
+        series = get_qfq_daily(code, curr_date, min_bars=300)
+        if series is None:
+            return (
+                f"[技术指标] {code}: K线源不可用"
+                "（playwright/腾讯 qfq 均失败）；未返回未复权兜底数据。"
+            )
+        data = series.to_dataframe()
+        if data.empty:
+            return f"[技术指标] {code}: K线源没有 {curr_date} 及之前的日K。"
         df = wrap(data)
         df["Date"] = df["Date"].dt.strftime("%Y-%m-%d")
+        last_available = str(df["Date"].max())
 
         # Trigger stockstats calculation
         df[indicator]
@@ -1143,20 +1154,26 @@ def get_indicators(
             ind_dict[d] = "N/A" if pd.isna(v) else str(round(float(v), 4))
 
         # Generate output for look_back window
-        curr_dt = datetime.strptime(curr_date, "%Y-%m-%d")
-        before = curr_dt - relativedelta(days=look_back_days)
+        curr_dt = datetime.strptime(str(curr_date)[:10], "%Y-%m-%d")
+        before = curr_dt - relativedelta(days=max(1, int(look_back_days)))
 
         lines = []
         dt = curr_dt
         while dt >= before:
             ds = dt.strftime("%Y-%m-%d")
-            val = ind_dict.get(ds, "N/A: Not a trading day (weekend or holiday)")
+            if ds in ind_dict:
+                val = ind_dict[ds]
+            elif ds > last_available:
+                val = f"N/A: 数据源尚无 {ds} 日K（最新 {last_available}）"
+            else:
+                val = "N/A: 非交易日或数据源缺该日"
             lines.append(f"{ds}: {val}")
             dt -= relativedelta(days=1)
 
         result = (
             f"## {indicator} values for {code} "
             f"from {before.strftime('%Y-%m-%d')} to {curr_date}:\n\n"
+            f"# 数据源: {series.source} | 前复权 | 最后数据日 {last_available}\n\n"
             + "\n".join(lines)
             + "\n\n"
             + _INDICATOR_DESCRIPTIONS.get(indicator, "")

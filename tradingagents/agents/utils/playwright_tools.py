@@ -812,28 +812,43 @@ def get_stock_kline_full(
     if _parse_ymd(curr_date) is None:
         return f"[K线增强] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd", None
     try:
+        from tradingagents.dataflows.qfq_daily import get_qfq_daily
+
         days = max(1, int(days))
-        client = _get_client()
-        fetch_days = _fetch_days_covering(days, curr_date)
-        # fqt=1: historical dates need >120 bars, and the service otherwise
-        # re-fetches unadjusted prices (fqt=0), mixing adjustment conventions.
-        result = client.stock_kline_full(code, fetch_days, fqt=1)
-        if not result.get("success"):
-            return f"[K线增强] {code}: {result.get('error', '')}", None
-        records = _filter_klines_as_of(result.get("data", []), curr_date, days)
-        if not records:
+        series = get_qfq_daily(
+            code, curr_date, min_bars=days, require_turnover=True
+        )
+        if series is None:
             return (
-                f"[K线增强] {code}: 分析日 {curr_date} 及之前没有K线数据"
-                f"（已请求 {fetch_days} 根最新K线后按日期过滤）",
+                f"[K线增强] {code}: K线源不可用"
+                "（playwright/腾讯 qfq 均失败）；未返回未复权兜底数据。",
                 None,
             )
-        avg_turn = sum(float(r.get("turnover") or 0) for r in records) / len(records)
+        records = series.bars[-days:]
+        if not records:
+            return (
+                f"[K线增强] {code}: 分析日 {curr_date} 及之前没有K线数据",
+                None,
+            )
+        turn_values = [
+            float(r["turnover"])
+            for r in records
+            if r.get("turnover") is not None
+        ]
+        avg_turn = (
+            sum(turn_values) / len(turn_values) if turn_values else None
+        )
         historical = str(curr_date)[:10] < date.today().isoformat()
-        stock_name = result.get("stock_name", "")
-        warning = result.get("warning", "")
+        stock_name = series.stock_name
+        warning = series.warning
+        source_label = (
+            "东财push2his"
+            if series.source.startswith("playwright")
+            else "腾讯qfq"
+        )
         name_display = f" {stock_name}" if stock_name else ""
         lines = [
-            f"# 完整K线数据 {code}{name_display} (东财push2his) | "
+            f"# 完整K线数据 {code}{name_display} ({source_label}) | "
             f"{'截至 ' + str(curr_date)[:10] + ' 近' if historical else '近'}{days}日 | "
             f"{len(records)}条",
             "",
@@ -848,12 +863,16 @@ def get_stock_kline_full(
             "# 字段说明: 换手率(turnover)判断筹码活跃度(>5%活跃,<1%低迷)",
             "# volume 单位: 手 (1手=100股)，用于计算近5日/近20日平均成交量",
             "",
-            f"  日均换手率: {avg_turn:.2f}%",
+            (
+                f"  日均换手率: {avg_turn:.2f}%"
+                if avg_turn is not None
+                else "  日均换手率: N/A（源未提供）"
+            ),
             "",
         ])
         # 涨停价/跌停价状态判断（涨停价已四舍五入到分，不能用涨幅==10%判断）
         # 历史分析不能用当前快照，直接跳过。
-        lp = {} if historical else result.get("limit_prices", {})
+        lp = {} if historical else series.limit_prices
         if lp:
             lu = lp.get("limit_up")
             ld = lp.get("limit_down")
@@ -889,16 +908,18 @@ def get_stock_kline_full(
             close_str = _fmt_num(close, '.2f') if close is not None else "N/A"
             lines.append(f"  {date_str:<12} {close_str:<10} {chg_str:<10} {turn_str:<8} {vol_str:<12}")
         text = "\n".join(lines)
+        fallback_parts = []
+        if historical:
+            fallback_parts.append("历史分析：已略去当前涨跌停价/最新价快照")
+        if series.source != "playwright/eastmoney":
+            fallback_parts.append(series.source)
         provenance = Provenance(
-            source="东财push2his",
+            source=series.source,
             as_of=str(curr_date)[:10],
-            revision="final" if historical else "preliminary",
-            fallback=(
-                "历史分析：已略去当前涨跌停价/最新价快照"
-                if historical else ""
-            ),
+            revision=series.revision,
+            fallback="; ".join(fallback_parts),
             subject=code,
-            notes=(warning,) if warning else (),
+            notes=tuple(item for item in (warning,) if item),
         )
         payload = {
             "code": code,
@@ -909,6 +930,8 @@ def get_stock_kline_full(
             "records": records,
             "limit_prices": lp,
             "warning": warning,
+            "source": series.source,
+            "basis": series.basis,
         }
         return text, ToolResult(text=text, provenance=provenance, payload=payload)
     except Exception as e:

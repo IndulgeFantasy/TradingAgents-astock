@@ -17,37 +17,57 @@ QUARTERLY_GOLDEN = (
 
 class _FakeClient:
     def stock_kline_full(self, code, days, fqt=None):
-        return {
-            "success": True,
-            "data": [
-                {
-                    "date": "2026-01-02",
-                    "close": 10.5,
-                    "pctChg": 1.2,
-                    "turnover": 2.3,
-                    "volume": 12345.0,
-                },
-                {
-                    "date": "2026-01-05",
-                    "close": 10.8,
-                    "pctChg": 2.857,
-                    "turnover": 3.1,
-                    "volume": 23456.0,
-                },
-            ],
-            "stock_name": "测试股份",
-            "warning": "",
-            "limit_prices": {
-                "limit_up": 11.88,
-                "limit_down": 9.72,
-                "price": 10.8,
-                "last_close": 10.5,
+        return {"success": False, "error": "not used"}
+
+
+def _fake_series():
+    from tradingagents.dataflows.qfq_daily import QfqSeries
+
+    return QfqSeries(
+        code="688017",
+        bars=[
+            {
+                "date": "2026-01-02",
+                "open": 10.4,
+                "high": 10.6,
+                "low": 10.3,
+                "close": 10.5,
+                "pctChg": 1.2,
+                "turnover": 2.3,
+                "volume": 12345.0,
+                "amplitude": 2.0,
             },
-        }
+            {
+                "date": "2026-01-05",
+                "open": 10.6,
+                "high": 10.9,
+                "low": 10.5,
+                "close": 10.8,
+                "pctChg": 2.857,
+                "turnover": 3.1,
+                "volume": 23456.0,
+                "amplitude": 2.0,
+            },
+        ],
+        source="playwright/eastmoney",
+        basis="qfq",
+        as_of="2026-01-05",
+        fetched_at="2026-01-05T15:00:00",
+        revision="final",
+        stock_name="测试股份",
+        limit_prices={
+            "limit_up": 11.88,
+            "limit_down": 9.72,
+            "price": 10.8,
+            "last_close": 10.5,
+        },
+    )
 
 
 def _invoke(monkeypatch, **args):
-    monkeypatch.setattr(pt, "_get_client", lambda: _FakeClient())
+    from tradingagents.dataflows import qfq_daily
+
+    monkeypatch.setattr(qfq_daily, "get_qfq_daily", lambda *a, **k: _fake_series())
     call = {
         "name": "get_stock_kline_full",
         "args": {"code": "688017", "curr_date": "2026-01-05", "days": 3, **args},
@@ -64,7 +84,7 @@ def test_kline_text_is_byte_identical_and_carries_an_artifact(monkeypatch):
     assert message.content == GOLDEN.read_text(encoding="utf-8")
     assert isinstance(message.artifact, ToolResult)
     assert message.artifact.text == message.content
-    assert message.artifact.provenance.source == "东财push2his"
+    assert message.artifact.provenance.source == "playwright/eastmoney"
     assert message.artifact.provenance.as_of == "2026-01-05"
     assert message.artifact.provenance.revision == "final"
     assert message.artifact.provenance.subject == "688017"

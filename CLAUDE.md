@@ -184,6 +184,16 @@ playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
 `getKLineData` 是未复权日线，不能再用于后验收益；HTTP 兜底走腾讯 `qfq`
 （`_tencent_qfq_kline`）。评估价格缓存文件是 `<ticker>-qfq.json`，避免复用旧的不复权缓存。
 
+共享 qfq 日线（v0.5.24）：`dataflows/qfq_daily.py` 是 K 线/指标/形态的唯一数据入口。
+取数顺序是 **playwright 东财 fqt=1 → 腾讯 qfq → 失败即缺**，**不允许 mootdx raw 兜底**
+（raw 与 qfq 混用会让 RSI/EMA 在除权日跳空）。缓存文件
+`<data_cache_dir>/qfq/<code>/<fetch_day>.json`，带 `source/basis/as_of/revision/contract_version`；
+同一 `(code, fetch_day)` 用 per-key 锁做单飞。`get_indicators` 不再走
+`_load_ohlcv_astock`；该函数仅保留为 legacy helper/测试用，不再服务指标。
+per-run 工具结果 memo 在 `dataflows/run_memo.py`，只缓存一次 run 内相同
+`(run_id, tool, args)` 的成功结果，`prepare_graph_run` 开始和 `finalize/close` 清理，
+不会跨 run 复用实盘数据。
+
 ### 非 A 股代码防护（v0.5.3 新增，v0.5.5 补全）
 `_normalize_ticker()` 会拒绝港股（4~5 位数字 / `.HK`）与美股代码。**新增任何 vendor
 方法都必须走它，不要直接调 `safe_ticker_component`**——后者只做路径安全校验，不认市场。

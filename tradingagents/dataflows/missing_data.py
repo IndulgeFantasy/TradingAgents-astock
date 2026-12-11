@@ -434,6 +434,16 @@ def make_tool_call_recorder(stage: str):
             stage, request
         )
         tool_cache = ToolResultCache.from_env()
+        from tradingagents.dataflows import run_memo
+        from tradingagents.dataflows.config import get_config
+
+        memo_scope = run_memo.scope_for(ticker, trade_date, run_id)
+        memo_disabled = os.environ.get(
+            "TRADINGAGENTS_DISABLE_TOOL_MEMO", ""
+        ).strip().lower() in ("1", "true", "yes")
+        memo_enabled = bool(
+            get_config().get("tool_memoization_enabled", True)
+        ) and not memo_disabled
 
         def _cached_response(value: Any) -> ToolMessage:
             try:
@@ -462,6 +472,51 @@ def make_tool_call_recorder(stage: str):
                 status="success",
             )
 
+        def _memo_response(value: Any, artifact: Any) -> Any:
+            # A memo hit is still a successful call for the run: record it so
+            # a previously missing task can resolve, and give it a fresh
+            # evidence id for citations.
+            try:
+                record_tool_result(
+                    ticker=ticker,
+                    trade_date=trade_date,
+                    stage=stage,
+                    tool_name=tool_name,
+                    args=args,
+                    content=value,
+                    status="success",
+                    run_id=run_id,
+                )
+            except Exception:
+                pass
+            try:
+                record = record_tool_evidence(
+                    ticker=ticker,
+                    trade_date=trade_date,
+                    stage=stage,
+                    tool_name=tool_name,
+                    args=args,
+                    content=value,
+                    status="success",
+                    tool_call_id=tool_call_id,
+                    run_id=run_id,
+                    artifact=artifact,
+                )
+            except Exception:
+                record = None
+            content = (
+                evidence_header(record, content=str(value))
+                if record is not None
+                else str(value)
+            )
+            return ToolMessage(
+                content=content,
+                name=tool_name,
+                tool_call_id=tool_call_id,
+                status="success",
+                artifact=artifact,
+            )
+
         cached = (
             cached_retry_output(
                 ticker=ticker,
@@ -481,6 +536,11 @@ def make_tool_call_recorder(stage: str):
             cached_tool = tool_cache.get(tool_name, args)
             if cached_tool is not None:
                 return _cached_response(cached_tool)
+
+        if memo_enabled and tool_call_id:
+            memo = run_memo.get(memo_scope, tool_name, args)
+            if memo is not None:
+                return _memo_response(*memo)
 
         response = execute(request)
         try:
@@ -517,15 +577,23 @@ def make_tool_call_recorder(stage: str):
                     )
                 except Exception:
                     record = None
-                if (
-                    tool_cache is not None
-                    and len(items) == 1
-                    and status == "success"
-                ):
-                    try:
-                        tool_cache.set(tool_name, args, content, status)
-                    except Exception:
-                        pass
+                if len(items) == 1 and status == "success":
+                    if tool_cache is not None:
+                        try:
+                            tool_cache.set(tool_name, args, content, status)
+                        except Exception:
+                            pass
+                    if memo_enabled and tool_call_id:
+                        try:
+                            run_memo.set(
+                                memo_scope,
+                                tool_name,
+                                args,
+                                content,
+                                getattr(item, "artifact", None),
+                            )
+                        except Exception:
+                            pass
                 updated.append(_prefix(item, record))
             return updated if isinstance(response, list) else updated[0]
         except Exception:

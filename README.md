@@ -425,6 +425,7 @@ streamlit run web/app.py
 | `memory_settlements_per_run` | `5` | 每次运行最多结算多少条跨 ticker 决策 |
 | `memory_lessons_per_run` | `2` | 每次运行最多生成多少条 LLM 教训 |
 | `memory_give_up_days` | `45` | 超过多少天仍无价格则标记 `unsettleable` |
+| `tool_memoization_enabled` | `True` | 同一次 run 内相同工具调用复用结果（不跨 run） |
 
 ---
 
