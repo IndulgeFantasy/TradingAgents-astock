@@ -218,6 +218,20 @@ Breaking changes within the 0.x line are called out explicitly.
   60d 相对 `negative_edge`、绝对 `no_edge_detected`。playwright 与 Sina 逐条一致；
   旧版本报告、单一下跌 regime，不能外推。详见 `docs/phase0-evaluation.md`。
 
+### Phase 0 运行修复：OpenCode Go 会话头、V4.1 模型、runtime 管道
+
+- `OpenAIClient` 在 `opencode.ai` 端点上自动发送 `x-opencode-session`
+  （per-run `evidence_run_id` / `OPENCODEGO_SESSION` / 进程 UUID）与
+  `User-Agent: tradingagents-astock`；缺少该头时 gateway 返回 `MissingSessionID`。
+- Go 当前模型 ID 是 `deepseek-v4.1-flash`，同步 `model_catalog` / `registry` /
+  `capabilities`；`deepseek-v4-flash` 保留兼容。
+- 修复 `ModelRuntime` 不能放在 `prompt | runtime` 右侧的回归：增加 `__call__`
+  转发到 `invoke`，保留 ContextBudget 与错误归一；否则 `force_partial_report`
+  等路径会报 “Expected a Runnable”。
+- 评估脚本的 `.env` 加载移到执行阶段，plan/测试不再污染环境。
+- 当前 HEAD 单次 smoke（2026-01-05，600519）：`Overweight`，84,652 tokens，
+  534s，约 $0.0165；单样本，不构成结论。
+
 ## [0.5.22] — 2026-10-31
 
 ### 修复：历史分析混入实时北向资金（#121）

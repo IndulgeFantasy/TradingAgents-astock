@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+import uuid
 from typing import Any, Optional
 
 from langchain_core.messages import AIMessage
@@ -19,6 +20,12 @@ from .registry import PROVIDER_SPECS
 from .validators import validate_model
 
 logger = logging.getLogger(__name__)
+
+# OpenCode Go asks every client to send a stable session id so it can route
+# and cache prompts.  A process-level fallback covers direct callers; the
+# graph passes the per-run evidence id through ``opencode_session`` instead.
+_OPENCODE_SESSION_ID = uuid.uuid4().hex
+_OPENCODE_USER_AGENT = "tradingagents-astock"
 
 # SDK 层 max_retries 被我们置 0（见 trading_graph._resilience_kwargs），所以应用层
 # 必须**至少覆盖 SDK 原本会重试的那一套**，否则"接管重试"就是净损失。
@@ -345,6 +352,18 @@ class OpenAIClient(BaseLLMClient):
         base_url_for_check = llm_kwargs.get("base_url", "") or ""
         is_opencode_go = "opencode.ai" in base_url_for_check
         if is_opencode_go:
+            # A stable session id is required on text requests; without it the
+            # gateway returns MissingSessionID and cannot route the request.
+            session_id = (
+                self.kwargs.get("opencode_session")
+                or os.environ.get("OPENCODEGO_SESSION")
+                or os.environ.get("OPENCODE_SESSION")
+                or _OPENCODE_SESSION_ID
+            )
+            headers = dict(llm_kwargs.get("default_headers") or {})
+            headers.setdefault("x-opencode-session", str(session_id))
+            headers.setdefault("User-Agent", _OPENCODE_USER_AGENT)
+            llm_kwargs["default_headers"] = headers
             llm_kwargs.setdefault("streaming", True)
             # 开流式就必须一起开 stream_usage，否则 token 统计**静默归零**：
             # langchain 只在非流式回复上自带 usage_metadata，流式下要显式

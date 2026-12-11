@@ -120,6 +120,15 @@ class ModelRuntime:
             return input
         return self.budget.fit_input(input)
 
+    def __call__(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
+        """Make ``prompt | runtime`` work.
+
+        LangChain coerces a non-Runnable callable into a RunnableLambda;
+        routing through ``invoke`` keeps the context budget and normalized
+        errors instead of bypassing them.
+        """
+        return self.invoke(input, config, **kwargs)
+
     def invoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
         try:
             return self._annotate(

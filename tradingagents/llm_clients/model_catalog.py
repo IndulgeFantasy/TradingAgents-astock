@@ -65,12 +65,14 @@ MODEL_OPTIONS: ProviderModeOptions = {
     },
     "deepseek": {
         "quick": [
-            ("DeepSeek V4 Flash - Latest V4 fast model", "deepseek-v4-flash"),
+            ("DeepSeek V4.1 Flash - Latest V4 fast model", "deepseek-v4.1-flash"),
+            ("DeepSeek V4 Flash - Previous fast model", "deepseek-v4-flash"),
             ("DeepSeek V4 Pro - Flagship model", "deepseek-v4-pro"),
             ("Custom model ID", "custom"),
         ],
         "deep": [
             ("DeepSeek V4 Pro - Latest V4 flagship model", "deepseek-v4-pro"),
+            ("DeepSeek V4.1 Flash - Latest V4 fast model", "deepseek-v4.1-flash"),
             ("DeepSeek V4 Flash - Fast alternative", "deepseek-v4-flash"),
             ("Custom model ID", "custom"),
         ],
@@ -78,6 +80,7 @@ MODEL_OPTIONS: ProviderModeOptions = {
     "opencodego": {
         "quick": [
             ("MiniMax M3 - 512K, multimodal (via OpenCode Go)", "minimax-m3"),
+            ("DeepSeek V4.1 Flash - via OpenCode Go", "deepseek-v4.1-flash"),
             ("DeepSeek V4 Flash - via OpenCode Go", "deepseek-v4-flash"),
             ("DeepSeek V4 Pro - via OpenCode Go", "deepseek-v4-pro"),
             ("Custom model ID", "custom"),
@@ -85,6 +88,7 @@ MODEL_OPTIONS: ProviderModeOptions = {
         "deep": [
             ("MiniMax M3 - 512K, multimodal (via OpenCode Go)", "minimax-m3"),
             ("DeepSeek V4 Pro - via OpenCode Go", "deepseek-v4-pro"),
+            ("DeepSeek V4.1 Flash - via OpenCode Go", "deepseek-v4.1-flash"),
             ("DeepSeek V4 Flash - via OpenCode Go", "deepseek-v4-flash"),
             ("Custom model ID", "custom"),
         ],

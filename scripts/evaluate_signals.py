@@ -40,6 +40,13 @@ _TICKER_RE = re.compile(r"^\d{6}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _load_env() -> None:
+    """Load the project ``.env`` only for execution, not for plan/tests."""
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+
 def _csv(value: str) -> list[str]:
     return [item.strip() for item in str(value or "").split(",") if item.strip()]
 
@@ -264,8 +271,10 @@ def main(argv=None) -> int:
     args = _parse_args(argv)
     if args.run and args.from_logs:
         raise SystemExit("--run and --from-logs are mutually exclusive")
-    config = _config(args)
     from_logs = bool(args.from_logs)
+    if not args.plan and (args.run or from_logs):
+        _load_env()
+    config = _config(args)
     if args.plan:
         _plan(config, from_logs=from_logs, args=args)
         return 0

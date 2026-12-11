@@ -580,6 +580,15 @@ class TradingAgentsGraph:
         # 项目级 LLM 请求超时/重试（#300705 静默卡死兜底）。
         kwargs.update(self._resilience_kwargs(provider))
 
+        # OpenCode Go routes text requests by a stable session id.  Use the
+        # per-run evidence id so one analysis is one routing/caching session;
+        # direct callers without one fall back to env / a process-scoped uuid.
+        kwargs["opencode_session"] = (
+            self.config.get("evidence_run_id")
+            or self.config.get("session_id")
+            or ""
+        )
+
         if provider == "google":
             thinking_level = self.config.get("google_thinking_level")
             if thinking_level:

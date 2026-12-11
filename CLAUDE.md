@@ -189,7 +189,24 @@ alpha | holding]` 结构，且 holding 带 `d` 后缀）。
 正确）被记成失败，v0.5.5 改正。
 
 ### 模型兼容性
-deepseek-v4-flash 等模型在 tool call 时可能返回中文股票名而非 6 位代码。`safe_ticker_component` 已加兜底自动转码，但不同模型表现仍有差异。
+deepseek-v4-flash / deepseek-v4.1-flash 等模型在 tool call 时可能返回中文股票名而非
+6 位代码。`safe_ticker_component` 已加兜底自动转码，但不同模型表现仍有差异。
+
+### OpenCode Go 会话头（v0.5.23）
+`OpenAIClient` 在 base_url 含 `opencode.ai` 时自动发送 `x-opencode-session`：
+优先 `opencode_session`（`TradingAgentsGraph` 用 per-run `evidence_run_id`），其次
+`OPENCODEGO_SESSION` / `OPENCODE_SESSION`，最后进程级 UUID；同时发送
+`User-Agent: tradingagents-astock`。缺这个头 gateway 会返回 `MissingSessionID`。
+当前 Go 订阅里的模型 ID 是 `deepseek-v4.1-flash` / `deepseek-v4-pro`；
+`deepseek-v4-flash` 可能不在订阅内，catalog 里两个都保留。
+**新增 OpenAI 兼容 provider 时，先确认它是否要求自有会话/身份头。**
+
+### ModelRuntime 必须能被 LangChain 管道调用（v0.5.23）
+`GraphSetup` / agents 收到的是 `ModelRuntime`，`prompt | runtime` 依赖
+`runtime.__call__`（内部转 `invoke`，保留 ContextBudget 与错误归一）。删掉它会让
+`force_partial_report` 等裸管道路径报 “Expected a Runnable”。
+`tests/test_model_runtime_graph.py` 锁定 `prompt | runtime` 能跑。
+⚠️ 不要为了修管道而把 GraphSetup 改回收 `langchain_model`——那会丢掉 run 级预算。
 
 ### 交互式 CLI 必须与 headless/Web 同源（v0.5.23）
 `cli.models.AnalystType`、`cli.utils.ANALYST_ORDER` 与 `cli/main.MessageBuffer` 的

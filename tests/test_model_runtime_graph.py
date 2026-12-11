@@ -24,6 +24,22 @@ class _FakeClient:
         return _FakeModel()
 
 
+def test_runtime_works_on_the_right_of_a_prompt_pipe():
+    from langchain_core.messages import AIMessage
+    from langchain_core.prompts import ChatPromptTemplate
+
+    from tradingagents.llm_clients.runtime import ModelRuntime
+
+    class _Model:
+        def invoke(self, input, config=None, **kwargs):
+            return AIMessage(content="ok")
+
+    runtime = ModelRuntime(provider="fake", model="fake", langchain_model=_Model())
+    chain = ChatPromptTemplate.from_messages([("human", "{q}")]) | runtime
+
+    assert chain.invoke({"q": "hello"}).content == "ok"
+
+
 def test_graph_builds_runtimes_for_quick_deep_and_roles(monkeypatch, tmp_path):
     monkeypatch.setattr(tg, "create_llm_client", lambda *args, **kwargs: _FakeClient())
     config = {
