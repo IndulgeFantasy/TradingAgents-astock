@@ -1,7 +1,14 @@
+from datetime import date
+
 from langchain_core.tools import tool
 from typing import Annotated
 import re
 from tradingagents.dataflows.interface import route_to_vendor
+from tradingagents.dataflows.text_cache import text_cache_decorator
+
+
+def _news_ttl(curr_date: str) -> int:
+    return 600 if str(curr_date)[:10] >= date.today().isoformat() else 86_400
 
 _A_STOCK_CODE_RE = re.compile(r"^\d{6}$")
 
@@ -23,6 +30,11 @@ def _validate_a_stock_code(tool_name: str, ticker: str) -> tuple[bool, str]:
 
 
 @tool
+@text_cache_decorator(
+    "news_stock",
+    lambda ticker, start_date, end_date: (ticker, start_date, end_date),
+    lambda ticker, start_date, end_date: _news_ttl(end_date),
+)
 def get_news(
     ticker: Annotated[str, "6-digit A-stock code (e.g. 600379). Must be numeric, NOT company name or Chinese text"],
     start_date: Annotated[str, "Start date in yyyy-mm-dd format"],
@@ -44,6 +56,15 @@ def get_news(
     return route_to_vendor("get_news", code_or_message, start_date, end_date)
 
 @tool
+@text_cache_decorator(
+    "news_global",
+    lambda curr_date, look_back_days=7, limit=20: (
+        curr_date,
+        look_back_days,
+        limit,
+    ),
+    lambda curr_date, look_back_days=7, limit=20: _news_ttl(curr_date),
+)
 def get_global_news(
     curr_date: Annotated[str, "Current date in yyyy-mm-dd format"],
     look_back_days: Annotated[int, "Number of days to look back"] = 7,

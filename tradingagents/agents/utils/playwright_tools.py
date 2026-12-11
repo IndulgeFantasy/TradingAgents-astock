@@ -19,6 +19,8 @@ from typing import Annotated
 from langchain_core.tools import tool
 
 from tradingagents.contracts.tools import Provenance, ToolResult
+from tradingagents.dataflows.f10_cache import cached_f10
+from tradingagents.dataflows.text_cache import text_cache_decorator
 from tradingagents.dataflows.news_time import (
     as_of_notice,
     filter_news_as_of,
@@ -72,6 +74,18 @@ def _date_le(value, cutoff: str) -> bool:
     )
 
 
+def _current_text_ttl(
+    curr_date: str, *, current: int = 300, historical: int = 86_400
+) -> int:
+    return current if str(curr_date)[:10] >= date.today().isoformat() else historical
+
+
+def _search_engine_key() -> str:
+    from tradingagents.dataflows.config import get_config
+
+    return str(get_config().get("search_engine") or "quark").strip().lower()
+
+
 def _asof_notice(curr_date: str, what: str) -> str:
     """Notice for a tool that can keep dated records as of the analysis day."""
     cutoff = _parse_ymd(curr_date)
@@ -93,7 +107,9 @@ def get_stock_basic(
         return f"[股本结构] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_basic(code)
+        result = cached_f10(
+            "stock_basic", code, lambda: client.stock_basic(code)
+        )
         if not result.get("success"):
             return f"[股本结构] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -161,7 +177,9 @@ def get_stock_homepage(
         return f"[首页] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_homepage(code)
+        result = cached_f10(
+            "stock_homepage", code, lambda: client.stock_homepage(code)
+        )
         if not result.get("success"):
             return f"[首页] {code}: {result.get('error', '')}"
         d = result.get("data", {})
@@ -213,7 +231,9 @@ def get_stock_dividend(
         return f"[分红融资] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_dividend(code)
+        result = cached_f10(
+            "stock_dividend", code, lambda: client.stock_dividend(code)
+        )
         if not result.get("success"):
             return f"[分红融资] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -389,7 +409,11 @@ def get_stock_industry_peers(
         return f"[行业对标] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_industry_peers(code)
+        result = cached_f10(
+            "stock_industry_peers",
+            code,
+            lambda: client.stock_industry_peers(code),
+        )
         if not result.get("success"):
             return f"[行业对标] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -431,7 +455,9 @@ def get_stock_holder(
         return f"[股东研究] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_holder(code)
+        result = cached_f10(
+            "stock_holder", code, lambda: client.stock_holder(code)
+        )
         if not result.get("success"):
             return f"[股东研究] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -582,7 +608,11 @@ def get_stock_equity_history(
         return f"[股本历史] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_equity_history(code)
+        result = cached_f10(
+            "stock_equity_history",
+            code,
+            lambda: client.stock_equity_history(code),
+        )
         if not result.get("success"):
             return f"[股本历史] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -638,7 +668,9 @@ def get_stock_position(
         return f"[主力持仓] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
-        result = client.stock_position(code)
+        result = cached_f10(
+            "stock_position", code, lambda: client.stock_position(code)
+        )
         if not result.get("success"):
             return f"[主力持仓] {code}: {result.get('error', '')}"
         data = result.get("data", {})
@@ -688,6 +720,11 @@ def get_stock_position(
 
 
 @tool("get_market_context")
+@text_cache_decorator(
+    "market_context",
+    lambda curr_date: (curr_date,),
+    lambda curr_date: _current_text_ttl(curr_date, current=300),
+)
 def get_market_context(curr_date: str) -> str:
     """获取主要大盘指数概况（上证/沪深300/深证成指/创业板指/科创50/中证500/国证2000，含均线/MACD/换手率/近5日K线(开盘/收盘/最高/最低/涨跌幅/成交量/成交额/换手率)+两市成交额+涨跌家数+北向南向资金+融资余额+领涨板块）。
 
@@ -1176,6 +1213,18 @@ def get_stock_levels(
 # ═══════════════════════════════════════════════════════════════
 
 @tool("get_industry_hotmap")
+@text_cache_decorator(
+    "industry_hotmap",
+    lambda curr_date, level="bk2", top_n=20, ticker="": (
+        curr_date,
+        level,
+        top_n,
+        ticker,
+    ),
+    lambda curr_date, level="bk2", top_n=20, ticker="": _current_text_ttl(
+        curr_date, current=600
+    ),
+)
 def get_industry_hotmap(
     curr_date: Annotated[str, "分析日期 yyyy-mm-dd；必须传当前分析日期"],
     level: str = "bk2",
@@ -1268,6 +1317,19 @@ def get_industry_hotmap(
 # ═══════════════════════════════════════════════════════════════
 
 @tool("get_web_search")
+@text_cache_decorator(
+    "web_search",
+    lambda curr_date, query, count=20, freshness="week": (
+        _search_engine_key(),
+        curr_date,
+        query,
+        count,
+        freshness,
+    ),
+    lambda curr_date, query, count=20, freshness="week": _current_text_ttl(
+        curr_date, current=600
+    ),
+)
 def get_web_search(
     curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布时间过滤"],
     query: Annotated[str, "搜索词，如 '宁德时代 欧盟反补贴' / '证监会 减持新规' / '白酒板块 资金'"],
@@ -1357,6 +1419,11 @@ def get_web_search(
 
 
 @tool("get_stock_news")
+@text_cache_decorator(
+    "stock_news_em",
+    lambda curr_date, limit=120: (curr_date, limit),
+    lambda curr_date, limit=120: _current_text_ttl(curr_date),
+)
 def get_stock_news(
     curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布时间过滤"],
     limit: Annotated[int, "返回条数 1-120，默认 120（全量）"] = 120,
@@ -1416,6 +1483,11 @@ def get_stock_news(
 
 
 @tool("get_f10_news")
+@text_cache_decorator(
+    "f10_news",
+    lambda code, curr_date, limit=15: (code, curr_date, limit),
+    lambda code, curr_date, limit=15: 3_600,
+)
 def get_f10_news(
     code: str,
     curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布日期过滤"],
@@ -1502,6 +1574,11 @@ def get_f10_news(
 
 
 @tool("get_article_content")
+@text_cache_decorator(
+    "article_content",
+    lambda curr_date, url, max_chars=3000: (curr_date, url, max_chars),
+    lambda curr_date, url, max_chars=3000: 86_400,
+)
 def get_article_content(
     curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，用于拒绝未来文章"],
     url: Annotated[str, "文章完整 URL（必须是 http/https）"],

@@ -8,6 +8,8 @@ import pytest
 
 from tradingagents.agents.utils import playwright_tools as pt
 from tradingagents.dataflows import a_stock
+from tradingagents.dataflows import config as data_config
+from tradingagents.dataflows import f10_cache
 
 HISTORICAL = "2026-01-05"
 TODAY = date.today().isoformat()
@@ -140,6 +142,15 @@ class _FakeF10Client:
                 ],
             },
         }
+
+
+@pytest.fixture(autouse=True)
+def temp_f10_cache(tmp_path):
+    old = data_config.get_config()
+    data_config.set_config({**old, "data_cache_dir": str(tmp_path)})
+    f10_cache.clear_cache()
+    yield
+    data_config.set_config(old)
 
 
 @pytest.fixture()

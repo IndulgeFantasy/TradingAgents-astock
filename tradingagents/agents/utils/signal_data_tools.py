@@ -1,8 +1,11 @@
+from datetime import date
+
 from langchain_core.tools import tool
 from typing import Annotated
 from tradingagents.contracts.tools import ToolResult
 from tradingagents.dataflows.evidence_metadata import tool_result_from_text
 from tradingagents.dataflows.interface import route_to_vendor
+from tradingagents.dataflows.text_cache import text_cache_decorator
 
 
 @tool
@@ -160,6 +163,15 @@ def get_lockup_expiry(
 
 
 @tool
+@text_cache_decorator(
+    "industry_comparison",
+    lambda ticker, curr_date: (ticker, curr_date),
+    lambda ticker, curr_date: (
+        600
+        if str(curr_date)[:10] >= date.today().isoformat()
+        else 86_400
+    ),
+)
 def get_industry_comparison(
     ticker: Annotated[str, "A-stock code (e.g. 000858)"],
     curr_date: Annotated[str, "Date in YYYY-MM-DD format"],

@@ -258,7 +258,7 @@ def test_article_content_refuses_future_or_undated_for_history(monkeypatch):
     future = FakeClient("2026-02-01 10:00:00")
     monkeypatch.setattr(pt, "_get_client", lambda: future)
     text = pt.get_article_content.invoke(
-        {"curr_date": "2026-01-05", "url": "https://example.com/a"}
+        {"curr_date": "2026-01-05", "url": "https://example.com/future"}
     )
     assert "BODY TEXT" not in text
     assert "晚于分析日" in text
@@ -266,7 +266,7 @@ def test_article_content_refuses_future_or_undated_for_history(monkeypatch):
     undated = FakeClient("")
     monkeypatch.setattr(pt, "_get_client", lambda: undated)
     text = pt.get_article_content.invoke(
-        {"curr_date": "2026-01-05", "url": "https://example.com/a"}
+        {"curr_date": "2026-01-05", "url": "https://example.com/undated"}
     )
     assert "BODY TEXT" not in text
     assert "无法确认发布日期" in text
@@ -274,7 +274,7 @@ def test_article_content_refuses_future_or_undated_for_history(monkeypatch):
     as_of = FakeClient("2025-12-01 10:00:00")
     monkeypatch.setattr(pt, "_get_client", lambda: as_of)
     text = pt.get_article_content.invoke(
-        {"curr_date": "2026-01-05", "url": "https://example.com/a"}
+        {"curr_date": "2026-01-05", "url": "https://example.com/asof"}
     )
     assert "BODY TEXT" in text
 

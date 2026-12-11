@@ -50,6 +50,13 @@ Breaking changes within the 0.x line are called out explicitly.
   `finalize/close` 清理，不跨 run 复用实盘数据。
 - 新增 `tool_memoization_enabled` 配置（默认 True）和
   `TRADINGAGENTS_DISABLE_TOOL_MEMO` 环境变量。
+- `_tencent_quote` 增加 30 秒进程内 TTL（`TRADINGAGENTS_QUOTE_TTL`），
+  同一 run 的估值/一致预期/校验不再重复请求腾讯。
+- 新增 `dataflows/f10_cache.py`：F10 当前快照按 `(endpoint, code, fetch_day)`
+  缓存 1 小时，命中标 `cache_hit/fetched_at`。
+- 新增 `dataflows/text_cache.py`：新闻/大盘/行业/正文渲染文本按显式 TTL 缓存
+  （当前新闻 10 分钟、历史窗口 1 天、F10 新闻 1 小时、正文 1 天、大盘/行业 5–10 分钟），
+  错误文本不缓存。
 
 ### 新增：结构化记忆与跨 ticker 结算
 

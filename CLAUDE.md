@@ -194,6 +194,15 @@ per-run 工具结果 memo 在 `dataflows/run_memo.py`，只缓存一次 run 内�
 `(run_id, tool, args)` 的成功结果，`prepare_graph_run` 开始和 `finalize/close` 清理，
 不会跨 run 复用实盘数据。
 
+数据复用缓存（v0.5.24）：
+- `_tencent_quote` 有 30 秒进程内 TTL（`TRADINGAGENTS_QUOTE_TTL` 可调），同一 run
+  的 fundamentals/valuation/profit_forecast 不再重复请求腾讯；
+- `dataflows/f10_cache.py` 按 `(endpoint, code, fetch_day)` 缓存当前快照 1 小时；
+  命中时加 `cache_hit/fetched_at`，`_data_time_line` 显示“应用缓存”；
+- `dataflows/text_cache.py` 缓存渲染后的新闻/大盘文本：当前新闻 10 分钟、
+  历史窗口 1 天、F10 新闻 1 小时、正文 1 天、大盘/行业 5–10 分钟；错误文本不缓存；
+- 这些缓存只解决重复取数，**不替代 `curr_date` 截断**：历史分析仍要过滤/略去快照。
+
 ### 非 A 股代码防护（v0.5.3 新增，v0.5.5 补全）
 `_normalize_ticker()` 会拒绝港股（4~5 位数字 / `.HK`）与美股代码。**新增任何 vendor
 方法都必须走它，不要直接调 `safe_ticker_component`**——后者只做路径安全校验，不认市场。

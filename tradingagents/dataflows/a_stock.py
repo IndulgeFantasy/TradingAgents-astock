@@ -41,6 +41,7 @@ from tradingagents.contracts.limits import (
 from tradingagents.compute.cyq import _compute_cyq, _CYQ_KLINE_COUNT
 import requests as _requests
 
+from .f10_cache import cached_f10
 from .news_time import as_of_notice, filter_news_as_of, filter_news_window
 from .utils import safe_ticker_component
 
@@ -510,11 +511,43 @@ def _mootdx_call(method: str, **kwargs):
 # Tencent Finance API
 # ---------------------------------------------------------------------------
 
-def _tencent_quote(codes: list[str]) -> dict[str, dict]:
-    """Batch real-time quotes from Tencent Finance (qt.gtimg.cn).
+_QUOTE_CACHE: dict[tuple[str, ...], tuple[float, dict[str, dict]]] = {}
+_QUOTE_LOCK = threading.RLock()
+_QUOTE_TTL = float(os.environ.get("TRADINGAGENTS_QUOTE_TTL", "30"))
 
-    Returns dict[code] -> {name, price, pe_ttm, pb, mcap_yi, ...}
+
+def _clear_quote_cache() -> None:
+    with _QUOTE_LOCK:
+        _QUOTE_CACHE.clear()
+
+
+def _tencent_quote(codes: list[str]) -> dict[str, dict]:
+    """Batch real-time quotes from Tencent, with a short in-process TTL.
+
+    Several tools in one run ask for the same code (fundamentals, valuation,
+    forecast).  A 30-second cache removes those duplicate HTTP requests without
+    letting a quote cross into another analysis day.
     """
+    normalized = tuple(
+        sorted({str(code).strip().upper() for code in codes if str(code).strip()})
+    )
+    if not normalized:
+        return {}
+    if _QUOTE_TTL > 0:
+        with _QUOTE_LOCK:
+            entry = _QUOTE_CACHE.get(normalized)
+            if entry is not None and time.monotonic() - entry[0] < _QUOTE_TTL:
+                return _json.loads(_json.dumps(entry[1]))  # cheap deep copy
+
+    result = _tencent_quote_raw(list(normalized))
+    if result and _QUOTE_TTL > 0:
+        with _QUOTE_LOCK:
+            _QUOTE_CACHE[normalized] = (time.monotonic(), result)
+    return _json.loads(_json.dumps(result))
+
+
+def _tencent_quote_raw(codes: list[str]) -> dict[str, dict]:
+    """Uncached Tencent quote fetch; callers normally use _tencent_quote()."""
     prefixed = [f"{_get_prefix(c)}{c}" for c in codes]
     url = "https://qt.gtimg.cn/q=" + ",".join(prefixed)
     req = urllib.request.Request(url)
@@ -2090,7 +2123,9 @@ def _company_events_playwright(code: str, curr_date: str = None):
     try:
         from playwright_service.client import PlaywrightClient
         client = PlaywrightClient()
-        result = client.company_events(code)
+        result = cached_f10(
+            "company_events", code, lambda: client.company_events(code)
+        )
     except Exception as e:
         logger.warning("playwright company_events transport failed for %s: %s", code, str(e)[:200])
         return None

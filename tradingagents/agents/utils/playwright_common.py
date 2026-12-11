@@ -31,7 +31,10 @@ def _data_time_line(result: dict, label: str = "获取时间") -> str:
 
     服务端 SWR stale 命中时, 响应含 stale/fetched_at(真实抓取时刻)——
     必须标注, 防止 LLM 把旧数据当最新数据; 否则渲染层"获取时间=现在"会误导。
+    应用层 F10 缓存命中同样标注真实抓取时刻。
     """
+    if result.get("cache_hit") and result.get("fetched_at"):
+        return f"# 数据时间: {result['fetched_at']} (应用缓存)"
     if result.get("stale") and result.get("fetched_at"):
         return f"# ⚠️ 数据时间: {result['fetched_at']} (缓存旧数据, 后台刷新中)"
     return f"# {label}: {_now()}"
