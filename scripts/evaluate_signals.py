@@ -120,9 +120,12 @@ def _parse_args(argv=None):
     parser.add_argument("--bars", type=int, default=1_200, help="K-lines fetched per ticker")
     parser.add_argument(
         "--price-source",
-        choices=("auto", "playwright", "sina"),
+        choices=("auto", "playwright", "tencent", "sina"),
         default="auto",
-        help="auto tries playwright_service, then falls back to Sina HTTP",
+        help=(
+            "auto tries playwright_service, then falls back to Tencent qfq HTTP; "
+            "'sina' is a deprecated alias for 'tencent' (Sina daily bars are unadjusted)"
+        ),
     )
     parser.add_argument("--refresh-prices", action="store_true")
     parser.add_argument(

@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.10
-- **当前版本**: 0.5.23（2026-12-08）
+- **当前版本**: 0.5.24（2026-12-11）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -160,6 +160,21 @@ playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
   `get_stock_levels`。历史日期直接返回 `_snapshot_notice` 并**略去数值**，不得输出当前
   价格/涨跌停/支撑压力，避免模型把它们当成分析日事实。
 - 新增此类工具必须沿用同一契约；能截断就截断，不能截断就告警并略去，不能收了 `curr_date` 不用。
+
+新闻类工具（2026-12-11 修复）同样必须防前视：
+`get_global_news` / `get_stock_news` / `get_f10_news` / `get_web_search` /
+`get_article_content` 都收 `curr_date`，历史日期只保留
+`[curr_date - look_back, curr_date]` 内、且发布日期可确认的条目；无日期条目略去。
+`get_web_search` 历史分析不返回夸克 AI 总结（它基于当前网页），Bing 的
+`freshness=week` 也不能用于历史窗口；`get_article_content` 遇到未来/无日期文章
+只返回拒绝原因，不返回正文。过滤逻辑集中在 `dataflows/news_time.py`，
+**不要再在各工具里各写一套日期解析**。
+
+行情复权：任何跨除权日的收益/形态计算必须用前复权。playwright 页面窗口约 120 根，
+超过后服务端默认 `fqt=0` 重取，因此 `graph/returns.py`、`PlaywrightPriceSource`、
+`get_stock_kline_full`、`analyze_pattern` 显式传 `fqt=1`。Sina 的
+`getKLineData` 是未复权日线，不能再用于后验收益；HTTP 兜底走腾讯 `qfq`
+（`_tencent_qfq_kline`）。评估价格缓存文件是 `<ticker>-qfq.json`，避免复用旧的不复权缓存。
 
 ### 非 A 股代码防护（v0.5.3 新增，v0.5.5 补全）
 `_normalize_ticker()` 会拒绝港股（4~5 位数字 / `.HK`）与美股代码。**新增任何 vendor

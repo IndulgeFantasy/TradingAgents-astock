@@ -42,7 +42,8 @@ def analyze_pattern(
         )
         client = _get_client()
         fetch_days = _fetch_days_covering(days, curr_date)
-        result = client.stock_kline_full(code, fetch_days)
+        # Keep the series forward-adjusted (same convention as the K-line tool).
+        result = client.stock_kline_full(code, fetch_days, fqt=1)
         if not result.get("success"):
             return f"[K线形态] {code}: {result.get('error', '')}"
         records = _filter_klines_as_of(result.get("data", []), curr_date, days)

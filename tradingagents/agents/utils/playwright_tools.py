@@ -13,12 +13,18 @@ Two categories:
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated
 
 from langchain_core.tools import tool
 
 from tradingagents.contracts.tools import Provenance, ToolResult
+from tradingagents.dataflows.news_time import (
+    as_of_notice,
+    filter_news_as_of,
+    infer_publish_date_from_url,
+    parse_publish_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -596,7 +602,9 @@ def get_stock_kline_full(
         days = max(1, int(days))
         client = _get_client()
         fetch_days = _fetch_days_covering(days, curr_date)
-        result = client.stock_kline_full(code, fetch_days)
+        # fqt=1: historical dates need >120 bars, and the service otherwise
+        # re-fetches unadjusted prices (fqt=0), mixing adjustment conventions.
+        result = client.stock_kline_full(code, fetch_days, fqt=1)
         if not result.get("success"):
             return f"[K线增强] {code}: {result.get('error', '')}", None
         records = _filter_klines_as_of(result.get("data", []), curr_date, days)
@@ -1025,6 +1033,7 @@ def get_industry_hotmap(
 
 @tool("get_web_search")
 def get_web_search(
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布时间过滤"],
     query: Annotated[str, "搜索词，如 '宁德时代 欧盟反补贴' / '证监会 减持新规' / '白酒板块 资金'"],
     count: Annotated[int, "返回结果条数 1-20，默认 20"] = 20,
     freshness: Annotated[str, "时间过滤: ''(不限) / 'day'(24小时) / 'week'(一周) / 'month'(一月)，默认 week"] = "week",
@@ -1032,16 +1041,25 @@ def get_web_search(
     """网页搜索（国内直连，无需代理）: 返回标题/URL/摘要/来源域名/发布时间。
 
     搜索引擎由配置 search_engine 决定: quark(夸克 AI, 含 AI 结构化总结) 或 bing(Bing cn)。
+    历史分析（curr_date 早于今天）只保留发布日期在分析日及回溯窗口内的结果，
+    略去未来结果和无日期结果；AI 总结基于当前网页，历史分析不返回。
     用于检索 get_news 覆盖不到的定向问题（特定事件、传闻、政策原文、行业动态）。
     命中权威来源（财联社/证券时报/东财等）且需要看细节时，可再调用 get_article_content 抓正文。
     """
+    analysis_date = _parse_ymd(curr_date)
+    if analysis_date is None:
+        return f"[搜索] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    historical = analysis_date < date.today()
     try:
         from tradingagents.dataflows.config import get_config
 
         engine = (get_config().get("search_engine") or "quark").strip().lower()
         client = _get_client()
         if engine == "bing":
-            result = client.search_bing(query, count, freshness)
+            # "week" is relative to today; for a historical analysis it would
+            # only return current pages, so search without a freshness filter
+            # and let the publication-date filter below do the cut.
+            result = client.search_bing(query, count, "" if historical else freshness)
             engine_label = "Bing (cn)"
         else:
             result = client.search_quark(query, min(count, 20))
@@ -1049,14 +1067,37 @@ def get_web_search(
         if not result.get("success"):
             return f"[搜索] {query}: {result.get('error', '')}"
         results = result.get("results", [])
+        dropped = 0
+        if historical:
+            look_back = {"day": 1, "week": 7, "month": 30}.get(
+                str(freshness).strip().lower(), 30
+            )
+            results, dropped = filter_news_as_of(
+                results,
+                curr_date=curr_date,
+                look_back_days=look_back,
+                keys=("publish_time", "time", "date"),
+            )
+            if not results:
+                return (
+                    f"[搜索] {query}: 历史分析 {curr_date} 没有可确认发布于该日及之前"
+                    f"（近 {look_back} 天）的结果；已略去 {dropped} 条当前/无日期结果"
+                    "（避免未来函数）"
+                )
         if not results and not result.get("ai_summary"):
             return f"[搜索] {query}: 无结果"
+        total_label = len(results) if historical else result.get("count", len(results))
         lines = [
-            f"# 网页搜索: {query} | 共 {result.get('count', len(results))} 条",
+            f"# 网页搜索: {query} | 共 {total_label} 条",
             f"# 数据源: {engine_label}",
-            "",
         ]
-        ai_summary = result.get("ai_summary", "")
+        if historical:
+            lines.append(
+                f"# 分析日: {curr_date} | 仅保留该日及之前发布的结果"
+                f"（已略去 {dropped} 条当前/无日期结果）"
+            )
+        lines.append("")
+        ai_summary = "" if historical else result.get("ai_summary", "")
         if ai_summary:
             lines.append("## AI 总结")
             lines.append(ai_summary.strip())
@@ -1081,6 +1122,7 @@ def get_web_search(
 
 @tool("get_stock_news")
 def get_stock_news(
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布时间过滤"],
     limit: Annotated[int, "返回条数 1-120，默认 120（全量）"] = 120,
 ) -> str:
     """东财股票频道新闻汇总（https://stock.eastmoney.com/ 页面爬取）。
@@ -1088,8 +1130,10 @@ def get_stock_news(
     按区块返回重点栏目新闻：股市聚焦(焦点/题材/个股/市场/主力)、大盘分析、板块聚焦、
     行业研究、热门股追踪、主力动态、股市直播、港股聚焦、亚太市场等。
     每条含: 完整标题/文章链接/发布时间(如有)/所属区块。
-    用于快速浏览当日 A 股市场要闻全貌，补充 get_news/get_global_news 的覆盖。
+    历史分析按发布时间截断；无法确认日期的条目会被略去。
     """
+    if _parse_ymd(curr_date) is None:
+        return f"[股市新闻] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_news_em(limit)
@@ -1098,9 +1142,25 @@ def get_stock_news(
         items = result.get("data", [])
         if not items:
             return "[股市新闻] 无数据"
+        start_date = (_parse_ymd(curr_date) - timedelta(days=7)).isoformat()
+        historical = _parse_ymd(curr_date) < date.today()
+        kept, dropped = filter_news_as_of(
+            items,
+            curr_date=curr_date,
+            look_back_days=7,
+            keys=("time",),
+        )
+        if historical and not kept:
+            return (
+                f"[股市新闻] {curr_date}: 当前页面没有可确认发布日期的条目，"
+                "历史分析已略去（避免未来函数）"
+            )
+        items = kept
+        notice = as_of_notice(dropped, start_date, curr_date) if historical else ""
         lines = [
             f"# 东财股市聚焦新闻 (stock.eastmoney.com) | 共 {result.get('total', len(items))} 条，显示 {len(items)} 条",
             _data_time_line(result),
+            notice,
             "",
         ]
         for it in items:
@@ -1122,6 +1182,7 @@ def get_stock_news(
 @tool("get_f10_news")
 def get_f10_news(
     code: str,
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，按发布日期过滤"],
     limit: Annotated[int, "新闻返回条数，默认 15"] = 15,
 ) -> str:
     """获取个股新闻公告与机构研报（同花顺F10 news.html）。
@@ -1129,35 +1190,63 @@ def get_f10_news(
     返回:
     1. 个股新闻列表（标题/日期/来源/作者/链接，来源含同花顺iNews等）
     2. 机构研报列表（评级/研报标题/机构/报告日期）
-    用于补充 get_news 的个股新闻覆盖（F10 口径，含研报评级）。
+    历史分析按发布日期截断；无法确认日期的条目会被略去。
     """
+    if _parse_ymd(curr_date) is None:
+        return f"[F10新闻] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     try:
         client = _get_client()
         result = client.stock_news_f10(code, limit)
         if not result.get("success"):
             return f"[F10新闻] {code}: {result.get('error', '')}"
         data = result.get("data", {})
+        historical = _parse_ymd(curr_date) < date.today()
+        # F10 lists are already short and newest-first; a narrow lower bound
+        # would turn a dormant stock into "no news".  Keep a year so the
+        # as-of cutoff, not the lookback, is what matters here.
+        news, news_dropped = filter_news_as_of(
+            data.get("news") or [],
+            curr_date=curr_date,
+            look_back_days=365,
+            keys=("date",),
+        )
+        research, research_dropped = filter_news_as_of(
+            data.get("research_reports") or [],
+            curr_date=curr_date,
+            look_back_days=365,
+            keys=("date",),
+        )
+        if historical and not news and not research:
+            return (
+                f"[F10新闻] {code}: 分析日 {curr_date} 附近没有可确认发布日期的"
+                "新闻/研报，历史分析已略去（避免未来函数）"
+            )
+        notice = ""
+        if historical:
+            start_date = (_parse_ymd(curr_date) - timedelta(days=365)).isoformat()
+            notice = as_of_notice(
+                news_dropped + research_dropped, start_date, curr_date
+            )
         lines = [
             f"# F10 新闻公告: {code}",
             f"# 数据源: 同花顺F10 (news.html)",
             _data_time_line(result),
+            notice,
             "",
         ]
-        news = data.get("news") or []
         if news:
             lines.append(f"## 个股新闻 (共{data.get('total', '?')}条，显示{len(news)}条)")
             for it in news:
                 title = it.get("title", "")
-                date = it.get("date", "")
+                pub_date = it.get("date", "")
                 source = it.get("source", "")
                 url = it.get("url", "")
-                date_str = f" ({date})" if date else ""
+                date_str = f" ({pub_date})" if pub_date else ""
                 src_str = f" [{source}]" if source else ""
                 lines.append(f"### {title}{date_str}{src_str}")
                 if url:
                     lines.append(f"  链接: {url}")
             lines.append("")
-        research = data.get("research_reports") or []
         if research:
             lines.append(f"## 机构研报 ({len(research)} 条)")
             lines.append(f"  {'评级':<6} {'研报标题':<44} {'机构':<16} {'日期'}")
@@ -1178,25 +1267,52 @@ def get_f10_news(
 
 @tool("get_article_content")
 def get_article_content(
+    curr_date: Annotated[str, "分析日期 yyyy-mm-dd；历史分析必须传，用于拒绝未来文章"],
     url: Annotated[str, "文章完整 URL（必须是 http/https）"],
     max_chars: Annotated[int, "正文最大字符数，默认 3000"] = 3000,
 ) -> str:
     """打开网页抓取正文（CDP 真实浏览器）: 返回标题/发布时间/正文文本。
 
     站点专用选择器（东财/财联社/新浪/证券时报/同花顺/微信）+ 通用启发式兜底。
+    历史分析要求文章发布日期可确认且不晚于分析日，否则只返回拒绝原因，不返回正文。
     用于搜索结果命中权威来源后阅读全文细节；抓取失败时回退 SERP 摘要。
     """
+    analysis_date = _parse_ymd(curr_date)
+    if analysis_date is None:
+        return f"[正文抓取] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    historical = analysis_date < date.today()
     try:
         client = _get_client()
         result = client.fetch_article(url, max_chars)
         if not result.get("success"):
             return f"[正文抓取] {url}: {result.get('error', '')}"
+        publish_time = result.get("publish_time")
+        published = parse_publish_date(publish_time, ref_date=analysis_date)
+        inferred = False
+        if published is None:
+            published = infer_publish_date_from_url(url)
+            inferred = published is not None
+        if historical:
+            if published is None:
+                return (
+                    f"[正文抓取] {url}: 历史分析要求发布日期可确认且不晚于 "
+                    f"{curr_date}，但该页无法确认发布日期"
+                    f"（publish_time={publish_time!r}），已拒绝返回正文"
+                    "（避免未来函数）"
+                )
+            if published > analysis_date:
+                return (
+                    f"[正文抓取] {url}: 发布于 {published.isoformat()}，晚于分析日 "
+                    f"{curr_date}，已拒绝返回正文（避免未来函数）"
+                )
         lines = [
             f"# {result.get('title', '')}",
             f"# 来源: {result.get('source_domain', '')}",
         ]
-        if result.get("publish_time"):
-            lines.append(f"# 发布时间: {result['publish_time']}")
+        if publish_time:
+            lines.append(f"# 发布时间: {publish_time}")
+        elif inferred:
+            lines.append(f"# 发布时间: {published.isoformat()}（由 URL 推断）")
         lines.append("")
         lines.append(result.get("text", ""))
         if result.get("truncated"):

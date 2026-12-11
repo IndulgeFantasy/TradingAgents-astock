@@ -329,13 +329,18 @@ def cached_retry_output(
 
 
 _TOOL_CACHE_ENV = "TRADINGAGENTS_TOOL_CACHE_DIR"
+# Bump whenever a cached tool's output semantics change (adjustment
+# convention, as-of filtering, unit, ...).  Existing entries stay on disk but
+# stop matching, so an evaluation cannot silently mix old and new results.
+_TOOL_CACHE_VERSION = 2
 
 
 class ToolResultCache:
     """Content-addressed cache for data tool results during an evaluation.
 
-    Keyed by tool name + normalized args, so a re-run of the same as-of
-    question does not re-fetch F10/K-line data.  It must stay opt-in (the
+    Keyed by cache version + tool name + normalized args, so a re-run of the
+    same as-of question does not re-fetch F10/K-line data, while a change to a
+    tool's output contract invalidates old entries.  It must stay opt-in (the
     evaluation runner sets ``TRADINGAGENTS_TOOL_CACHE_DIR``); live analyses
     need fresh data.
     """
@@ -350,7 +355,11 @@ class ToolResultCache:
 
     def _path(self, tool_name: str, args: dict[str, Any]) -> Path:
         payload = json.dumps(
-            {"tool": tool_name, "args": args},
+            {
+                "version": _TOOL_CACHE_VERSION,
+                "tool": tool_name,
+                "args": args,
+            },
             sort_keys=True,
             ensure_ascii=False,
             default=str,

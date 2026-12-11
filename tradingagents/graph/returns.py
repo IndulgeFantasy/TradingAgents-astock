@@ -84,8 +84,12 @@ def fetch_returns(
         fetch_count = max(holding_days + 15, 250)
 
         client = playwright_tools._get_client()
-        stock_res = client.stock_kline_full(code, fetch_count)
-        bench_res = client.stock_kline_full(_BENCHMARK, fetch_count)
+        # fqt=1 (forward-adjusted): once ``days`` exceeds the page's ~120-bar
+        # window the service re-fetches with fqt=0 by default.  Long windows
+        # then mix raw and adjusted prices, fabricating returns across
+        # ex-dividend/ex-rights dates.
+        stock_res = client.stock_kline_full(code, fetch_count, fqt=1)
+        bench_res = client.stock_kline_full(_BENCHMARK, fetch_count, fqt=1)
 
         if not stock_res.get("success") or not bench_res.get("success"):
             err = stock_res.get("error") or bench_res.get("error") or "unknown"

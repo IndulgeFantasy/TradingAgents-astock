@@ -16,6 +16,11 @@
 - 基准：沪深300；前向窗口：5 / 20 / 60 个基准交易日
 - 行情源：playwright_service（东财增强 K 线）；同一批数据用 Sina HTTP 兜底复算，
   逐项结果一致
+- ⚠️ **这两批结果都产生于 2026-12-11 的修复之前**：新闻工具没有按发布日期截断，
+  且行情源使用未复权价格（Sina 日线本身不复权；playwright 在超过页面约 120 根
+  K 线窗口时以 `fqt=0` 重取）。跨除权日的 5/20/60 日收益会被污染，历史分析还可能
+  读到分析日之后的新闻。下面的数字只能当作“旧版本、旧数据层”的记录，不能当作
+  当前代码的样本外证据；修复后需要重跑。
 
 ## 市场环境
 
@@ -61,17 +66,39 @@
    signal return 是研究信号，不是策略 PnL。
 5. **幸存者偏差**：22 只都是当前可交易的股票；已退市/长期停牌的样本不在内。
 
-## 行情源：playwright_service 与 Sina 对照
+## 行情源：playwright_service 与 Sina 对照（已过时）
 
 首评最初因 playwright_service 未启动而使用 Sina 兜底。随后启动 Chrome CDP 与
-`worktrade2` 服务，预热后重跑同一批 86 条决策：
+`worktrade2` 服务，预热后重跑同一批 86 条决策，逐条结果完全一致。
 
-- playwright_service 与 Sina 的逐条 outcomes、方向正确率、signal alpha/raw 完全一致；
-- 结论不是 K 线源差异造成的。
+⚠️ **这个“一致”不能证明行情正确**：当时两边都是未复权价格。Sina 的
+`getKLineData` 返回不复权日线；playwright 在请求超过页面约 120 根 K 线窗口时
+默认 `fqt=0` 重取。两者一致只说明复权口径相同，跨除权日仍会制造假涨跌。
+
+2026-12-11 起：
+
+- `graph/returns.py`、`PlaywrightPriceSource`、`get_stock_kline_full`、
+  `analyze_pattern` 显式传 `fqt=1`（前复权）；
+- `--price-source sina` 保留为兼容别名，HTTP 兜底改用腾讯 `qfq` 日线
+  （`_tencent_qfq_kline`），因为 Sina 日线不支持复权；
+- 价格缓存文件名改为 `<ticker>-qfq.json`，旧的不复权缓存不会被静默复用。
 
 注意：playwright_service 冷启动的第一次 K 线请求可能因页面未预热而失败，并把失败
 缓存约 15 秒。`PlaywrightPriceSource` 现在会在首次失败后等待 16 秒重试一次，
-避免 `auto` 过早回退到 Sina。
+避免 `auto` 过早回退到 HTTP 源。
+
+用腾讯 qfq 复算同一批 86 条决策（`--price-source tencent`）：
+
+| horizon | 相对方向正确率 | 绝对方向正确率 | signal alpha | signal raw |
+|---|---:|---:|---:|---:|
+| 5d | 31.3% | 43.3% | **-2.1%** | **-1.3%** |
+| 20d | 17.9% | 26.9% | **-4.2%** | **-2.9%** |
+| 60d | 27.0% | 47.6% | **-8.1%** | +0.5% |
+
+verdict 与未复权版本相同（5/20d 相对+绝对 `negative_edge`，60d 相对
+`negative_edge`、绝对 `no_edge_detected`）。复权修正对这批样本的**收益数字**影响
+有限，但报告本身仍是旧新闻工具生成的，前视偏差没有被这次复算修掉；不能把上表
+当成修复后的最终证据。
 
 ## 当前 HEAD 的 8 次精简评估（2026-12-11）
 
@@ -139,6 +166,34 @@ cost              ~$0.0263
 market + fundamentals），或降低 reasoning effort。单纯再优化 K 线/数据抓取不会
 把 30 条样本从 5 小时降到可接受范围。
 
+## 2026-12-11 修复：历史新闻前视偏差
+
+新闻类工具此前有三类问题：
+
+1. `get_global_news(curr_date, ...)` 计算了 `start_date`，但只把它写进标题，
+   没有按发布时间过滤当前快讯；
+2. `get_stock_news(limit)`、`get_f10_news(code, limit)`、`get_web_search(query, ...)`、
+   `get_article_content(url, ...)` 没有 `curr_date` 参数，历史分析会返回当前网页；
+3. 夸克搜索的 AI 总结基于当前结果，无法回溯到分析日。
+
+现在：
+
+- 上述 5 个工具都接收 `curr_date`；
+- 历史日期按发布日期保留 `[curr_date - look_back, curr_date]` 内的条目，
+  无日期条目直接略去；
+- `get_web_search` 历史分析不返回 AI 总结，并且不再把 Bing `freshness=week`
+  （相对今天）当作历史窗口；
+- `get_article_content` 在历史分析中只返回发布日期可确认且不晚于分析日的正文，
+  否则只返回拒绝原因；
+- 过滤逻辑集中在 `tradingagents/dataflows/news_time.py`，并附 `as_of_notice`
+  告诉模型略去了多少条；
+- `get_news(ticker, start_date, end_date)` 也改用同一解析器。旧实现用
+  `strptime(pub_time[:10], "%Y-%m-%d")`，遇到 `"MM-DD HH:MM"` 会解析失败并在
+  `except` 里静默放行，等于把未来新闻当成了窗口内新闻。
+
+`tests/test_news_time.py` 锁定窗口、跨年、中文日期、相对时间、工具级过滤和
+“拒绝未来正文”的行为。
+
 ## 复现
 
 ```bash
@@ -157,7 +212,7 @@ python scripts/evaluate_signals.py --from-logs --price-source playwright \
 ```text
 report.md
 summary.json
-prices/<ticker>.json
+prices/<ticker>-qfq.json
 ```
 
 ## 下一步

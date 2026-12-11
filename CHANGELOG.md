@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.24] — 2026-12-11
+
+### 修复：历史新闻前视偏差与未复权行情
+
+- `get_global_news` / `get_news` / `get_stock_news` / `get_f10_news` /
+  `get_web_search` / `get_article_content` 在历史日期下按发布日期截断；
+  无日期条目略去，`get_article_content` 拒绝未来或无日期正文。
+  过滤逻辑集中在 `tradingagents/dataflows/news_time.py`；
+  `get_web_search` / `get_article_content` 新增必填 `curr_date`。
+- `graph/returns.py`、`PlaywrightPriceSource`、`get_stock_kline_full`、
+  `analyze_pattern` 显式使用 `fqt=1`（前复权）。playwright 服务在超过页面
+  约 120 根 K 线窗口时默认按 `fqt=0` 重取；长窗口/历史日期此前因此混用复权口径。
+- HTTP 评估价格源改用腾讯 `qfq` 日线（`_tencent_qfq_kline`），Sina 日线不再用于
+  收益计算；`--price-source sina` 保留为 `tencent` 的兼容别名。评估价格缓存改为
+  `<ticker>-qfq.json`。
+- 工具结果缓存键加入 `_TOOL_CACHE_VERSION`，避免评估复用旧的未复权/未截断结果。
+- `docs/phase0-evaluation.md` 标注旧 86 条与 8 次结果产生于修复前，需重跑。
+
 ## [0.5.23] — 2026-12-08
 
 ### 修复：历史日期分析仍把“当前快照”当成分析日事实

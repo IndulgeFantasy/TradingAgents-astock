@@ -39,6 +39,50 @@ class _FakeSource(PriceSource):
         return _bars(base=100.0, step=1.0)
 
 
+def test_playwright_price_source_requests_forward_adjusted_bars(tmp_path, monkeypatch):
+    from tradingagents.evaluation.runner import PlaywrightPriceSource
+
+    calls = []
+
+    class _Client:
+        def stock_kline_full(self, ticker, count, fqt=None):
+            calls.append((ticker, count, fqt))
+            return {"success": True, "data": _bars()}
+
+    monkeypatch.setattr(
+        "tradingagents.agents.utils.playwright_tools._get_client",
+        lambda: _Client(),
+    )
+    source = PlaywrightPriceSource(tmp_path, refresh=True)
+    bars = source.get_bars("600519", 250)
+
+    assert bars
+    assert calls and all(fqt == 1 for _, _, fqt in calls)
+
+
+def test_http_price_source_uses_qfq(monkeypatch, tmp_path):
+    from tradingagents.dataflows import a_stock
+    from tradingagents.evaluation.runner import SinaPriceSource
+
+    calls = []
+
+    def _fake_qfq(ticker, start_date=None, end_date=None, *, prefix=None, datalen=800):
+        calls.append((ticker, datalen))
+        return a_stock.pd.DataFrame(
+            [
+                {"Date": "2026-01-02", "Open": 10.0, "Close": 10.5, "High": 10.6, "Low": 9.9, "Volume": 1.0},
+                {"Date": "2026-01-05", "Open": 10.5, "Close": 11.0, "High": 11.1, "Low": 10.4, "Volume": 1.0},
+            ]
+        )
+
+    monkeypatch.setattr(a_stock, "_tencent_qfq_kline", _fake_qfq)
+    source = SinaPriceSource(tmp_path, refresh=True)
+    bars = source.get_bars("600519", 250)
+
+    assert [bar["close"] for bar in bars] == [10.5, 11.0]
+    assert calls == [("600519", 800)]
+
+
 class _FakeGraph:
     def __init__(self, state):
         self.state = state

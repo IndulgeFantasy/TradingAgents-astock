@@ -16,7 +16,7 @@ QUARTERLY_GOLDEN = (
 
 
 class _FakeClient:
-    def stock_kline_full(self, code, days):
+    def stock_kline_full(self, code, days, fqt=None):
         return {
             "success": True,
             "data": [

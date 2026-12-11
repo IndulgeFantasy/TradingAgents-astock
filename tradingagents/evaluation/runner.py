@@ -106,7 +106,7 @@ class PlaywrightPriceSource(PriceSource):
             return self._get_bars(ticker, count)
 
     def _get_bars(self, ticker: str, count: int) -> list[dict]:
-        path = self.cache_dir / f"{ticker}.json"
+        path = self.cache_dir / f"{ticker}-qfq.json"
         if path.exists() and not self.refresh:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
@@ -118,8 +118,12 @@ class PlaywrightPriceSource(PriceSource):
 
         from tradingagents.agents.utils import playwright_tools
 
+        # fqt=1: the page's K-line window is forward-adjusted, but the
+        # service re-fetches with fqt=0 (unadjusted) once ``days`` exceeds the
+        # page window.  Without this, long/historical windows mix adjustment
+        # conventions and fabricate returns across ex-dividend dates.
         result = playwright_tools._get_client().stock_kline_full(
-            ticker, max(50, int(count))
+            ticker, max(50, int(count)), fqt=1
         )
         if not result.get("success"):
             raise RuntimeError(
@@ -134,11 +138,12 @@ class PlaywrightPriceSource(PriceSource):
 
 
 class SinaPriceSource(PriceSource):
-    """HTTP K-line fallback when playwright_service is not running.
+    """HTTP K-line fallback with forward-adjusted (qfq) bars.
 
-    Sina serves daily bars with a bounded history; it is enough for a
-    point-in-time evaluation but does not carry the richer fields of the
-    playwright channel.
+    This used to call Sina's ``getKLineData``, which serves *unadjusted*
+    prices.  That fabricates returns on every ex-dividend/ex-rights date, so
+    the HTTP fallback now uses Tencent's qfq endpoint.  The class name is kept
+    for compatibility with existing callers and ``--price-source sina``.
     """
 
     def __init__(self, cache_dir: Path, *, refresh: bool = False):
@@ -146,7 +151,7 @@ class SinaPriceSource(PriceSource):
         self.refresh = refresh
 
     def get_bars(self, ticker: str, count: int) -> list[dict]:
-        path = self.cache_dir / f"{ticker}.json"
+        path = self.cache_dir / f"{ticker}-qfq.json"
         if path.exists() and not self.refresh:
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
@@ -156,24 +161,20 @@ class SinaPriceSource(PriceSource):
             except (OSError, json.JSONDecodeError):
                 pass
 
-        import pandas as pd
+        from tradingagents.dataflows.a_stock import _tencent_qfq_kline
 
-        from tradingagents.dataflows.a_stock import _sina_kline_fallback
-
-        prefix = "sh" if ticker == "000300" or ticker.startswith("6") else "sz"
-        frame = _sina_kline_fallback(
+        frame = _tencent_qfq_kline(
             ticker,
-            prefix=prefix,
             datalen=max(800, min(2_000, int(count))),
         )
         if frame is None or frame.empty:
-            raise RuntimeError(f"Sina K-line returned no rows for {ticker}")
+            raise RuntimeError(f"HTTP qfq K-line returned no rows for {ticker}")
 
         bars = []
         for _, row in frame.iterrows():
             day = str(row.get("Date"))[:10]
             close = row.get("Close")
-            if not day or close is None or pd.isna(close):
+            if not day or close is None:
                 continue
             bars.append(
                 {
@@ -186,7 +187,7 @@ class SinaPriceSource(PriceSource):
                 }
             )
         if not bars:
-            raise RuntimeError(f"Sina K-line parsed no rows for {ticker}")
+            raise RuntimeError(f"HTTP qfq K-line parsed no rows for {ticker}")
         bars.sort(key=lambda bar: bar["date"])
         bars = bars[-max(50, int(count)) :]
         _write_price_cache(path, ticker, bars)
@@ -219,15 +220,19 @@ class FallbackPriceSource(PriceSource):
 def make_price_source(
     kind: str, cache_dir: Path, *, refresh: bool = False
 ) -> PriceSource:
-    """``auto`` tries playwright first, then Sina; explicit names pin one."""
+    """``auto`` tries playwright first, then HTTP qfq; explicit names pin one.
+
+    ``sina`` is kept as an alias for ``tencent``: the HTTP source no longer
+    uses Sina because its daily endpoint is unadjusted.
+    """
     kind = (kind or "auto").strip().lower()
     playwright = PlaywrightPriceSource(cache_dir, refresh=refresh)
-    sina = SinaPriceSource(cache_dir, refresh=refresh)
+    http_qfq = SinaPriceSource(cache_dir, refresh=refresh)
     if kind == "playwright":
         return playwright
-    if kind == "sina":
-        return sina
-    return FallbackPriceSource(playwright, sina)
+    if kind in ("sina", "tencent", "http"):
+        return http_qfq
+    return FallbackPriceSource(playwright, http_qfq)
 
 
 def _write_price_cache(path: Path, ticker: str, bars: Sequence[Mapping]) -> None:
@@ -237,6 +242,7 @@ def _write_price_cache(path: Path, ticker: str, bars: Sequence[Mapping]) -> None
         json.dumps(
             {
                 "ticker": ticker,
+                "adjust": "qfq",
                 "fetched_at": datetime.now().isoformat(timespec="seconds"),
                 "bars": list(bars),
             },

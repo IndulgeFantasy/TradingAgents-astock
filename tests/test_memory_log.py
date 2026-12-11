@@ -538,7 +538,7 @@ class TestDeferredReflection:
         mock_graph = MagicMock(spec=TradingAgentsGraph)
         with patch("tradingagents.agents.utils.playwright_tools._get_client") as mock_get_client:
             fake = MagicMock()
-            fake.stock_kline_full.side_effect = lambda code, days: {
+            fake.stock_kline_full.side_effect = lambda code, days, fqt=None: {
                 "success": True,
                 "data": _kline_data(bench_prices) if code == "000300" else _kline_data(stock_prices),
             }
@@ -558,7 +558,7 @@ class TestDeferredReflection:
         mock_graph = MagicMock(spec=TradingAgentsGraph)
         with patch("tradingagents.agents.utils.playwright_tools._get_client") as mock_get_client:
             fake = MagicMock()
-            fake.stock_kline_full.side_effect = lambda code, days: {
+            fake.stock_kline_full.side_effect = lambda code, days, fqt=None: {
                 "success": True,
                 "data": _kline_data(bench_prices) if code == "000300" else _kline_data(stock_prices),
             }
@@ -576,7 +576,7 @@ class TestDeferredReflection:
         mock_graph = MagicMock(spec=TradingAgentsGraph)
         with patch("tradingagents.agents.utils.playwright_tools._get_client") as mock_get_client:
             fake = MagicMock()
-            fake.stock_kline_full.side_effect = lambda code, days: {
+            fake.stock_kline_full.side_effect = lambda code, days, fqt=None: {
                 "success": True,
                 "data": _kline_data([4000.0, 4010.0], start_date="2026-04-19") if code == "000300"
                 else _kline_data([100.0], start_date="2026-04-19"),
@@ -602,7 +602,7 @@ class TestDeferredReflection:
         mock_graph = MagicMock(spec=TradingAgentsGraph)
         with patch("tradingagents.agents.utils.playwright_tools._get_client") as mock_get_client:
             fake = MagicMock()
-            fake.stock_kline_full.side_effect = lambda code, days: {
+            fake.stock_kline_full.side_effect = lambda code, days, fqt=None: {
                 "success": True,
                 "data": _kline_data(bench_prices) if code == "000300" else _kline_data(stock_prices),
             }

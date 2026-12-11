@@ -41,6 +41,7 @@ from tradingagents.contracts.limits import (
 from tradingagents.compute.cyq import _compute_cyq, _CYQ_KLINE_COUNT
 import requests as _requests
 
+from .news_time import as_of_notice, filter_news_as_of, filter_news_window
 from .utils import safe_ticker_component
 
 logger = logging.getLogger(__name__)
@@ -766,6 +767,103 @@ def _sina_kline_fallback(
         df = df[df["Date"] <= pd.to_datetime(end_date)]
 
     return df
+
+
+_TENCENT_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+
+
+def _tencent_qfq_kline(
+    code: str,
+    start_date: str = None,
+    end_date: str = None,
+    *,
+    prefix: str | None = None,
+    datalen: int = 800,
+) -> pd.DataFrame:
+    """Fetch forward-adjusted (qfq) daily K-lines from Tencent.
+
+    Sina's ``getKLineData`` endpoint serves *unadjusted* prices: on 2023-08-22
+    600519 closes at 1788.00 there while the qfq close is 1634.56.  Using that
+    series for returns fabricates a drop on every ex-dividend date, so any
+    adjusted-window calculation must use a source that actually serves qfq.
+
+    Tencent caps one response at 640 rows; walk backwards until ``datalen`` is
+    covered.  Volume is in 手 (100 shares) for stocks; callers that only use
+    Close (returns/evaluation) are unaffected.
+    """
+    if code == "000300":
+        prefix = "sh"
+    prefix = prefix or ("sh" if code.startswith("6") else "sz")
+    symbol = f"{prefix}{code}"
+    target = max(50, int(datalen))
+    rows: list[list] = []
+    cursor = end_date
+    seen_oldest = ""
+    for _ in range(4):
+        param = (
+            f"{symbol},day,1990-01-01,{cursor},640,qfq"
+            if cursor
+            else f"{symbol},day,,,640,qfq"
+        )
+        response = _requests.get(
+            _TENCENT_KLINE_URL,
+            params={"param": param},
+            timeout=20,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        data = (payload.get("data") or {}).get(symbol) or {}
+        batch = data.get("qfqday") or data.get("day") or []
+        if not batch:
+            break
+        rows = list(batch) + rows
+        if len(rows) >= target:
+            break
+        oldest = str(batch[0][0])[:10]
+        if oldest == seen_oldest:
+            break
+        seen_oldest = oldest
+        try:
+            cursor = (
+                datetime.strptime(oldest, "%Y-%m-%d").date() - timedelta(days=1)
+            ).isoformat()
+        except ValueError:
+            break
+
+    if not rows:
+        return pd.DataFrame()
+
+    records = []
+    for item in rows:
+        if len(item) < 6:
+            continue
+        try:
+            records.append(
+                {
+                    "Date": str(item[0])[:10],
+                    "Open": float(item[1]),
+                    "Close": float(item[2]),
+                    "High": float(item[3]),
+                    "Low": float(item[4]),
+                    "Volume": float(item[5] or 0),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+
+    df = pd.DataFrame(records)
+    if df.empty:
+        return df
+    df = df.drop_duplicates(subset=["Date"], keep="last")
+    df["Date"] = pd.to_datetime(df["Date"])
+    df = df.sort_values("Date").reset_index(drop=True)
+
+    if start_date:
+        df = df[df["Date"] >= pd.to_datetime(start_date)]
+    if end_date:
+        df = df[df["Date"] <= pd.to_datetime(end_date)]
+    return df.reset_index(drop=True)
 
 
 def _last_ohlcv_date(df: pd.DataFrame) -> pd.Timestamp | None:
@@ -1730,9 +1828,6 @@ def get_news(
     """Get stock-specific news via East Money direct API (Sina as fallback)."""
     code = _normalize_ticker(ticker)
 
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-
     articles: list[dict] = []
     source_label = ""
 
@@ -1752,17 +1847,19 @@ def get_news(
     if not articles:
         return f"No news found for A-stock '{code}'"
 
+    # Use the shared parser: source dates can be "MM-DD HH:MM" without a year.
+    # The old strptime("%Y-%m-%d") failed on those and silently kept the item,
+    # which leaks future news into historical runs.
+    articles, dropped = filter_news_window(
+        articles,
+        start_date=start_date,
+        end_date=end_date,
+        keys=("time",),
+    )
+
     news_str = ""
     count = 0
     for art in articles:
-        pub_time = art.get("time", "")
-        try:
-            pub_dt = datetime.strptime(pub_time[:10], "%Y-%m-%d")
-            if pub_dt < start_dt or pub_dt > end_dt:
-                continue
-        except (ValueError, IndexError):
-            pass
-
         title = art["title"]
         content = art.get("content", "")
         source = art.get("source", source_label)
@@ -1778,13 +1875,21 @@ def get_news(
         count += 1
 
     if count == 0:
+        omitted = f"（已略去 {dropped} 条不在窗口内或无发布日期的条目）" if dropped else ""
         return (
             f"No news found for A-stock '{code}' "
-            f"between {start_date} and {end_date}"
+            f"between {start_date} and {end_date}{omitted}"
         )
 
+    notice = (
+        as_of_notice(dropped, start_date, end_date)
+        if str(end_date)[:10] < date.today().isoformat()
+        else ""
+    )
     return (
-        f"## {code} (A-stock) News, from {start_date} to {end_date}:\n\n"
+        f"## {code} (A-stock) News, from {start_date} to {end_date}:\n"
+        + notice
+        + "\n"
         + news_str
     )
 
@@ -1873,10 +1978,23 @@ def get_global_news(
     if not all_news:
         return f"No global news found for {curr_date}"
 
+    kept_news, dropped = filter_news_as_of(
+        all_news,
+        curr_date=curr_date,
+        look_back_days=look_back_days,
+        keys=("time",),
+    )
+    if not kept_news:
+        return (
+            f"No global news found for {curr_date} between {start_date} and {curr_date} "
+            f"(all {dropped} items were outside the as-of window or had no usable date; "
+            "omitted for historical analysis)"
+        )
+
     # Deduplicate by title
     seen: set[str] = set()
     unique: list[dict] = []
-    for n in all_news:
+    for n in kept_news:
         if n["title"] not in seen:
             seen.add(n["title"])
             unique.append(n)
@@ -1908,8 +2026,11 @@ def get_global_news(
             news_str += f"{snippet}\n"
         news_str += "\n"
 
+    notice = as_of_notice(dropped, start_date, curr_date)
     return (
-        f"## China & Global Market News, from {start_date} to {curr_date}:\n\n"
+        f"## China & Global Market News, from {start_date} to {curr_date}:\n"
+        + notice
+        + "\n"
         + news_str
     )
 

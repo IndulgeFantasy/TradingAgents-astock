@@ -30,8 +30,10 @@ class _FakeClient:
     def __init__(self, stock, bench):
         self._stock = stock
         self._bench = bench
+        self.calls = []
 
-    def stock_kline_full(self, code, days):
+    def stock_kline_full(self, code, days, fqt=None):
+        self.calls.append((code, days, fqt))
         if code == BENCHMARK:
             return {"success": True, "data": self._bench}
         return {"success": True, "data": self._stock}
@@ -124,13 +126,34 @@ def test_entry_gap_longer_than_fifteen_days_is_retried():
     assert _fetch(stock, bench) == (None, None, None)
 
 
+def test_returns_request_forward_adjusted_bars():
+    """Long windows otherwise make the service re-fetch with fqt=0."""
+    stock = _bars(BENCH_DATES, [100, 101, 102, 103, 104, 106, 107, 108])
+    bench = _bars(BENCH_DATES, BENCH_PRICES)
+    client = _FakeClient(stock, bench)
+
+    with patch(
+        "tradingagents.agents.utils.playwright_tools._get_client",
+        return_value=client,
+    ):
+        fetch_returns("688017", "2026-01-05", 5)
+
+    assert client.calls
+    assert all(fqt == 1 for _, _, fqt in client.calls)
+
+
 def test_fetch_failure_returns_none():
     with patch(
         "tradingagents.agents.utils.playwright_tools._get_client",
         return_value=type(
             "Failing",
             (),
-            {"stock_kline_full": lambda self, code, days: {"success": False, "error": "down"}},
+            {
+                "stock_kline_full": lambda self, code, days, fqt=None: {
+                    "success": False,
+                    "error": "down",
+                }
+            },
         )(),
     ):
         assert fetch_returns("688017", "2026-01-05", 5) == (None, None, None)
