@@ -27,6 +27,10 @@ Breaking changes within the 0.x line are called out explicitly.
 - 新增 `get_benchmark_context(code, curr_date)`：用共享 qfq 缓存计算沪深300
   同期 5/20/60 日收益、均线、RSI 和个股相对收益，补上历史分析中
   `get_market_context` 快照被略去后的相对基准缺口；market 提示词与 skill 同步。
+- 新增 `get_historical_valuation(code, curr_date)`：用新浪**实际公布/入库日期**
+  的财报 + 当日未复权收盘价计算 PE(TTM)/PB，并给出近几期估值；F10 季频按
+  法定披露截止日会滞后一个季度，所以优先走新浪。未复权价只用于估值，
+  收益/形态仍用 qfq。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

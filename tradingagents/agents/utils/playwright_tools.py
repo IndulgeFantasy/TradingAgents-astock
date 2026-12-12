@@ -13,6 +13,7 @@ Two categories:
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -973,6 +974,423 @@ def get_stock_kline_full(
         return text, ToolResult(text=text, provenance=provenance, payload=payload)
     except Exception as e:
         return f"[K线增强] 获取异常: {e}", None
+
+
+def _valuation_float(value: object) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _period_end(period: str) -> str | None:
+    match = re.match(r"(\d{4})Q([1-4])", str(period or ""))
+    if not match:
+        return None
+    year, quarter = int(match.group(1)), int(match.group(2))
+    month, day = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}[quarter]
+    return date(year, month, day).isoformat()
+
+
+def _ttm_eps(
+    by_period: dict[str, dict], latest: dict
+) -> tuple[float | None, str]:
+    period = str(latest.get("period") or "")
+    match = re.match(r"(\d{4})Q([1-4])", period)
+    if not match:
+        return None, "unknown_period"
+    year, quarter = int(match.group(1)), int(match.group(2))
+    eps = _valuation_float(latest.get("EPS"))
+    if eps is None:
+        return None, "missing_eps"
+    if quarter == 4:
+        return eps, "annual"
+    annual = _valuation_float((by_period.get(f"{year - 1}Q4") or {}).get("EPS"))
+    same = _valuation_float(
+        (by_period.get(f"{year - 1}Q{quarter}") or {}).get("EPS")
+    )
+    if annual is None or same is None:
+        return None, "missing_prior_period"
+    return annual + eps - same, "ttm"
+
+
+def _raw_close_as_of(code: str, curr_date: str) -> tuple[float, str, list[dict]] | None:
+    """Unadjusted close and bars up to ``curr_date``.
+
+    PE/PB must use the actual traded price; qfq prices are adjusted for
+    dividends and would understate historical valuation ratios.
+    """
+    cutoff = _parse_ymd(curr_date)
+    if cutoff is None:
+        return None
+    days = max(600, min(1_500, int((date.today() - cutoff).days * 0.8) + 60))
+    result = _get_client().stock_kline_full(code, days, fqt=0)
+    if not result.get("success"):
+        return None
+    bars = [
+        bar
+        for bar in (result.get("data") or [])
+        if str(bar.get("date"))[:10] <= str(curr_date)[:10]
+    ]
+    if not bars:
+        return None
+    return float(bars[-1]["close"]), str(bars[-1]["date"])[:10], bars
+
+
+def _find_statement_column(frame, names: tuple[str, ...]):
+    for name in names:
+        if name in frame.columns:
+            return name
+    for column in frame.columns:
+        text = str(column)
+        for name in names:
+            if name in text:
+                return column
+    return None
+
+
+def _sina_valuation_rows(code: str, curr_date: str) -> list[dict]:
+    """Published net profit / EPS / equity rows from Sina, newest first.
+
+    Sina filters by actual publication/update dates, so an H1 report published
+    on 2026-08-15 is visible on 2026-08-24 even though its statutory deadline is
+    2026-08-31.  The quarterly F10 endpoint uses the deadline and would lag.
+    """
+    try:
+        from tradingagents.dataflows.a_stock import _get_financial_report_sina
+    except Exception:  # pragma: no cover - import guard
+        return []
+    try:
+        income = _get_financial_report_sina(code, "利润表", "quarterly", curr_date)
+        balance = _get_financial_report_sina(code, "资产负债表", "quarterly", curr_date)
+    except Exception as exc:  # noqa: BLE001 - fall back to F10 path
+        logger.warning("sina valuation fetch failed for %s: %s", code, str(exc)[:200])
+        return []
+    if income is None or income.empty or balance is None or balance.empty:
+        return []
+    ni_col = _find_statement_column(
+        income, ("归属于母公司所有者的净利润", "净利润")
+    )
+    eps_col = _find_statement_column(
+        income, ("基本每股收益", "稀释每股收益")
+    )
+    eq_col = _find_statement_column(
+        balance,
+        (
+            "归属于母公司所有者权益合计",
+            "所有者权益（或股东权益）合计",
+            "所有者权益(或股东权益)合计",
+            "所有者权益合计",
+            "股东权益合计",
+        ),
+    )
+    if not ni_col or not eps_col or not eq_col:
+        return []
+    equity_by_date = {}
+    for _, row in balance.iterrows():
+        day = str(row.get("报告日"))[:10]
+        equity = _valuation_float(row.get(eq_col))
+        if day and equity is not None:
+            equity_by_date[day] = equity
+    rows = []
+    for _, row in income.iterrows():
+        day = str(row.get("报告日"))[:10]
+        ni = _valuation_float(row.get(ni_col))
+        eps = _valuation_float(row.get(eps_col))
+        equity = equity_by_date.get(day)
+        if not day or ni is None or eps is None or equity is None:
+            continue
+        rows.append({"date": day, "ni": ni, "eps": eps, "equity": equity})
+    rows.sort(key=lambda item: item["date"], reverse=True)
+    return rows
+
+
+def _ttm_net_profit(rows: list[dict]) -> tuple[float | None, str]:
+    if not rows:
+        return None, "empty"
+    latest = rows[0]
+    day = latest["date"]
+    month = int(day[5:7])
+    if month == 12:
+        return latest["ni"], "annual"
+    year = int(day[:4])
+    annual = next(
+        (r for r in rows if r["date"][:4] == str(year - 1) and r["date"][5:7] == "12"),
+        None,
+    )
+    same = next(
+        (
+            r
+            for r in rows
+            if r["date"][:4] == str(year - 1)
+            and r["date"][5:7] == day[5:7]
+        ),
+        None,
+    )
+    if annual is None or same is None:
+        return None, "missing_prior_period"
+    return annual["ni"] + latest["ni"] - same["ni"], "ttm"
+
+
+def _render_sina_valuation(
+    code: str,
+    curr_date: str,
+    raw_close: float,
+    raw_date: str,
+    raw_bars: list[dict],
+) -> str | None:
+    rows = _sina_valuation_rows(code, curr_date)
+    if not rows:
+        return None
+    latest = rows[0]
+    shares = latest["ni"] / latest["eps"] if latest["eps"] else None
+    if not shares or shares <= 0:
+        return None
+    ttm_ni, method = _ttm_net_profit(rows)
+    ttm_eps = ttm_ni / shares if ttm_ni and ttm_ni > 0 else None
+    bps = latest["equity"] / shares if shares else None
+    pe = raw_close / ttm_eps if ttm_eps and ttm_eps > 0 else None
+    pb = raw_close / bps if bps and bps > 0 else None
+    annual_pe = None
+    annual_eps = None
+    if ttm_eps is None:
+        annual = next((r for r in rows if r["date"][5:7] == "12"), None)
+        if annual and annual["eps"] > 0:
+            annual_eps = annual["ni"] / shares
+            annual_pe = raw_close / annual_eps
+    if ttm_ni is not None and ttm_ni <= 0:
+        pe_reason = "亏损/负净利，PE 不适用"
+    elif ttm_eps is None:
+        pe_reason = f"TTM 净利不可用（{method}）"
+    else:
+        pe_reason = ""
+
+    lines = [
+        f"# 历史估值 {code} | 分析日 {str(curr_date)[:10]}",
+        f"# 未复权收盘: {raw_close:.2f} ({raw_date}) | 最新可见报告期: {latest['date']}",
+        "# 口径: PE(TTM)=未复权价/TTM EPS；PB=未复权价/最新BPS；"
+        "财报按新浪实际公布/入库时间截断",
+        "",
+        "## 当前估值",
+        f"- PE(TTM): {_fmt_num(pe)}"
+        + (f"（{pe_reason}）" if pe_reason else ""),
+        f"- PB: {_fmt_num(pb)}",
+        f"- TTM EPS: {_fmt_num(ttm_eps)} | 最新 BPS: {_fmt_num(bps)}",
+        f"- 方法: {method}",
+    ]
+    if annual_pe is not None:
+        lines.append(
+            f"- PE(最近年报): {_fmt_num(annual_pe)}"
+            f"（TTM 不可用，使用最近年报 EPS {_fmt_num(annual_eps)}；"
+            "这是降级锚，不是 TTM）"
+        )
+    lines.extend(
+        [
+            "",
+            "## 近几期估值（期末未复权收盘）",
+            "| 期间 | 期末收盘 | EPS(累计) | BPS | PE(TTM) | PB |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    raw_by_date = {
+        str(bar.get("date"))[:10]: float(bar["close"])
+        for bar in raw_bars
+        if bar.get("close") is not None
+    }
+    for index, row in enumerate(rows[:6]):
+        dates = [d for d in raw_by_date if d <= row["date"]]
+        if not dates:
+            continue
+        period_close = raw_by_date[max(dates)]
+        period_ttm, _ = _ttm_net_profit(rows[index:])
+        period_shares = row["ni"] / row["eps"] if row["eps"] else None
+        if not period_shares or period_shares <= 0:
+            continue
+        period_eps = (
+            period_ttm / period_shares
+            if period_ttm and period_ttm > 0
+            else None
+        )
+        period_bps = row["equity"] / period_shares
+        period_pe = (
+            period_close / period_eps
+            if period_eps and period_eps > 0
+            else None
+        )
+        period_pb = (
+            period_close / period_bps
+            if period_bps and period_bps > 0
+            else None
+        )
+        lines.append(
+            f"| {row['date']} | {period_close:.2f} | "
+            f"{_fmt_num(row['eps'])} | {_fmt_num(period_bps)} | "
+            f"{_fmt_num(period_pe)} | {_fmt_num(period_pb)} |"
+        )
+    lines.extend(
+        [
+            "",
+            "注意：未复权价仅用于 PE/PB；收益/形态/指标仍必须用 qfq。"
+            "TTM 不可用时 PE 显示 N/A，不要用单季 EPS 年化冒充 TTM。",
+        ]
+    )
+    return "\n".join(lines)
+
+
+@tool("get_historical_valuation")
+def get_historical_valuation(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期，只用该日已披露财报和当日未复权收盘价",
+    ],
+) -> str:
+    """Point-in-time PE(TTM) / PB from published financials and raw close.
+
+    ``get_fundamentals`` is a current snapshot and is omitted for historical
+    dates.  This tool reconstructs the valuation anchor from:
+    - unadjusted (bfq) close on ``curr_date`` — valuation must not use qfq;
+    - the latest financial report published before ``curr_date``;
+    - TTM EPS = prior annual EPS + current cumulative EPS - prior same-period EPS.
+
+    It also shows the last few report periods at their period-end raw close so
+    the model can see whether the current multiple is high or low.  Raw prices
+    are used **only** for valuation; returns/patterns must keep using qfq.
+    """
+    if not (curr_date or "").strip():
+        return "[历史估值] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）。"
+    if _parse_ymd(curr_date) is None:
+        return f"[历史估值] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd。"
+    code = str(code or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        return f"[历史估值] 需要 6 位 A 股代码，收到 {code!r}。"
+
+    raw = _raw_close_as_of(code, curr_date)
+    if raw is None:
+        return (
+            f"[历史估值] {code}: 无法取得 {curr_date} 的未复权收盘价"
+            "（playwright fqt=0 失败或该日早于可用窗口）；"
+            "不要用当前快照或前复权价替代 PE/PB。"
+        )
+    raw_close, raw_date, raw_bars = raw
+
+    # Prefer Sina's actual publication dates: F10 quarterly data filters by the
+    # statutory deadline, so an H1 report published on 08-15 is invisible until
+    # 08-31 and the valuation would lag by one quarter.
+    sina_text = _render_sina_valuation(
+        code, curr_date, raw_close, raw_date, raw_bars
+    )
+    if sina_text:
+        return sina_text
+
+    try:
+        result = _get_client().financial_quarterly(code)
+    except Exception as exc:  # noqa: BLE001 - tool must fail readable
+        return f"[历史估值] {code}: 季频财务获取异常: {exc}"
+    if not result.get("success"):
+        return f"[历史估值] {code}: 季频财务不可用: {result.get('error', '')}"
+
+    data = _filter_quarterly_as_of(result.get("data", []), curr_date)
+    if not data:
+        return (
+            f"[历史估值] {code}: 分析日 {curr_date} 及之前没有已披露的财务数据"
+            "（按法定披露截止日保守过滤）。"
+        )
+    by_period = {str(entry.get("period")): entry for entry in data}
+    latest = data[0]
+    latest_period = str(latest.get("period") or "N/A")
+    eps_ttm, method = _ttm_eps(by_period, latest)
+    bps = _valuation_float(latest.get("BPS"))
+
+    pe = raw_close / eps_ttm if eps_ttm and eps_ttm > 0 else None
+    pb = raw_close / bps if bps and bps > 0 else None
+    annual_eps = None
+    annual_pe = None
+    if eps_ttm is None:
+        match = re.match(r"(\d{4})Q([1-4])", latest_period)
+        if match:
+            year = int(match.group(1))
+            annual_entry = by_period.get(f"{year - 1}Q4") or by_period.get(
+                f"{year - 2}Q4"
+            )
+            annual_eps = _valuation_float((annual_entry or {}).get("EPS"))
+            if annual_eps and annual_eps > 0:
+                annual_pe = raw_close / annual_eps
+    if eps_ttm is not None and eps_ttm <= 0:
+        pe_reason = "亏损/负 EPS，PE 不适用"
+    elif eps_ttm is None:
+        pe_reason = f"TTM EPS 不可用（{method}）"
+    else:
+        pe_reason = ""
+
+    lines = [
+        f"# 历史估值 {code} | 分析日 {str(curr_date)[:10]}",
+        f"# 未复权收盘: {raw_close:.2f} ({raw_date}) | 最新可见报告期: {latest_period}",
+        "# 口径: PE(TTM)=未复权价/TTM EPS；PB=未复权价/最新BPS；"
+        "财报按法定披露截止日截断",
+        "",
+        "## 当前估值",
+        f"- PE(TTM): {_fmt_num(pe)}"
+        + (f"（{pe_reason}）" if pe_reason else ""),
+        f"- PB: {_fmt_num(pb)}",
+        f"- TTM EPS: {_fmt_num(eps_ttm)} | 最新 BPS: {_fmt_num(bps)}",
+        f"- 方法: {method}",
+    ]
+    if annual_pe is not None:
+        lines.append(
+            f"- PE(最近年报): {_fmt_num(annual_pe)}"
+            f"（TTM 不可用，使用 {latest_period[:4]} 年之前最近年报 EPS "
+            f"{_fmt_num(annual_eps)}；这是降级锚，不是 TTM）"
+        )
+    lines.extend(
+        [
+            "",
+            "## 近几期估值（期末未复权收盘）",
+            "| 期间 | 期末收盘 | EPS(累计) | BPS | PE(TTM) | PB |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+
+    raw_by_date = {
+        str(bar.get("date"))[:10]: float(bar["close"])
+        for bar in raw_bars
+        if bar.get("close") is not None
+    }
+    for entry in data[:6]:
+        period = str(entry.get("period") or "")
+        end = _period_end(period)
+        if not end:
+            continue
+        dates = [d for d in raw_by_date if d <= end]
+        if not dates:
+            continue
+        period_close = raw_by_date[max(dates)]
+        period_eps, _ = _ttm_eps(by_period, entry)
+        period_bps = _valuation_float(entry.get("BPS"))
+        period_pe = (
+            period_close / period_eps
+            if period_eps and period_eps > 0
+            else None
+        )
+        period_pb = (
+            period_close / period_bps
+            if period_bps and period_bps > 0
+            else None
+        )
+        lines.append(
+            f"| {period} | {period_close:.2f} | "
+            f"{_fmt_num(entry.get('EPS'))} | {_fmt_num(period_bps)} | "
+            f"{_fmt_num(period_pe)} | {_fmt_num(period_pb)} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "注意：未复权价仅用于 PE/PB；收益/形态/指标仍必须用 qfq。"
+            "TTM 不可用时 PE 显示 N/A，不要用单季 EPS 年化冒充 TTM。",
+        ]
+    )
+    return "\n".join(lines)
 
 
 @tool("get_financial_quarterly", response_format="content_and_artifact")

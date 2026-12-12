@@ -50,6 +50,7 @@ from tradingagents.agents.utils.playwright_tools import (
     get_market_context,
     get_stock_kline_full,
     get_financial_quarterly,
+    get_historical_valuation,
     get_stock_levels,
     get_industry_hotmap,
     get_web_search,
@@ -116,6 +117,13 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
             "沪深300 同期 5/20/60 日收益与个股相对收益；技术面结论必须区分"
             "“个股绝对走势”和“相对沪深300 的强弱”。只看到个股下跌时，不要直接"
             "给 Underweight/Sell；先确认它是否其实跑赢了大盘。"
+        )
+    elif role == "fundamentals":
+        suffix += (
+            "\n\n历史估值要求：get_fundamentals 的当前 PE/PB 在历史日期会被略去；"
+            "请调用 get_historical_valuation(code, curr_date) 获取基于已披露财报和"
+            "当日未复权收盘价的 PE(TTM)/PB。未复权价只用于估值，不要用于收益/形态；"
+            "TTM 不可用时报告里要写清楚是降级到最近年报，不要把单季 EPS 年化。"
         )
     skill = load_skill(role)
     if skill:
