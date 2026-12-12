@@ -387,12 +387,23 @@ baseline 评级: Underweight
 |---|---|---|---:|---:|---|
 | 2025-08-26 | 600519 | Underweight | Hold | no | 变 |
 | 2025-08-26 | 300750 | Underweight | Hold | no | 变 |
-| 2026-03-02 | 600519 | Hold | Underweight | yes | 待补 |
-| 2026-03-02 | 300750 | Underweight | Underweight | yes | 待补 |
+| 2026-03-02 | 600519 | Hold | Overweight | no | 变 |
+| 2026-03-02 | 300750 | Underweight | Underweight | no | 不变 |
 | 2026-05-29 | 600519 | Underweight | Underweight | no | 不变 |
 | 2026-05-29 | 300750 | Underweight | Underweight | no | 不变 |
-| 2026-08-24 | 300750 | Underweight | Overweight | yes | 待补 |
+| 2026-08-24 | 300750 | Underweight | Underweight | no | 不变 |
 | 2026-08-24 | 600519 | Underweight | Underweight | no | 不变 |
+
+最终 8 条全部 complete，3/8 评级发生变化。treatment 的
+`2026-03-02 600519` market_report 明确写：
+“20日 +7.88%，相对 **+7.32%**，大幅跑赢；不宜因单日或5日下跌就给出卖出评级”，
+最终评级从 Hold 变成 Overweight。`2026-08-24 300750` 早先那条
+Overweight 是 tokens/risk 截断的 partial 结果；用 1800s/600k 补跑后
+回到 Underweight，说明 partial run 不能当作有效对照。
+
+A/B 的完整 8 条（2 条 Hold 不计入方向）只有 **6 个方向样本、4 个日期簇**，
+5/20d 相对方向 66.7%/83.3%，60d 33.3%；signal alpha
++1.19%/+3.31%/-6.32%；仍然是 `insufficient_sample`，不能据此说工具带来了 edge。
 
 结论：
 
