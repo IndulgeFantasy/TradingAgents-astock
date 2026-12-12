@@ -40,6 +40,8 @@ Breaking changes within the 0.x line are called out explicitly.
   对每家算同一分析日的 PE(TTM)/PB，输出行业 median、目标溢价/分位；按
   `(code, date, max_peers)` 缓存。行业分类/同行列表是当前 F10 口径，标注为
   近似历史行业分位。
+- `get_historical_valuation` / `get_industry_valuation` 的未复权价增加腾讯
+  `bfq` 兜底：playwright `fqt=0` 并发超时不会再让同行估值全变 N/A。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

@@ -1104,13 +1104,36 @@ def _raw_close_as_of(code: str, curr_date: str) -> tuple[float, str, list[dict]]
         return None
     days = max(600, min(1_500, int((date.today() - cutoff).days * 0.8) + 60))
     result = _get_client().stock_kline_full(code, days, fqt=0)
-    if not result.get("success"):
-        return None
-    bars = [
-        bar
-        for bar in (result.get("data") or [])
-        if str(bar.get("date"))[:10] <= str(curr_date)[:10]
-    ]
+    bars = (
+        [
+            bar
+            for bar in (result.get("data") or [])
+            if str(bar.get("date"))[:10] <= str(curr_date)[:10]
+        ]
+        if result.get("success")
+        else []
+    )
+    if not bars:
+        # Playwright raw K-line can time out under concurrent runs; Tencent
+        # bfq is the same-day unadjusted fallback (never qfq for valuation).
+        try:
+            from tradingagents.dataflows.a_stock import _tencent_raw_kline
+
+            frame = _tencent_raw_kline(code, datalen=days)
+            bars = [
+                {
+                    "date": str(row.get("Date"))[:10],
+                    "close": float(row.get("Close")),
+                }
+                for _, row in frame.iterrows()
+                if row.get("Close") is not None
+                and str(row.get("Date"))[:10] <= str(curr_date)[:10]
+            ]
+        except Exception as exc:  # noqa: BLE001 - caller returns readable N/A
+            logger.warning(
+                "raw K-line fallback failed for %s: %s", code, str(exc)[:200]
+            )
+            return None
     if not bars:
         return None
     return float(bars[-1]["close"]), str(bars[-1]["date"])[:10], bars

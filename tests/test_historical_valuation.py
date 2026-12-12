@@ -5,6 +5,7 @@ from __future__ import annotations
 from tradingagents.agents.utils import playwright_tools
 from tradingagents.agents.utils.playwright_tools import (
     _find_statement_column,
+    _raw_close_as_of,
     _render_sina_valuation,
     _ttm_eps,
     _ttm_net_profit,
@@ -83,6 +84,34 @@ def test_find_statement_column_prefers_attributable_equity():
         ),
     )
     assert column == "归属于母公司股东权益合计"
+
+
+def test_raw_close_falls_back_to_tencent_bfq(monkeypatch):
+    import pandas as pd
+
+    class _FailingClient:
+        def stock_kline_full(self, code, days, fqt=None):
+            return {"success": False, "error": "timeout"}
+
+    monkeypatch.setattr(
+        playwright_tools, "_get_client", lambda: _FailingClient()
+    )
+    monkeypatch.setattr(
+        "tradingagents.dataflows.a_stock._tencent_raw_kline",
+        lambda code, datalen=800: pd.DataFrame(
+            [
+                {"Date": "2026-08-20", "Close": 10.0},
+                {"Date": "2026-08-24", "Close": 12.0},
+            ]
+        ),
+    )
+
+    raw = _raw_close_as_of("601336", "2026-08-24")
+    assert raw is not None
+    close, day, bars = raw
+    assert close == 12.0
+    assert day == "2026-08-24"
+    assert len(bars) == 2
 
 
 def test_historical_valuation_fails_closed_without_raw_price(monkeypatch):

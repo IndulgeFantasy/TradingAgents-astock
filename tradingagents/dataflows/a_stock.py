@@ -899,6 +899,84 @@ def _tencent_qfq_kline(
     return df.reset_index(drop=True)
 
 
+def _tencent_raw_kline(
+    code: str,
+    *,
+    datalen: int = 800,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Fetch **unadjusted** (bfq) daily K-lines from Tencent.
+
+    Valuation ratios (PE/PB) need the actual traded price; qfq prices are
+    dividend-adjusted and would understate historical multiples.  This is a
+    fallback for when the playwright raw K-line call fails.
+    """
+    if code == "000300":
+        prefix = "sh"
+    else:
+        prefix = "sh" if code.startswith("6") else "sz"
+    symbol = f"{prefix}{code}"
+    target = max(50, int(datalen))
+    rows: list[list] = []
+    cursor = end_date
+    seen_oldest = ""
+    for _ in range(4):
+        param = (
+            f"{symbol},day,1990-01-01,{cursor},640,bfq"
+            if cursor
+            else f"{symbol},day,,,640,bfq"
+        )
+        response = _requests.get(
+            _TENCENT_KLINE_URL,
+            params={"param": param},
+            timeout=20,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        data = (payload.get("data") or {}).get(symbol) or {}
+        batch = data.get("day") or []
+        if not batch:
+            break
+        rows = list(batch) + rows
+        if len(rows) >= target:
+            break
+        oldest = str(batch[0][0])[:10]
+        if oldest == seen_oldest:
+            break
+        seen_oldest = oldest
+        try:
+            cursor = (
+                datetime.strptime(oldest, "%Y-%m-%d").date() - timedelta(days=1)
+            ).isoformat()
+        except ValueError:
+            break
+
+    records = []
+    for item in rows:
+        if len(item) < 6:
+            continue
+        try:
+            records.append(
+                {
+                    "Date": str(item[0])[:10],
+                    "Open": float(item[1]),
+                    "Close": float(item[2]),
+                    "High": float(item[3]),
+                    "Low": float(item[4]),
+                    "Volume": float(item[5] or 0),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
+    frame = pd.DataFrame(records)
+    if frame.empty:
+        return frame
+    frame = frame.drop_duplicates(subset=["Date"], keep="last")
+    frame["Date"] = pd.to_datetime(frame["Date"])
+    return frame.sort_values("Date").reset_index(drop=True)
+
+
 def _last_ohlcv_date(df: pd.DataFrame) -> pd.Timestamp | None:
     """Return the latest OHLCV Date in a normalized dataframe."""
     if df is None or df.empty or "Date" not in df.columns:
