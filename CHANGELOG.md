@@ -31,6 +31,11 @@ Breaking changes within the 0.x line are called out explicitly.
   的财报 + 当日未复权收盘价计算 PE(TTM)/PB，并给出近几期估值；F10 季频按
   法定披露截止日会滞后一个季度，所以优先走新浪。未复权价只用于估值，
   收益/形态仍用 qfq。
+- 新增 `get_industry_profile(code, curr_date)`：复用 F10 行业路径/同行代码，
+  历史模式只保留分类与同行身份，不暴露当前财务快照；用于选择估值原型。
+- 新增 `set_valuation_framework`：让 LLM 自己选业务原型/主倍数/PEG 适用性/g
+  口径；代码只校验逻辑（银行/保险/周期/亏损不能用 PE/PEG 主倍数、PEG 的 g
+  必须保守），不维护行业→倍数硬编码表。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

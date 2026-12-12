@@ -474,6 +474,29 @@ A/B 的完整 8 条（2 条 Hold 不计入方向）只有 **6 个方向样本、
 - 旧 8 条全 Overweight 是前视污染；新 70% Underweight 更接近真实的谨慎观点，
   但评级分布仍不稳定（benchmark-only 会翻多，valuation 又翻空），校准不足。
 
+### 行业画像 + 估值框架
+
+不用手写“行业→PE”模板，直接复用现有 F10 行业分类：
+
+- `get_industry_profile(code, curr_date)`：
+  - 返回行业路径（如“食品饮料 -- 白酒Ⅱ -- 白酒Ⅲ”）、公司排名、同行代码/名称；
+  - 历史模式只保留分类与同行身份，不返回当前 EPS/BPS/ROE；
+  - 行业分类是当前 F10 口径，不是历史成分，只用于选估值原型。
+- `set_valuation_framework`：
+  - LLM 自己选 `business_archetype` / `primary_multiple` / `secondary_multiples` /
+    `cycle_position` / `earnings_quality` / `peg_applicable` / `g_basis` / `peer_logic`；
+  - 代码只校验逻辑：
+    - PEG 只适用于 stable_growth/high_growth；
+    - 银行/保险/周期/亏损公司不能用 PE/PEG 作主倍数；
+    - 周期股用 PE/PEG 时必须给 PB/EV_EBITDA/正常化盈利；
+    - PEG 必须给 g 来源，g > 25% 要解释；
+    - 盈利质量 low、周期 trough/peak、缺少同行逻辑会给出警告。
+  - 返回“估值框架备忘录”：自洽则 ✅，否则 ⚠️ 需要修正，要求模型先改框架再写报告。
+
+这样行业判断交给模型，代码只挡“银行用 PEG”“周期股用当期 PE”这类逻辑错误。
+当前正在跑 4 条 smoke（600519 消费 / 601318 保险 × 2 个日期），验证模型是否会
+先调行业画像和框架校验。
+
 ## 下一步
 
 - **先做 7 分析师对照 + 评级校准**：benchmark-only 会把评级翻多，valuation 又翻空，
