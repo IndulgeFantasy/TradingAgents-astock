@@ -345,6 +345,71 @@ records      40（39 complete / 1 partial / 0 error）
 - 1 条 partial：`2026-08-24 300750`，tokens 476,916 超过 450k，risk 未完成；
   已从主统计剔除。
 
+## 偏差来源诊断（2026-12-12）
+
+40 条样本 70% Underweight，先排查“模型稳定看空”还是“数据上下文缺失”。
+
+### 报告里的缺口（逐条统计）
+
+| 缺口 | 比例 |
+|---|---:|
+| `market_report` 写“大盘数据缺失” | **40/40** |
+| `fundamentals_report` 写 PE/估值缺失 | **39/40** |
+| `news_report` 写结构化新闻“0 条” | **36/40** |
+| `news_report` 提到超时 | **19/40** |
+| `data_quality_summary` 为空 | **40/40** |
+
+历史分析里 `get_market_context`、`get_fundamentals`、`get_profit_forecast`、
+`get_stock_levels`、`get_industry_hotmap` 都只返回“当前快照已略去”的告警。
+模型能看到个股绝对 K 线、已披露财报和部分网页新闻，但看不到：
+沪深300 同期走势、历史 PE/PB、一致预期、行业热度、支撑压力快照。
+
+### 一个直接例子
+
+`600519 2026-08-24`：
+
+```text
+沪深300 60日: -6.72%
+600519 60日: +0.51%
+相对收益:   +7.24%
+baseline 评级: Underweight
+```
+
+模型看到“股价低于 200SMA、MACD 走弱”，但不知道它跑赢沪深300 7.24pct。
+评级是绝对视角，评估按相对 alpha 打分，这是结构性错配。
+
+### A/B：加入相对基准后
+
+新增 `get_benchmark_context(code, curr_date)` 后，对 8 条样本做 A/B
+（4 个日期 × 600519/300750）：
+
+| 日期 | 代码 | baseline | treatment | treatment partial | 变化 |
+|---|---|---|---:|---:|---|
+| 2025-08-26 | 600519 | Underweight | Hold | no | 变 |
+| 2025-08-26 | 300750 | Underweight | Hold | no | 变 |
+| 2026-03-02 | 600519 | Hold | Underweight | yes | 待补 |
+| 2026-03-02 | 300750 | Underweight | Underweight | yes | 待补 |
+| 2026-05-29 | 600519 | Underweight | Underweight | no | 不变 |
+| 2026-05-29 | 300750 | Underweight | Underweight | no | 不变 |
+| 2026-08-24 | 300750 | Underweight | Overweight | yes | 待补 |
+| 2026-08-24 | 600519 | Underweight | Underweight | no | 不变 |
+
+结论：
+
+- **相对基准缺失是已确认的偏差源**：3/8 评级发生变化，treatment 的
+  market_report 明确写出“相对沪深300 +0.73%/+0.28%/-1.49%，
+  个股下跌主要是跟随大盘，不宜单凭绝对跌幅给卖出”。
+- 但工具不是万灵药：`2026-08-24 300750` 改成 Overweight 后，60d 前向
+  stock alpha 是 **-28.2%**，这次改错了。它修正的是“绝对 vs 相对”的推理，
+  不保证 alpha。
+- **估值/一致预期缺失是第二偏差源**：39/40 报告写 PE/PB 缺失，模型只能用
+  财报和回购价推算估值，容易过度惩罚。
+- **新闻缺口是第三偏差源**：36/40 结构化新闻为 0，19/40 超时；漏掉正向催化。
+- **3 分析师管线是结构性因素**：缺 policy/hot_money/lockup，A 股的正向政策/
+  资金/解禁视角没有进入辩论。
+- 输出预算/ContextBudget 不是主因：报告 2–3k 字符、证据 id 完整、context
+  已从 6k 提升到 50–80k；评级变化由相对基准触发，不是截断触发。
+
 ## 下一步
 
 - 先补**日期簇**：下一批用 12–20 个日期 × 3–4 只票，而不是 5 个日期 × 8 只票；
