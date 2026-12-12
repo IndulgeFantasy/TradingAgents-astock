@@ -552,11 +552,30 @@ signal alpha +0.32%/+1.10%/-2.52%
   不是单纯的模板错误；
 - 但报告现在能审计“为什么用这个倍数”，比之前黑箱式 PE/PEG 更可校准。
 
+### Smoke2：行业分位让评级分化（2026-08-24）
+
+600519 / 601318 各 1 条，2 workers，均 complete：
+
+| 代码 | 行业 median | 目标 vs median | 目标分位 | 评级 |
+|---|---|---|---:|---:|
+| 600519 | PE 14.10 / PB 2.17（5/5 同行） | PE +42.21% / PB +199.80% | PE 83% / PB 100% | **Underweight** |
+| 601318 | PE 6.45 / PB 1.24（4/4 同行） | PE -5.73% / PB -38.16% | PE 60% / PB 20% | **Overweight** |
+
+5/20/60d signal alpha +1.03%/+2.03%/-5.08%，n=2，insufficient_sample。
+
+这是同一日期第一次出现方向分化：
+
+- 深 PB 折价的保险 → Overweight；
+- PE/PB 双双高溢价的消费 → Underweight。
+
+不是 edge 证明，但说明“行业画像 → 框架备忘录 → 同日行业分位”这条链能把
+之前“PE/PEG 一刀切”拆开。
+
 ## 下一步
 
-- **Phase 2 已实现**：`get_industry_valuation` 用 F10 同行代码算同日 PE/PB
-  median/percentile；下一步用 2–4 条 smoke 确认模型会调用它，并在报告里
-  引用行业 median/分位，而不是只看自身历史 PE。
+- **Phase 2 smoke 已完成**：后续批次应要求基本面分析师引用
+  `get_industry_valuation` 的行业 median/分位；没有行业分位时不能只说
+  “PE 20x 贵/便宜”。
 - **7 分析师对照 + PM 双观点**：benchmark-only 会把评级翻多，valuation 又翻空，
   说明当前 3 分析师对“绝对估值/基本面”与“相对强弱”的权重没有稳定口径。
   不要再直接扩日期簇，否则只是重复同一个权重问题。
