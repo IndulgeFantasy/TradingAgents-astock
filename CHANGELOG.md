@@ -24,6 +24,9 @@ Breaking changes within the 0.x line are called out explicitly.
   6k 的问题；240 字符只在最后兜底。
 - `openai_reasoning_effort` 现在透传给所有 OpenAI-compatible provider
   （opencodego / deepseek / qwen / glm 等），不再只对 `provider=openai` 生效。
+- 新增 `get_benchmark_context(code, curr_date)`：用共享 qfq 缓存计算沪深300
+  同期 5/20/60 日收益、均线、RSI 和个股相对收益，补上历史分析中
+  `get_market_context` 快照被略去后的相对基准缺口；market 提示词与 skill 同步。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

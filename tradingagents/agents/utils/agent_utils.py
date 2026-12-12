@@ -13,6 +13,7 @@ from tradingagents.agents.utils.core_stock_tools import (
     get_stock_data
 )
 from tradingagents.agents.utils.technical_indicators_tools import (
+    get_benchmark_context,
     get_indicators
 )
 from tradingagents.agents.utils.fundamental_data_tools import (
@@ -109,6 +110,13 @@ def get_memory_context_block(memory_context: str) -> str:
 def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
     """Language/evidence instruction, skill overlay, and point-in-time memory."""
     suffix = get_language_instruction()
+    if role == "market":
+        suffix += (
+            "\n\n相对强弱要求：先调用 get_benchmark_context(code, curr_date) 获取"
+            "沪深300 同期 5/20/60 日收益与个股相对收益；技术面结论必须区分"
+            "“个股绝对走势”和“相对沪深300 的强弱”。只看到个股下跌时，不要直接"
+            "给 Underweight/Sell；先确认它是否其实跑赢了大盘。"
+        )
     skill = load_skill(role)
     if skill:
         suffix += "\n\n## 研究检查清单（可覆盖）\n" + skill
