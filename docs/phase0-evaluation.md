@@ -289,10 +289,67 @@ summary.json
 prices/<ticker>-qfq.json
 ```
 
+## 40 条 clean sample（2026-12-12）
+
+```text
+eval id      phase0-clean-40-20261212
+dates        2025-08-26 / 2025-11-26 / 2026-03-02 / 2026-05-29 / 2026-08-24
+tickers      600519 300750 601318 600036 000858 002594 688981 600900
+pipeline     market + fundamentals + news
+model        opencodego / deepseek-v4.1-flash
+workers      4
+wall         7,058.8s（约 118 分钟）
+tokens       11,753,207
+records      40（39 complete / 1 partial / 0 error）
+```
+
+评级分布：
+
+| rating | n |
+|---|---:|
+| Buy | 0 |
+| Overweight | 6 |
+| Hold | 5 |
+| Underweight | 28 |
+| Sell | 1 |
+
+核心指标（partial 已剔除，n=34 为剔除 Hold 后的方向样本）：
+
+| horizon | 相对方向正确率 | signal alpha | signal raw | 绝对方向正确率 | verdict |
+|---|---:|---:|---:|---:|---|
+| 5d | 58.8% [38.2, 79.4] | -0.08% [-1.7, +1.5] | +0.17% | 55.9% | insufficient_sample |
+| 20d | 47.1% [29.4, 62.9] | -1.91% [-6.2, +2.6] | -1.60% | 47.1% | insufficient_sample |
+| 60d | 50.0% [37.1, 62.9] | -2.76% [-6.5, +1.0] | -0.94% | 52.9% | insufficient_sample |
+
+解释：
+
+- 5d 相对方向 58.8% 看起来高于 50%，但置信区间很宽，signal alpha 约 0；
+  不能据此说有 edge。
+- 20/60d 方向接近 50%，signal alpha 为负：`stock alpha (directional)` 是
+  +0.5% / +2.8%，说明这 8 只票整体跑赢沪深300，而模型 70% 给了 Underweight，
+  看空方向在样本里是逆风的。
+- 评级分布从旧 8 条的“全 Overweight”变成 70% Underweight，说明当前模型
+  **评级分布不稳定/可能过空**，不是“稳定看空”。
+- 只有 5 个日期簇，`insufficient_sample` 是正确结论；cluster bootstrap 需要更多
+  日期，而不是同一日期堆更多票。
+
+数据限制：
+
+- 并发下 playwright qfq K 线多次超时，`qfq_daily` 回退到腾讯 qfq；收益计算仍用
+  前复权，但部分分析 K 线可能来自兜底源。
+- CLS / 东财全球新闻在并发下多次超时，news 报告可能含 `[数据缺失]`。
+- 1 条 partial：`2026-08-24 300750`，tokens 476,916 超过 450k，risk 未完成；
+  已从主统计剔除。
+
 ## 下一步
 
-- 用当前 HEAD 跑一个新的日期网格（至少覆盖上涨/震荡/下跌三种 regime）。
-- 同时看绝对与相对 verdict；如果绝对正、相对负，说明 beta/风格暴露错了，
-  不是选股完全无效。
+- 先补**日期簇**：下一批用 12–20 个日期 × 3–4 只票，而不是 5 个日期 × 8 只票；
+  cluster bootstrap 的自由度在日期，不在同一日期的更多票。
+- 校准评级分布：当前 70% Underweight，而样本内股票整体跑赢沪深300；
+  需要检查是提示词/估值锚导致的系统性看空，还是模型对 regime 的判断错误。
+- 把 5d 的 58.8% 方向单独拿出来做样本外验证；在 alpha 约 0 的情况下，
+  方向正确率不能单独作为 edge 证据。
+- 对数据失败做分层：把“news 超时/缺数据”的 run 与干净 run 分开统计，
+  确认负 alpha 不是数据缺失造成的。
 - 如果多个 regime 仍是负/零 edge，定位为研究工作台；如果有候选 edge，
   再投入结构化记忆、置信度校准和组合层。
