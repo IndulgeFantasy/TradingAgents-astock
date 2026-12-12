@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tradingagents.agents.utils import playwright_tools
 from tradingagents.agents.utils.playwright_tools import (
+    _find_statement_column,
     _render_sina_valuation,
     _ttm_eps,
     _ttm_net_profit,
@@ -65,6 +66,23 @@ def test_render_sina_valuation_uses_raw_close_and_ttm(monkeypatch):
     assert "PE(TTM): 20.00" in text
     assert "PB: 14.55" in text
     assert "2026-06-30 | 300.00" in text
+
+
+def test_find_statement_column_prefers_attributable_equity():
+    import pandas as pd
+
+    frame = pd.DataFrame(
+        columns=["所有者权益(或股东权益)合计", "归属于母公司股东权益合计"]
+    )
+    column = _find_statement_column(
+        frame,
+        (
+            "归属于母公司所有者权益合计",
+            "归属于母公司股东权益合计",
+            "所有者权益(或股东权益)合计",
+        ),
+    )
+    assert column == "归属于母公司股东权益合计"
 
 
 def test_historical_valuation_fails_closed_without_raw_price(monkeypatch):
