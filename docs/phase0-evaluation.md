@@ -540,9 +540,9 @@ signal alpha +0.32%/+1.10%/-2.52%
 
 ## 下一步
 
-- **Phase 2：行业同日估值分位**。用 `get_industry_profile` 给出的同行代码，
-  对 top 5–8 家算同一分析日的 PE/PB，输出 median/percentile（`get_industry_valuation`）。
-  这会把“行业分位”从定性变成定量；按 `(industry, fetch_day)` 缓存，避免每次重算。
+- **Phase 2 已实现**：`get_industry_valuation` 用 F10 同行代码算同日 PE/PB
+  median/percentile；下一步用 2–4 条 smoke 确认模型会调用它，并在报告里
+  引用行业 median/分位，而不是只看自身历史 PE。
 - **7 分析师对照 + PM 双观点**：benchmark-only 会把评级翻多，valuation 又翻空，
   说明当前 3 分析师对“绝对估值/基本面”与“相对强弱”的权重没有稳定口径。
   不要再直接扩日期簇，否则只是重复同一个权重问题。
