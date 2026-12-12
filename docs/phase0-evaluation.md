@@ -607,21 +607,41 @@ View modes: dual=2
 `600519` 的 `Conflict=Yes` 已正确解析；rescore 后 PM flagged conflict=1，
 sign conflict rate=50%。这说明“绝对/相对冲突”不再被单评级吞掉。
 
-剩余质量问题：`600519` 的 `Absolute Thesis` / `Relative Thesis` 字段为空，
-模型把论证都写进了 `Investment Thesis`。后续需要在 PM prompt 里明确
-“这两个字段不能为空”，或加一个渲染回退。
+剩余质量问题（已修）：`600519` 的 `Absolute Thesis` / `Relative Thesis` 字段为空，
+模型把论证都写进了 `Investment Thesis`。`PortfolioDecision` 已把两个字段改为必填
+（`min_length` + validator），PM prompt 也明确“不能为空、不能只写在 Investment Thesis”。
+复跑同日期同代码，2/2 complete、`views=dual`，两个字段都非空：
+
+| 代码 | 绝对观点 | 相对 20d | 相对 60d | 仓位评级 | Conflict |
+|---|---|---:|---:|---|---|
+| 601318 | Hold | Neutral | Outperform | Underweight | **Yes** |
+| 600519 | Underweight | Outperform | Neutral | Underweight | **Yes** |
+
+```text
+Relative 20d: direction 0.0%, alpha -3.5%, n=1（Neutral 不计入方向）
+Relative 60d: direction 100.0%, alpha +14.9%, n=1
+Absolute 60d: direction 0.0%, raw -11.9%, n=1
+PM flagged conflict=2，可用方向冲突=1（absolute=Hold 的那条不进分子）
+```
+
+⚠️ **同一输入不可复现**：601318 在两次 smoke 里从 Overweight/Add 翻成
+Underweight/Trim，绝对观点从 Overweight 落到 Hold；模型、日期、数据管道一致，
+reasoning-effort 都是 low。拆开双观点后冲突解释是自洽的（“绝对不贵但不值得追，
+相对 60d 有 13pct alpha，所以减战术仓留核心仓”），但**仓位评级在低推理预算下不稳定**。
+后续 A/B 每条至少重复 2–3 次，或提高 reasoning effort，再谈 edge。
 
 ## 下一步
 
 - **双观点评级 Phase 1 已落地**：`rating` 仍是仓位评级，新增
   `absolute_rating`（5 档）和 `relative_rating_20d/60d`（3 档）。
   评估用相对评级算 alpha、绝对评级算 raw；5d 不评相对，60d 为主、20d 辅助。
-  正在跑 2 条 smoke 验证 PM 是否稳定输出两套观点。
-- **7 分析师对照 + PM 双观点**：benchmark-only 会把评级翻多，valuation 又翻空，
+  两条 smoke 均 `views=dual`，thesis 必填后不再出现空段。
+- **评级可复现性**：同日期同代码在 low reasoning 下会翻转
+  （601318 Overweight→Underweight）。下一批 A/B 先固定重复次数，
+  不要用单次评级判断 edge。
+- **7 分析师对照**：benchmark-only 会把评级翻多，valuation 又翻空，
   说明当前 3 分析师对“绝对估值/基本面”与“相对强弱”的权重没有稳定口径。
   不要再直接扩日期簇，否则只是重复同一个权重问题。
-- 让 PM 输出**两部分**：绝对观点（估值/基本面）和相对沪深300 观点（20/60d）；
-  评估用相对部分，避免“绝对看空”被当成“相对看空”。
 - 校准评级分布：当前 70% Underweight，而样本内股票整体跑赢沪深300；
   检查 PEG/PE 阈值是否被过度使用，以及 policy/hot_money/lockup 是否提供了
   被 3 分析师漏掉的正向证据。
