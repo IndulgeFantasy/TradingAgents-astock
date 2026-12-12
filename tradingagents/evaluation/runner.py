@@ -465,6 +465,7 @@ def _view_fields(decision: str) -> dict[str, Any]:
     """Parse the dual-view section, falling back to the legacy single rating."""
     from tradingagents.agents.utils.rating import (
         parse_absolute_rating,
+        parse_conflict_flag,
         parse_rating,
         parse_relative_rating,
     )
@@ -486,6 +487,7 @@ def _view_fields(decision: str) -> dict[str, Any]:
         "relative_rating_20d": relative_20,
         "relative_rating_60d": relative_60,
         "views": views,
+        "conflict": parse_conflict_flag(decision),
     }
 
 

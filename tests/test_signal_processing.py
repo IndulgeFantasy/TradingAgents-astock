@@ -21,6 +21,7 @@ from tradingagents.agents.utils.rating import (
     RATINGS_5_TIER,
     RELATIVE_RATINGS,
     parse_absolute_rating,
+    parse_conflict_flag,
     parse_rating,
     parse_relative_rating,
 )
@@ -193,6 +194,13 @@ class TestParseDualViews:
         assert parse_absolute_rating(text) is None
         assert parse_relative_rating(text, "20") is None
         assert parse_relative_rating(text, "60") is None
+        assert parse_conflict_flag(text) is None
+
+    def test_conflict_flag(self):
+        assert parse_conflict_flag("**Conflict**: Yes") is True
+        assert parse_conflict_flag("**Conflict**: No") is False
+        assert parse_conflict_flag("**Conflict**: 是") is True
+        assert parse_conflict_flag("**Conflict**: 否") is False
 
 
 @pytest.mark.unit

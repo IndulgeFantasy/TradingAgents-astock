@@ -232,3 +232,18 @@ def parse_relative_rating(text: str, horizon: str = "20") -> str | None:
     if generic:
         return _canonical_relative(generic.group(1))
     return None
+
+
+_CONFLICT_RE = re.compile(
+    r"conflict\s*\*{0,2}\s*[:\-：]\s*\*{0,2}\s*"
+    r"(yes|no|true|false|是|否)",
+    re.IGNORECASE,
+)
+
+
+def parse_conflict_flag(text: str) -> bool | None:
+    """Parse ``**Conflict**: Yes/No``; ``None`` when the field is absent."""
+    match = _CONFLICT_RE.search(text or "")
+    if not match:
+        return None
+    return match.group(1).strip().lower() in {"yes", "true", "是"}

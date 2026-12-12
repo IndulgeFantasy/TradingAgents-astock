@@ -571,6 +571,46 @@ signal alpha +0.32%/+1.10%/-2.52%
 不是 edge 证明，但说明“行业画像 → 框架备忘录 → 同日行业分位”这条链能把
 之前“PE/PEG 一刀切”拆开。
 
+### 双观点 smoke（2026-08-24）
+
+`600519` / `601318` 各 1 条，2 workers，2/2 complete，`views=dual`：
+
+| 代码 | 仓位评级 | 绝对观点 | 相对 20d | 相对 60d | Conflict |
+|---|---|---|---:|---:|---|
+| 601318 | Overweight | Overweight | Outperform | Outperform | No |
+| 600519 | Underweight | Underweight | Outperform | Neutral | **Yes** |
+
+`600519` 的 PM 明确写了：
+
+```text
+绝对：Q2 营收 -5.23%、归母 -6.91%，PE 20.05x，行业 PE 中位 14.10、
+      PB 中位 2.17，PE/PB 溢价 +42%/+200%
+相对：5/20/60 日超额 +4.65/+4.14/+7.24pct，相对强势
+Position：Trim 1/3，保留 0.5–0.6x 底仓
+```
+
+这是第一次在同一天同时出现：
+
+- 绝对看空 + 相对跑赢 → 仓位 Trim，不追空；
+- 绝对看多 + 相对跑赢 → 仓位 Add。
+
+评估已按视图拆分：
+
+```text
+Relative 20d: direction 50.0%, alpha -1.4%, n=2
+Relative 60d: direction 100.0%, alpha +14.9%, n=1
+Absolute 60d: direction 50.0%, raw -5.1%, n=2
+5d relative: N/A（按设计不评）
+View modes: dual=2
+```
+
+`600519` 的 `Conflict=Yes` 已正确解析；rescore 后 PM flagged conflict=1，
+sign conflict rate=50%。这说明“绝对/相对冲突”不再被单评级吞掉。
+
+剩余质量问题：`600519` 的 `Absolute Thesis` / `Relative Thesis` 字段为空，
+模型把论证都写进了 `Investment Thesis`。后续需要在 PM prompt 里明确
+“这两个字段不能为空”，或加一个渲染回退。
+
 ## 下一步
 
 - **双观点评级 Phase 1 已落地**：`rating` 仍是仓位评级，新增
