@@ -9,6 +9,7 @@ to it.
 """
 
 import pytest
+from pydantic import ValidationError
 
 from tradingagents.agents.schemas import (
     PortfolioDecision,
@@ -201,6 +202,27 @@ class TestParseDualViews:
         assert parse_conflict_flag("**Conflict**: No") is False
         assert parse_conflict_flag("**Conflict**: 是") is True
         assert parse_conflict_flag("**Conflict**: 否") is False
+
+
+@pytest.mark.unit
+def test_portfolio_decision_rejects_empty_theses():
+    with pytest.raises(ValidationError):
+        PortfolioDecision(
+            rating=PortfolioRating.HOLD,
+            absolute_thesis="",
+            relative_thesis="relative view",
+        )
+    with pytest.raises(ValidationError):
+        PortfolioDecision(
+            rating=PortfolioRating.HOLD,
+            absolute_thesis="absolute view",
+            relative_thesis="   ",
+        )
+    with pytest.raises(ValidationError):
+        PortfolioDecision(
+            rating=PortfolioRating.HOLD,
+            relative_thesis="relative view",
+        )
 
 
 @pytest.mark.unit

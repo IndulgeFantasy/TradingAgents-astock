@@ -21,7 +21,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -261,17 +261,21 @@ class PortfolioDecision(BaseModel):
         description="Required when conflict=true; explain the disagreement.",
     )
     absolute_thesis: str = Field(
-        default="",
+        ...,
+        min_length=1,
         description=(
-            "Absolute-view argument: valuation, fundamentals, cash flow, "
-            "industry percentile, cycle position, absolute downside."
+            "Required, must not be empty. Absolute-view argument: valuation, "
+            "fundamentals, cash flow, industry percentile, cycle position, "
+            "absolute downside. 2-4 sentences."
         ),
     )
     relative_thesis: str = Field(
-        default="",
+        ...,
+        min_length=1,
         description=(
-            "Relative-view argument: CSI300 relative returns, industry median, "
-            "beta/defensiveness, sector rotation, 20d and 60d windows."
+            "Required, must not be empty. Relative-view argument: CSI300 "
+            "relative returns, industry median, beta/defensiveness, sector "
+            "rotation, 20d and 60d windows. 2-4 sentences."
         ),
     )
     executive_summary: str = Field(
@@ -295,6 +299,14 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+
+    @field_validator("absolute_thesis", "relative_thesis")
+    @classmethod
+    def _non_empty_thesis(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("absolute_thesis/relative_thesis must not be empty")
+        return text
 
 
 def render_pm_decision(decision: PortfolioDecision) -> str:

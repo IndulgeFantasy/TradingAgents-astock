@@ -48,6 +48,9 @@ Breaking changes within the 0.x line are called out explicitly.
   alpha、绝对评级算 raw；5d 不评相对，60d 为主、20d 辅助。
 - PM 提示词要求先绝对、再相对 20/60、再仓位；冲突必须写 `conflict_note`；
   `decision_char_limit` 从 1800 提到 3000。
+- `PortfolioDecision.absolute_thesis` / `relative_thesis` 改为必填非空：
+  Pydantic `min_length` + validator；PM prompt 明确“不能为空、不能只写在
+  Investment Thesis”。避免结构化输出静默落成空段。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

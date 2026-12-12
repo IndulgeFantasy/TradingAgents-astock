@@ -96,6 +96,11 @@ how the position action resolves the disagreement in `conflict_note`. Do not
 silently force one view to win. A stock can be absolutely expensive but
 relatively strong (defensive), or absolutely cheap but relatively weak.
 
+`absolute_thesis` and `relative_thesis` are **required and must not be empty**.
+Write 2-4 sentences in each and cite the supporting `[eN]` evidence. Do not put
+all reasoning only in `investment_thesis`; that is the synthesis, not a
+replacement for the two analytical views.
+
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
