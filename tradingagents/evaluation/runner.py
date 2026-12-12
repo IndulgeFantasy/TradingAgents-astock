@@ -461,6 +461,34 @@ def _default_graph_factory(config: EvaluationConfig, run_id: str):
     )
 
 
+def _view_fields(decision: str) -> dict[str, Any]:
+    """Parse the dual-view section, falling back to the legacy single rating."""
+    from tradingagents.agents.utils.rating import (
+        parse_absolute_rating,
+        parse_rating,
+        parse_relative_rating,
+    )
+
+    absolute = parse_absolute_rating(decision)
+    relative_20 = parse_relative_rating(decision, "20")
+    relative_60 = parse_relative_rating(decision, "60")
+    present = [absolute, relative_20, relative_60]
+    if all(present):
+        views = "dual"
+    elif any(present):
+        views = "partial"
+    else:
+        views = "legacy"
+    if absolute is None:
+        absolute = parse_rating(decision)
+    return {
+        "absolute_rating": absolute,
+        "relative_rating_20d": relative_20,
+        "relative_rating_60d": relative_60,
+        "views": views,
+    }
+
+
 def _run_one(
     config: EvaluationConfig,
     ticker: str,
@@ -485,6 +513,7 @@ def _run_one(
         "rating": parse_rating(decision),
         "decision": decision,
         **metrics,
+        **_view_fields(decision),
         **_quality_flags(state, config),
     }
 
@@ -812,6 +841,7 @@ def load_saved_decisions(logs_dir: Path) -> list[dict]:
                 if (budget or "budget_limits_hit" in metrics)
                 else None
             ),
+            **_view_fields(decision),
             "source_path": str(path),
         }
         by_key[(record["date"], record["ticker"])] = record

@@ -35,6 +35,7 @@ def create_portfolio_manager(llm):
         risk_debate_state = state["risk_debate_state"]
         research_plan = state["investment_plan"]
         trader_plan = state["trader_investment_plan"]
+        market_report = str(state.get("market_report") or "")
 
         past_context = state.get("past_context", "")
         lessons_line = (
@@ -78,9 +79,28 @@ def create_portfolio_manager(llm):
 - **Underweight**: Reduce exposure, take partial profits
 - **Sell**: Exit position or avoid entry
 
+**Dual view (required, do not collapse into one rating):**
+1. **Absolute view (3-6 months)**: is the stock's risk-adjusted absolute return
+   attractive? Use valuation, fundamentals, cash flow, industry percentile and
+   cycle position. Output `absolute_rating` + `absolute_thesis`.
+2. **Relative view vs CSI300**: separately judge the next **20 trading days**
+   and **60 trading days**. Use the market analyst's relative-strength evidence,
+   industry median, beta/defensiveness and sector rotation. Output
+   `relative_rating_20d`, `relative_rating_60d` + `relative_thesis`.
+3. **Position action**: combine the two views into `position_action` /
+   `position_size`. `Rating` is the **position rating**, not a substitute for
+   either analytical view.
+
+If the absolute and relative views disagree, set `conflict=true` and explain
+how the position action resolves the disagreement in `conflict_note`. Do not
+silently force one view to win. A stock can be absolutely expensive but
+relatively strong (defensive), or absolutely cheap but relatively weak.
+
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
+- Market analyst report (relative strength evidence):
+{market_report}
 {lessons_line}{budget_notice}{debate_notice}
 **Risk Analysts Debate History:**
 {history}

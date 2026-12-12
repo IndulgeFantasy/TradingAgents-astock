@@ -573,9 +573,10 @@ signal alpha +0.32%/+1.10%/-2.52%
 
 ## 下一步
 
-- **Phase 2 smoke 已完成**：后续批次应要求基本面分析师引用
-  `get_industry_valuation` 的行业 median/分位；没有行业分位时不能只说
-  “PE 20x 贵/便宜”。
+- **双观点评级 Phase 1 已落地**：`rating` 仍是仓位评级，新增
+  `absolute_rating`（5 档）和 `relative_rating_20d/60d`（3 档）。
+  评估用相对评级算 alpha、绝对评级算 raw；5d 不评相对，60d 为主、20d 辅助。
+  正在跑 2 条 smoke 验证 PM 是否稳定输出两套观点。
 - **7 分析师对照 + PM 双观点**：benchmark-only 会把评级翻多，valuation 又翻空，
   说明当前 3 分析师对“绝对估值/基本面”与“相对强弱”的权重没有稳定口径。
   不要再直接扩日期簇，否则只是重复同一个权重问题。

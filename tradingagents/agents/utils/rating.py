@@ -28,7 +28,14 @@ RATINGS_5_TIER: Tuple[str, ...] = (
     "Buy", "Overweight", "Hold", "Underweight", "Sell",
 )
 
+# Relative view is deliberately 3-tier: avoid false precision between
+# "slightly outperform" and "strongly outperform".
+RELATIVE_RATINGS: Tuple[str, ...] = (
+    "Outperform", "Neutral", "Underperform",
+)
+
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
+_RELATIVE_SET = {r.lower() for r in RELATIVE_RATINGS}
 
 # Matches "Rating: X" / "rating - X" / "Rating: **X**" — tolerates markdown
 # bold wrappers and either a colon or hyphen separator.
@@ -45,6 +52,24 @@ _CN_RATING_MAP = {
 # Longest-first so "强烈买入" beats "买入" and "强烈卖出" beats "卖出" at the
 # same position (regex alternation is leftmost, first-listed among equals).
 _CN_ALT = "|".join(sorted(_CN_RATING_MAP, key=len, reverse=True))
+
+# Chinese relative-view vocabulary → canonical 3-tier.
+_CN_RELATIVE_MAP = {
+    "跑赢": "Outperform",
+    "领先": "Outperform",
+    "强于": "Outperform",
+    "中性": "Neutral",
+    "持平": "Neutral",
+    "跑输": "Underperform",
+    "落后": "Underperform",
+    "弱于": "Underperform",
+}
+_CN_RELATIVE_ALT = "|".join(
+    sorted(_CN_RELATIVE_MAP, key=len, reverse=True)
+)
+_RELATIVE_VALUE_ALT = (
+    "outperform|neutral|underperform|" + _CN_RELATIVE_ALT
+)
 
 _CN_LABEL_PREFIX = (
     r"(?:最终评级|评级|投资评级|评级结论|最终投资建议|投资建议|操作建议|"
@@ -100,6 +125,16 @@ def parse_rating(text: str, default: str = "Hold") -> str:
     """
     # 1. English explicit label
     for line in text.splitlines():
+        lower = line.lower()
+        if (
+            "absolute rating" in lower
+            or "relative rating" in lower
+            or "绝对评级" in line
+            or "相对评级" in line
+            or "绝对观点" in line
+            or "相对观点" in line
+        ):
+            continue
         m = _RATING_LABEL_RE.search(line)
         if m and m.group(1).lower() in _RATING_SET:
             return m.group(1).capitalize()
@@ -127,3 +162,73 @@ def parse_rating(text: str, default: str = "Hold") -> str:
         return _CN_RATING_MAP[m.group(0)]
 
     return default
+
+
+_ABSOLUTE_LABEL_RE = re.compile(
+    r"(?:absolute\s*(?:rating|view)|绝对(?:评级|观点))\s*"
+    r"\*{0,2}\s*[:\-：]\s*\*{0,2}\s*([A-Za-z\u4e00-\u9fff]+)",
+    re.IGNORECASE,
+)
+
+
+def _canonical_5tier(value: str) -> str | None:
+    text = str(value or "").strip("*:：.,， ")
+    if not text:
+        return None
+    if text.lower() in _RATING_SET:
+        return text.capitalize()
+    return _CN_RATING_MAP.get(text)
+
+
+def parse_absolute_rating(text: str) -> str | None:
+    """Extract the explicit ``Absolute Rating`` / ``绝对评级`` label.
+
+    Returns ``None`` when the decision has no dual-view section, so callers can
+    fall back to the legacy single rating instead of inventing a view.
+    """
+    match = _ABSOLUTE_LABEL_RE.search(text or "")
+    if not match:
+        return None
+    return _canonical_5tier(match.group(1))
+
+
+def _relative_label_re(horizon: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?:relative\s*(?:rating|view)|相对(?:评级|观点))\s*"
+        rf"[\(（]\s*{horizon}\s*(?:d|日|天)?\s*[\)）]\s*"
+        rf"\*{{0,2}}\s*[:\-：]\s*\*{{0,2}}\s*({_RELATIVE_VALUE_ALT})",
+        re.IGNORECASE,
+    )
+
+
+_RELATIVE_GENERIC_RE = re.compile(
+    r"(?:relative\s*(?:rating|view)|相对(?:评级|观点))\s*"
+    rf"\*{{0,2}}\s*[:\-：]\s*\*{{0,2}}\s*({_RELATIVE_VALUE_ALT})",
+    re.IGNORECASE,
+)
+
+
+def _canonical_relative(value: str) -> str | None:
+    text = str(value or "").strip("*:：.,， ")
+    if not text:
+        return None
+    if text.lower() in _RELATIVE_SET:
+        return text.capitalize()
+    return _CN_RELATIVE_MAP.get(text)
+
+
+def parse_relative_rating(text: str, horizon: str = "20") -> str | None:
+    """Extract ``Relative Rating (20d/60d)`` or ``相对评级（20日）``.
+
+    ``horizon`` accepts ``20``/``60`` (optionally with ``d``).  A generic
+    ``Relative Rating: Outperform`` without a horizon is used for both windows
+    only as a fallback; the PM prompt asks for both explicit windows.
+    """
+    normalized = str(horizon or "").lower().replace("d", "").replace("日", "")
+    match = _relative_label_re(normalized).search(text or "")
+    if match:
+        return _canonical_relative(match.group(1))
+    generic = _RELATIVE_GENERIC_RE.search(text or "")
+    if generic:
+        return _canonical_relative(generic.group(1))
+    return None

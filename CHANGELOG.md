@@ -42,6 +42,12 @@ Breaking changes within the 0.x line are called out explicitly.
   近似历史行业分位。
 - `get_historical_valuation` / `get_industry_valuation` 的未复权价增加腾讯
   `bfq` 兜底：playwright `fqt=0` 并发超时不会再让同行估值全变 N/A。
+- 双观点评级（Phase 1）：`PortfolioDecision` 新增 `absolute_rating`（5 档）、
+  `relative_rating_20d` / `relative_rating_60d`（3 档）、`position_action`、
+  `conflict` / `conflict_note`；`rating` 保留为仓位评级。评估用相对评级算
+  alpha、绝对评级算 raw；5d 不评相对，60d 为主、20d 辅助。
+- PM 提示词要求先绝对、再相对 20/60、再仓位；冲突必须写 `conflict_note`；
+  `decision_char_limit` 从 1800 提到 3000。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

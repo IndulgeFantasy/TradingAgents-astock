@@ -114,7 +114,7 @@ DEFAULT_CONFIG = {
     # cutting repetition.  Set any value to 0 to disable that limit.
     "report_char_limit": 3_000,
     "debate_char_limit": 1_800,
-    "decision_char_limit": 1_800,
+    "decision_char_limit": 3_000,
     # How many days of price/indicator history the market analyst covers
     # (the "analysis window", ending at the analysis date). Drives the
     # look_back_days the market analyst passes to get_stock_data /

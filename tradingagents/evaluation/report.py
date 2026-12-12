@@ -113,11 +113,106 @@ def render_report(
             ]
         )
 
+    views = summary.get("views") or {}
+    relative = views.get("relative") or {}
+    absolute = views.get("absolute") or {}
+    conflict = views.get("conflict") or {}
+    matrix = views.get("matrix_60d") or {}
+    modes = views.get("modes") or {}
+    if relative or absolute:
+        lines.extend(["## View decomposition", ""])
+        if relative:
+            lines.extend(
+                [
+                    "### Relative view (vs CSI300)",
+                    "",
+                    "| horizon | direction | alpha | verdict | n | clusters |",
+                    "|---|---:|---:|---|---:|---:|",
+                ]
+            )
+            for horizon in ("20d", "60d"):
+                data = relative.get(horizon) or {}
+                direction = data.get("direction") or {}
+                alpha = data.get("alpha") or {}
+                lines.append(
+                    f"| {horizon} | {format_rate(direction.get('mean'))} | "
+                    f"{format_pct(alpha.get('mean'))} | "
+                    f"`{data.get('verdict', 'n/a')}` | "
+                    f"{direction.get('n', 0)} | "
+                    f"{direction.get('n_clusters', 0)} |"
+                )
+            lines.append(
+                "| 5d | N/A | N/A | relative view not rated at 5d | 0 | 0 |"
+            )
+            lines.append("")
+        if absolute:
+            lines.extend(
+                [
+                    "### Absolute view (raw)",
+                    "",
+                    "| horizon | direction | raw | verdict | n | clusters |",
+                    "|---|---:|---:|---|---:|---:|",
+                ]
+            )
+            for horizon in horizons:
+                data = absolute.get(str(horizon)) or {}
+                direction = data.get("direction") or {}
+                raw = data.get("raw") or {}
+                lines.append(
+                    f"| {horizon}d | {format_rate(direction.get('mean'))} | "
+                    f"{format_pct(raw.get('mean'))} | "
+                    f"`{data.get('verdict', 'n/a')}` | "
+                    f"{direction.get('n', 0)} | "
+                    f"{direction.get('n_clusters', 0)} |"
+                )
+            lines.append(
+                f"Primary absolute horizon: "
+                f"{absolute.get('primary_horizon', 60)}d"
+            )
+            lines.append("")
+        if conflict:
+            sign_rate = conflict.get("sign_conflict_rate")
+            lines.extend(
+                [
+                    "### View conflict",
+                    "",
+                    f"- sign conflict rate: {format_rate(sign_rate)} "
+                    f"(n={conflict.get('n_both', 0)})",
+                    f"- PM flagged conflict: {conflict.get('n_pm_flagged', 0)} "
+                    f"(usable={conflict.get('n_pm_conflict', 0)})",
+                ]
+            )
+            if matrix:
+                lines.extend(
+                    [
+                        "",
+                        f"### 60d correctness matrix (n={matrix.get('n', 0)})",
+                        "",
+                        "| absolute \\ relative | relative right | relative wrong |",
+                        "|---|---:|---:|",
+                        f"| absolute right | {matrix.get('abs_right_rel_right', 0)} | "
+                        f"{matrix.get('abs_right_rel_wrong', 0)} |",
+                        f"| absolute wrong | {matrix.get('abs_wrong_rel_right', 0)} | "
+                        f"{matrix.get('abs_wrong_rel_wrong', 0)} |",
+                    ]
+                )
+            lines.append("")
+        if modes:
+            lines.extend(
+                [
+                    f"View modes: dual={modes.get('dual', 0)}, "
+                    f"partial={modes.get('partial', 0)}, "
+                    f"legacy={modes.get('legacy', 0)}",
+                    "",
+                ]
+            )
+
+    lines.extend(["## Position rating (legacy)", ""])
     for horizon in horizons:
         data = (summary.get("horizons") or {}).get(horizon) or {}
         lines.extend(
             [
-                f"## {horizon} sessions",
+                f"### {horizon} sessions",
                 "",
                 "| metric | value | 95% cluster-bootstrap CI | n | clusters |",
                 "|---|---:|---:|---:|---:|",

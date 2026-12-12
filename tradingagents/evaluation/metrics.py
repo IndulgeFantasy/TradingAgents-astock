@@ -17,7 +17,9 @@ from typing import Iterable, Mapping, Sequence
 MIN_MEANINGFUL_SAMPLE = 30
 MIN_MEANINGFUL_CLUSTERS = 10
 RATINGS = ("Buy", "Overweight", "Hold", "Underweight", "Sell")
+RELATIVE_RATINGS = ("Outperform", "Neutral", "Underperform")
 _DIRECTION = {"Buy": 1, "Overweight": 1, "Hold": 0, "Underweight": -1, "Sell": -1}
+_RELATIVE_DIRECTION = {"Outperform": 1, "Neutral": 0, "Underperform": -1}
 
 
 @dataclass(frozen=True)
@@ -110,8 +112,15 @@ def _return(
         return None
 
 
-def _rating_direction(record: Mapping) -> int:
-    return _DIRECTION.get(str(record.get("rating") or ""), 0)
+def _rating_direction(
+    record: Mapping,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
+) -> int:
+    if relative_horizon:
+        key = f"relative_rating_{relative_horizon}d"
+        return _RELATIVE_DIRECTION.get(str(record.get(key) or ""), 0)
+    return _DIRECTION.get(str(record.get(rating_field) or ""), 0)
 
 
 def _cluster(record: Mapping) -> str:
@@ -119,13 +128,18 @@ def _cluster(record: Mapping) -> str:
 
 
 def direction_pairs(
-    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+    records: Iterable[Mapping],
+    horizon: int,
+    field: str = "alpha",
+    *,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> tuple[list[float], list[str]]:
-    """Hits (1/0) and their date clusters; Hold excluded."""
+    """Hits (1/0) and their date clusters; Hold/Neutral excluded."""
     values = []
     clusters = []
     for record in records:
-        direction = _rating_direction(record)
+        direction = _rating_direction(record, rating_field, relative_horizon)
         if direction == 0:
             continue
         value = _return(record, horizon, field)
@@ -143,17 +157,21 @@ def return_pairs(
     field: str = "alpha",
     directional_only: bool = True,
     signed: bool = False,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> tuple[list[float], list[str]]:
     """Returns (raw or alpha) and date clusters.
 
     ``signed=True`` multiplies by the rating direction, so a Sell whose stock
-    outperforms contributes a negative signal alpha.  Hold is excluded when
-    ``directional_only`` is true.
+    outperforms contributes a negative signal alpha.  Hold/Neutral is excluded
+    when ``directional_only`` is true.  ``relative_horizon`` switches the
+    direction source to ``relative_rating_20d`` / ``relative_rating_60d``;
+    otherwise ``rating_field`` selects the 5-tier field.
     """
     values = []
     clusters = []
     for record in records:
-        direction = _rating_direction(record)
+        direction = _rating_direction(record, rating_field, relative_horizon)
         if directional_only and direction == 0:
             continue
         value = _return(record, horizon, field)
@@ -187,9 +205,22 @@ def alpha_values(
 
 
 def direction_sample(
-    records: Iterable[Mapping], horizon: int, field: str = "alpha"
+    records: Iterable[Mapping],
+    horizon: int,
+    field: str = "alpha",
+    *,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> Sample:
-    return _bootstrap(*direction_pairs(records, horizon, field))
+    return _bootstrap(
+        *direction_pairs(
+            records,
+            horizon,
+            field,
+            rating_field=rating_field,
+            relative_horizon=relative_horizon,
+        )
+    )
 
 
 def return_sample(
@@ -199,6 +230,8 @@ def return_sample(
     field: str = "alpha",
     directional_only: bool = True,
     signed: bool = False,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> Sample:
     return _bootstrap(
         *return_pairs(
@@ -207,6 +240,8 @@ def return_sample(
             field=field,
             directional_only=directional_only,
             signed=signed,
+            rating_field=rating_field,
+            relative_horizon=relative_horizon,
         )
     )
 
@@ -217,6 +252,8 @@ def alpha_sample(
     *,
     directional_only: bool = True,
     signed: bool = False,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> Sample:
     return return_sample(
         records,
@@ -224,6 +261,8 @@ def alpha_sample(
         field="alpha",
         directional_only=directional_only,
         signed=signed,
+        rating_field=rating_field,
+        relative_horizon=relative_horizon,
     )
 
 
@@ -233,6 +272,8 @@ def raw_sample(
     *,
     directional_only: bool = True,
     signed: bool = False,
+    rating_field: str = "rating",
+    relative_horizon: str | None = None,
 ) -> Sample:
     return return_sample(
         records,
@@ -240,6 +281,8 @@ def raw_sample(
         field="raw",
         directional_only=directional_only,
         signed=signed,
+        rating_field=rating_field,
+        relative_horizon=relative_horizon,
     )
 
 
@@ -343,6 +386,173 @@ def verdict(
     return "no_edge_detected"
 
 
+def view_verdict(
+    alpha: Sample,
+    direction: Sample,
+    *,
+    min_sample: int = MIN_MEANINGFUL_SAMPLE,
+    min_clusters: int = MIN_MEANINGFUL_CLUSTERS,
+) -> str:
+    """Verdict for one analytical view (no always-long baseline)."""
+    if (
+        direction.n < min_sample
+        or alpha.n < min_sample
+        or direction.n_clusters < min_clusters
+        or alpha.n_clusters < min_clusters
+    ):
+        return "insufficient_sample"
+    if alpha.ci_high is not None and alpha.ci_high < 0:
+        return "negative_edge"
+    if (
+        alpha.ci_low is not None
+        and alpha.ci_low > 0
+        and direction.ci_low is not None
+        and direction.ci_low > 0.5
+    ):
+        return "candidate_edge"
+    return "no_edge_detected"
+
+
+def _view_hit(direction: int, value: float | None) -> bool:
+    return direction != 0 and value is not None and value * direction > 0
+
+
+def view_summary(
+    records: Iterable[Mapping],
+    horizons: Sequence[int] = (5, 20, 60),
+) -> dict:
+    """Split metrics by analytical view.
+
+    Relative view uses ``relative_rating_20d`` at 20d and
+    ``relative_rating_60d`` at 60d; 5d has no relative rating.  Absolute view
+    uses ``absolute_rating`` at every horizon.  Legacy records without those
+    fields produce empty samples, so the caller can fall back to ``rating``.
+    """
+    records = list(records)
+
+    relative = {}
+    for horizon in (20, 60):
+        alpha = alpha_sample(
+            records, horizon, signed=True, relative_horizon=str(horizon)
+        )
+        direction = direction_sample(
+            records, horizon, relative_horizon=str(horizon)
+        )
+        stock_alpha = alpha_sample(
+            records,
+            horizon,
+            signed=False,
+            directional_only=False,
+            relative_horizon=str(horizon),
+        )
+        relative[f"{horizon}d"] = {
+            "alpha": alpha.as_dict(),
+            "direction": direction.as_dict(),
+            "stock_alpha": stock_alpha.as_dict(),
+            "verdict": view_verdict(alpha, direction),
+        }
+
+    absolute = {}
+    for horizon in horizons:
+        raw = raw_sample(
+            records, horizon, signed=True, rating_field="absolute_rating"
+        )
+        direction = direction_sample(
+            records, horizon, field="raw", rating_field="absolute_rating"
+        )
+        stock_raw = raw_sample(
+            records,
+            horizon,
+            signed=False,
+            directional_only=False,
+            rating_field="absolute_rating",
+        )
+        absolute[str(horizon)] = {
+            "raw": raw.as_dict(),
+            "direction": direction.as_dict(),
+            "stock_raw": stock_raw.as_dict(),
+            "verdict": view_verdict(raw, direction),
+        }
+    absolute["primary_horizon"] = 60
+
+    n_both = 0
+    n_sign_conflict = 0
+    n_pm_flagged = 0
+    n_pm_conflict = 0
+    for record in records:
+        absolute_direction = _DIRECTION.get(
+            str(record.get("absolute_rating") or ""), 0
+        )
+        rel20 = _RELATIVE_DIRECTION.get(
+            str(record.get("relative_rating_20d") or ""), 0
+        )
+        rel60 = _RELATIVE_DIRECTION.get(
+            str(record.get("relative_rating_60d") or ""), 0
+        )
+        has_relative = bool(rel20 or rel60)
+        if absolute_direction and has_relative:
+            n_both += 1
+            if (rel20 and absolute_direction != rel20) or (
+                rel60 and absolute_direction != rel60
+            ):
+                n_sign_conflict += 1
+        if record.get("conflict") is True:
+            n_pm_flagged += 1
+            if absolute_direction and has_relative:
+                n_pm_conflict += 1
+
+    matrix = {
+        "abs_right_rel_right": 0,
+        "abs_right_rel_wrong": 0,
+        "abs_wrong_rel_right": 0,
+        "abs_wrong_rel_wrong": 0,
+        "n": 0,
+    }
+    for record in records:
+        absolute_direction = _DIRECTION.get(
+            str(record.get("absolute_rating") or ""), 0
+        )
+        rel60 = _RELATIVE_DIRECTION.get(
+            str(record.get("relative_rating_60d") or ""), 0
+        )
+        raw = _return(record, 60, "raw")
+        alpha = _return(record, 60, "alpha")
+        if not absolute_direction or not rel60 or raw is None or alpha is None:
+            continue
+        abs_hit = _view_hit(absolute_direction, raw)
+        rel_hit = _view_hit(rel60, alpha)
+        matrix["n"] += 1
+        if abs_hit and rel_hit:
+            matrix["abs_right_rel_right"] += 1
+        elif abs_hit:
+            matrix["abs_right_rel_wrong"] += 1
+        elif rel_hit:
+            matrix["abs_wrong_rel_right"] += 1
+        else:
+            matrix["abs_wrong_rel_wrong"] += 1
+
+    modes = {"dual": 0, "partial": 0, "legacy": 0, "unknown": 0}
+    for record in records:
+        mode = str(record.get("views") or "unknown")
+        modes[mode if mode in modes else "unknown"] += 1
+
+    return {
+        "relative": relative,
+        "absolute": absolute,
+        "conflict": {
+            "n_both": n_both,
+            "n_sign_conflict": n_sign_conflict,
+            "sign_conflict_rate": (
+                n_sign_conflict / n_both if n_both else None
+            ),
+            "n_pm_flagged": n_pm_flagged,
+            "n_pm_conflict": n_pm_conflict,
+        },
+        "matrix_60d": matrix,
+        "modes": modes,
+    }
+
+
 def summarize(
     records: Iterable[Mapping],
     horizons: Sequence[int] = (5, 20, 60),
@@ -394,6 +604,7 @@ def summarize(
         "n_with_outcomes": resolved,
         "min_meaningful_sample": MIN_MEANINGFUL_SAMPLE,
         "horizons": per_horizon,
+        "views": view_summary(records, horizons),
     }
 
 
@@ -409,6 +620,7 @@ __all__ = [
     "MIN_MEANINGFUL_CLUSTERS",
     "MIN_MEANINGFUL_SAMPLE",
     "RATINGS",
+    "RELATIVE_RATINGS",
     "Sample",
     "alpha_pairs",
     "alpha_sample",
@@ -425,4 +637,6 @@ __all__ = [
     "rating_table",
     "summarize",
     "verdict",
+    "view_summary",
+    "view_verdict",
 ]

@@ -39,6 +39,24 @@ class PortfolioRating(str, Enum):
     SELL = "Sell"
 
 
+class RelativeRating(str, Enum):
+    """3-tier view versus the benchmark (CSI300)."""
+
+    OUTPERFORM = "Outperform"
+    NEUTRAL = "Neutral"
+    UNDERPERFORM = "Underperform"
+
+
+class PositionAction(str, Enum):
+    """Concrete portfolio action, separate from the analytical views."""
+
+    ADD = "Add"
+    HOLD = "Hold"
+    TRIM = "Trim"
+    EXIT = "Exit"
+    AVOID = "Avoid"
+
+
 class TraderAction(str, Enum):
     """3-tier transaction direction used by the Trader.
 
@@ -180,7 +198,80 @@ class PortfolioDecision(BaseModel):
     rating: PortfolioRating = Field(
         description=(
             "The final position rating. Exactly one of Buy / Overweight / Hold / "
-            "Underweight / Sell, picked based on the analysts' debate."
+            "Underweight / Sell. This is the portfolio action rating, not the "
+            "absolute or relative analytical view; those are separate fields."
+        ),
+    )
+    absolute_rating: PortfolioRating = Field(
+        default=PortfolioRating.HOLD,
+        description=(
+            "Absolute view: is the stock's risk-adjusted absolute return "
+            "attractive over 3-6 months? Buy / Overweight / Hold / "
+            "Underweight / Sell."
+        ),
+    )
+    absolute_horizon: str = Field(
+        default="3-6 months",
+        description="Horizon used for the absolute view, e.g. '3-6 months'.",
+    )
+    absolute_confidence: str = Field(
+        default="medium",
+        description="Confidence in the absolute view: low / medium / high.",
+    )
+    relative_rating_20d: RelativeRating = Field(
+        default=RelativeRating.NEUTRAL,
+        description=(
+            "Relative view over 20 trading sessions: will the stock outperform, "
+            "match, or underperform CSI300? Outperform / Neutral / Underperform."
+        ),
+    )
+    relative_rating_60d: RelativeRating = Field(
+        default=RelativeRating.NEUTRAL,
+        description=(
+            "Relative view over 60 trading sessions: will the stock outperform, "
+            "match, or underperform CSI300? Outperform / Neutral / Underperform."
+        ),
+    )
+    relative_confidence: str = Field(
+        default="medium",
+        description="Confidence in the relative view: low / medium / high.",
+    )
+    position_action: PositionAction = Field(
+        default=PositionAction.HOLD,
+        description=(
+            "Concrete portfolio action: Add / Hold / Trim / Exit / Avoid. "
+            "Must be consistent with the position rating and explainable when "
+            "the absolute and relative views disagree."
+        ),
+    )
+    position_size: Optional[str] = Field(
+        default=None,
+        description="Optional sizing guidance, e.g. 'trim 1/3' or 'cap at 3%'.",
+    )
+    conflict: bool = Field(
+        default=False,
+        description=(
+            "True when the absolute and relative views point in different "
+            "directions. Set conflict_note to explain how the position action "
+            "resolves the disagreement."
+        ),
+    )
+    conflict_note: str = Field(
+        default="",
+        description="Required when conflict=true; explain the disagreement.",
+    )
+    absolute_thesis: str = Field(
+        default="",
+        description=(
+            "Absolute-view argument: valuation, fundamentals, cash flow, "
+            "industry percentile, cycle position, absolute downside."
+        ),
+    )
+    relative_thesis: str = Field(
+        default="",
+        description=(
+            "Relative-view argument: CSI300 relative returns, industry median, "
+            "beta/defensiveness, sector rotation, 20d and 60d windows."
         ),
     )
     executive_summary: str = Field(
@@ -217,10 +308,32 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
     parts = [
         f"**Rating**: {decision.rating.value}",
         "",
-        f"**Executive Summary**: {decision.executive_summary}",
+        f"**Absolute Rating**: {decision.absolute_rating.value}"
+        f" ({decision.absolute_horizon})",
         "",
-        f"**Investment Thesis**: {decision.investment_thesis}",
+        f"**Relative Rating (20d)**: {decision.relative_rating_20d.value}",
+        "",
+        f"**Relative Rating (60d)**: {decision.relative_rating_60d.value}",
+        "",
+        f"**Position Action**: {decision.position_action.value}"
+        + (f" / {decision.position_size}" if decision.position_size else ""),
+        "",
+        f"**Conflict**: {'Yes' if decision.conflict else 'No'}",
     ]
+    if decision.conflict_note:
+        parts.extend(["", f"**Conflict Note**: {decision.conflict_note}"])
+    parts.extend(
+        [
+            "",
+            f"**Absolute Thesis**: {decision.absolute_thesis}",
+            "",
+            f"**Relative Thesis**: {decision.relative_thesis}",
+            "",
+            f"**Executive Summary**: {decision.executive_summary}",
+            "",
+            f"**Investment Thesis**: {decision.investment_thesis}",
+        ]
+    )
     if decision.price_target is not None:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:

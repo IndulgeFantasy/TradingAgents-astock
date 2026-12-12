@@ -10,7 +10,20 @@ to it.
 
 import pytest
 
-from tradingagents.agents.utils.rating import RATINGS_5_TIER, parse_rating
+from tradingagents.agents.schemas import (
+    PortfolioDecision,
+    PortfolioRating,
+    PositionAction,
+    RelativeRating,
+    render_pm_decision,
+)
+from tradingagents.agents.utils.rating import (
+    RATINGS_5_TIER,
+    RELATIVE_RATINGS,
+    parse_absolute_rating,
+    parse_rating,
+    parse_relative_rating,
+)
 from tradingagents.graph.signal_processing import SignalProcessor
 
 
@@ -140,6 +153,77 @@ class TestParseRatingChinese:
     def test_english_label_still_wins_in_mixed_text(self):
         # English structured render must be unaffected by the Chinese additions.
         assert parse_rating("**Rating**: Buy\n\n**投资论点**：AI 资本开支周期完好。") == "Buy"
+
+
+@pytest.mark.unit
+class TestParseDualViews:
+    def test_position_rating_ignores_absolute_and_relative_labels(self):
+        text = (
+            "**Rating**: Hold\n\n"
+            "**Absolute Rating**: Underweight\n\n"
+            "**Relative Rating (20d)**: Outperform\n\n"
+            "**Relative Rating (60d)**: Neutral"
+        )
+        assert parse_rating(text) == "Hold"
+        assert parse_absolute_rating(text) == "Underweight"
+        assert parse_relative_rating(text, "20") == "Outperform"
+        assert parse_relative_rating(text, "60") == "Neutral"
+
+    def test_absolute_rating_chinese(self):
+        text = "**绝对评级**：减持\n**相对评级（20日）**：跑赢"
+        assert parse_absolute_rating(text) == "Underweight"
+        assert parse_relative_rating(text, "20") == "Outperform"
+
+    def test_relative_all_tiers(self):
+        for value in RELATIVE_RATINGS:
+            text = (
+                f"**Relative Rating (20d)**: {value}\n"
+                f"**Relative Rating (60d)**: {value}"
+            )
+            assert parse_relative_rating(text, "20") == value
+            assert parse_relative_rating(text, "60") == value
+
+    def test_generic_relative_label_is_used_for_both_windows(self):
+        text = "**Relative Rating**: Outperform"
+        assert parse_relative_rating(text, "20") == "Outperform"
+        assert parse_relative_rating(text, "60") == "Outperform"
+
+    def test_missing_dual_labels_return_none(self):
+        text = "**Rating**: Buy\n**Executive Summary**: legacy shape"
+        assert parse_absolute_rating(text) is None
+        assert parse_relative_rating(text, "20") is None
+        assert parse_relative_rating(text, "60") is None
+
+
+@pytest.mark.unit
+def test_render_pm_decision_roundtrips_dual_views():
+    decision = PortfolioDecision(
+        rating=PortfolioRating.HOLD,
+        absolute_rating=PortfolioRating.UNDERWEIGHT,
+        relative_rating_20d=RelativeRating.OUTPERFORM,
+        relative_rating_60d=RelativeRating.NEUTRAL,
+        position_action=PositionAction.HOLD,
+        position_size="trim 1/3",
+        conflict=True,
+        conflict_note="估值偏贵但相对强度支持不追空",
+        absolute_thesis="PE/PB 处于行业高分位",
+        relative_thesis="20 日相对沪深300 跑赢",
+        executive_summary="Hold with a trim bias.",
+        investment_thesis="Absolute expensive; relative strong.",
+    )
+    markdown = render_pm_decision(decision)
+
+    assert "**Rating**: Hold" in markdown
+    assert "**Absolute Rating**: Underweight" in markdown
+    assert "**Relative Rating (20d)**: Outperform" in markdown
+    assert "**Relative Rating (60d)**: Neutral" in markdown
+    assert "**Position Action**: Hold / trim 1/3" in markdown
+    assert "**Conflict**: Yes" in markdown
+
+    assert parse_rating(markdown) == "Hold"
+    assert parse_absolute_rating(markdown) == "Underweight"
+    assert parse_relative_rating(markdown, "20") == "Outperform"
+    assert parse_relative_rating(markdown, "60") == "Neutral"
 
 
 # ---------------------------------------------------------------------------
