@@ -15,7 +15,10 @@ from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
     get_language_instruction,
 )
-from tradingagents.agents.utils.run_budget import budget_warning
+from tradingagents.agents.utils.run_budget import (
+    budget_warning,
+    incomplete_debate_notice,
+)
 from tradingagents.agents.utils.structured import (
     bind_structured,
     invoke_structured_or_freetext,
@@ -40,6 +43,7 @@ def create_portfolio_manager(llm):
             else ""
         )
         budget_notice = budget_warning(state)
+        debate_notice = incomplete_debate_notice(state, scope="risk")
 
         prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
 
@@ -77,7 +81,7 @@ def create_portfolio_manager(llm):
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
-{lessons_line}{budget_notice}
+{lessons_line}{budget_notice}{debate_notice}
 **Risk Analysts Debate History:**
 {history}
 

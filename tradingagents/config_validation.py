@@ -99,6 +99,34 @@ def validate_config(config: Mapping[str, Any]) -> list[ConfigIssue]:
             ConfigIssue("analysis_timeout", "must be a positive number or null")
         )
 
+    reserve = config.get("analysis_reserve_seconds")
+    if reserve is not None and (
+        not isinstance(reserve, (int, float))
+        or isinstance(reserve, bool)
+        or reserve <= 0
+    ):
+        issues.append(
+            ConfigIssue(
+                "analysis_reserve_seconds",
+                "must be a positive number or null",
+            )
+        )
+
+    for field in (
+        "report_char_limit",
+        "debate_char_limit",
+        "decision_char_limit",
+    ):
+        value = config.get(field)
+        if value is not None and (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+        ):
+            issues.append(
+                ConfigIssue(field, "must be a non-negative integer or null")
+            )
+
     token_budget = config.get("analysis_token_budget")
     if token_budget is not None and not _positive_int(token_budget):
         issues.append(

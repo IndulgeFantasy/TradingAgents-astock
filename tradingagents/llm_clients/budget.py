@@ -33,6 +33,10 @@ from tradingagents.contracts.limits import (
 
 logger = logging.getLogger(__name__)
 
+# Room for the "[... N line(s) omitted]" / "shortened" suffix when computing
+# how much text a message may keep.
+_MARKER_ALLOWANCE = 80
+
 # Market data tokenizes densely (digits/tables); two characters per token is
 # deliberately conservative and matches the TS project's estimator.  The
 # values themselves live in tradingagents/contracts/limits.py.
@@ -63,13 +67,19 @@ def _with_content(message: BaseMessage, text: str) -> BaseMessage:
     return clone
 
 
-def _shorten(text: str, marker: str) -> str:
+def _shorten(
+    text: str, marker: str, limit: int = MIN_TRUNCATED_CHARS
+) -> str:
     """Shorten a tool result without cutting a table row in half.
 
     The evidence header stays visible.  Multi-line output is cut at a line
     boundary and says how many lines were omitted; a single long line (prose)
-    is cut at a character boundary as before.
+    is cut at a character boundary as before.  ``limit`` is the per-message
+    share of the request budget, not a global 240-char cap; using the minimum
+    here for every message would throw away 99% of a large tool result even
+    when the model window has room for it.
     """
+    limit = max(1, int(limit))
     lines = text.split("\n")
     head = lines[0] if lines else ""
     has_header = bool(re.match(r"^\[e[1-9]\d*\]", head))
@@ -78,18 +88,18 @@ def _shorten(text: str, marker: str) -> str:
     body_lines = body.split("\n") if body else []
 
     if len(body_lines) <= 1:
-        return f"{prefix}{body[:MIN_TRUNCATED_CHARS]}{marker}"
+        return f"{prefix}{body[:limit]}{marker}"
 
     kept: list[str] = []
     used = 0
     for line in body_lines:
         cost = len(line) + (1 if kept else 0)
-        if not kept and cost > MIN_TRUNCATED_CHARS:
+        if not kept and cost > limit:
             # A first line longer than the budget: cut it, as for prose.
-            kept.append(line[:MIN_TRUNCATED_CHARS])
-            used = MIN_TRUNCATED_CHARS
+            kept.append(line[:limit])
+            used = limit
             break
-        if used + cost > MIN_TRUNCATED_CHARS:
+        if used + cost > limit:
             break
         kept.append(line)
         used += cost
@@ -134,25 +144,38 @@ class ContextBudget:
             return messages
 
         result = list(messages)
+
+        def _share(indices: list[int]) -> int:
+            count = max(1, len(indices))
+            return max(MIN_TRUNCATED_CHARS, target // count)
+
         # Pass 1: shorten old tool output.  Keep the most recent tool result
         # intact for as long as possible; it is usually the data the model
-        # asked for.
+        # asked for.  Each message gets a fair share of the window instead of
+        # the 240-char floor: a 300k-char request must not collapse to 6k just
+        # because every tool message was cut to the minimum.
         last_tool = max(
             (index for index, message in enumerate(result) if isinstance(message, ToolMessage)),
             default=-1,
         )
-        for index, message in enumerate(result):
+        old_tools = [
+            index
+            for index, message in enumerate(result)
+            if isinstance(message, ToolMessage) and index != last_tool
+        ]
+        tool_limit = _share(old_tools)
+        for index in old_tools:
             if estimate_chars(result) <= target:
                 break
-            if not isinstance(message, ToolMessage) or index == last_tool:
-                continue
+            message = result[index]
             text = _content_text(message)
-            if len(text) > MIN_TRUNCATED_CHARS:
+            if len(text) > tool_limit:
                 result[index] = _with_content(
                     message,
                     _shorten(
                         text,
                         "\n[older tool result shortened to fit the context window]",
+                        tool_limit,
                     ),
                 )
 
@@ -162,41 +185,64 @@ class ContextBudget:
             (index for index, message in enumerate(result) if isinstance(message, HumanMessage)),
             default=-1,
         )
-        for index, message in enumerate(result):
+        prose = [
+            index
+            for index, message in enumerate(result)
+            if not isinstance(message, (SystemMessage, ToolMessage))
+            and index != last_human
+        ]
+        prose_limit = _share(prose)
+        for index in prose:
             if estimate_chars(result) <= target:
                 break
-            if isinstance(message, (SystemMessage, ToolMessage)) or index == last_human:
-                continue
+            message = result[index]
             text = _content_text(message)
-            if len(text) > MIN_TRUNCATED_CHARS:
+            if len(text) > prose_limit:
                 result[index] = _with_content(
                     message,
                     _shorten(
                         text,
                         "\n[older message shortened to fit the context window]",
+                        prose_limit,
                     ),
                 )
 
-        # Pass 3: the latest tool result may itself be huge.  Shorten it only
-        # after everything older is already small.
+        # Pass 3: last resort for every remaining oversized message.  Allocate
+        # the room left after fixed (small/system) messages evenly, so one huge
+        # tool result cannot starve the rest down to the 240-char floor.
         if estimate_chars(result) > target:
-            for index, message in enumerate(result):
+            oversized = [
+                index
+                for index, message in enumerate(result)
+                if not isinstance(message, SystemMessage)
+                and len(_content_text(message)) > MIN_TRUNCATED_CHARS
+            ]
+            fixed = estimate_chars(result) - sum(
+                _message_chars(result[index]) for index in oversized
+            )
+            available = max(0, target - fixed)
+            per_message = max(
+                MIN_TRUNCATED_CHARS, available // max(1, len(oversized))
+            )
+            for index in oversized:
                 if estimate_chars(result) <= target:
                     break
-                if not isinstance(message, ToolMessage):
-                    continue
+                message = result[index]
                 text = _content_text(message)
-                if len(text) > MIN_TRUNCATED_CHARS:
+                if len(text) > per_message:
                     result[index] = _with_content(
                         message,
                         _shorten(
                             text,
-                            "\n[tool result shortened to fit the context window]",
+                            "\n[message shortened to fit the context window]",
+                            per_message,
                         ),
                     )
 
-        # Pass 4: last resort.  Keep role/tool-call structure; shorten text
-        # everywhere except system instructions.
+        # Final safety: if the fair-share passes still do not fit, trim only
+        # enough from each message to close the gap.  A fixed 240-char cut here
+        # would throw away a whole tool result for a few dozen characters of
+        # marker overhead.
         if estimate_chars(result) > target:
             for index, message in enumerate(result):
                 if estimate_chars(result) <= target:
@@ -204,12 +250,17 @@ class ContextBudget:
                 if isinstance(message, SystemMessage):
                     continue
                 text = _content_text(message)
-                if len(text) > MIN_TRUNCATED_CHARS:
+                other = estimate_chars(result) - _message_chars(message)
+                limit = max(
+                    MIN_TRUNCATED_CHARS, target - other - _MARKER_ALLOWANCE
+                )
+                if len(text) > limit:
                     result[index] = _with_content(
                         message,
                         _shorten(
                             text,
                             "\n[message shortened to fit the context window]",
+                            limit,
                         ),
                     )
 

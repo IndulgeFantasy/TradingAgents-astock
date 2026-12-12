@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from langgraph.prebuilt import ToolNode
 
 from tradingagents.llm_clients import ModelRuntime, create_llm_client
+from tradingagents.llm_clients.registry import OPENAI_COMPATIBLE_PROVIDERS
 
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.agents.utils.memory import TradingMemoryLog
@@ -600,7 +601,12 @@ class TradingAgentsGraph:
             if thinking_level:
                 kwargs["thinking_level"] = thinking_level
 
-        elif provider == "openai":
+        elif provider in OPENAI_COMPATIBLE_PROVIDERS or provider == "azure":
+            # `openai_reasoning_effort` is not OpenAI-only: opencodego,
+            # deepseek, qwen, glm and other compatible gateways accept the same
+            # field.  Before this branch only provider == "openai" forwarded it,
+            # so `--reasoning-effort low` was silently ignored on opencodego and
+            # the model could spend 40+ minutes thinking.
             reasoning_effort = self.config.get("openai_reasoning_effort")
             if reasoning_effort:
                 kwargs["reasoning_effort"] = reasoning_effort

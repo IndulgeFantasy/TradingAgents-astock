@@ -83,3 +83,49 @@ def detect_injection(text: Any) -> dict[str, Any]:
 def safety_instruction() -> str:
     """Boundary text appended to analyst / debate / risk / judge prompts."""
     return SAFETY_INSTRUCTION
+
+
+_OUTPUT_BUDGET_SUFFIX = (
+    " Preserve evidence ids, key numbers, falsifiable conditions and "
+    "[data missing] markers; remove repetition and generic filler. "
+    "A shorter report must not invent data or hide a data limitation."
+)
+
+
+def output_budget_instruction(
+    report: int | None = None,
+    debate: int | None = None,
+    decision: int | None = None,
+) -> str:
+    """Length caps shared by analysts, debaters and the final decision.
+
+    ``None`` reads ``report_char_limit`` / ``debate_char_limit`` /
+    ``decision_char_limit`` from config; 0 disables that particular cap.  The
+    defaults live in ``default_config`` so an evaluation profile can tighten
+    them without touching every prompt.
+    """
+    from tradingagents.dataflows.config import get_config
+
+    config = get_config()
+
+    def _value(name: str, explicit: int | None) -> int:
+        if explicit is not None:
+            return max(0, int(explicit))
+        try:
+            return max(0, int(config.get(name) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    limits = []
+    report_limit = _value("report_char_limit", report)
+    debate_limit = _value("debate_char_limit", debate)
+    decision_limit = _value("decision_char_limit", decision)
+    if report_limit:
+        limits.append(f"analyst reports under {report_limit} characters")
+    if debate_limit:
+        limits.append(f"debate turns under {debate_limit} characters")
+    if decision_limit:
+        limits.append(f"final decisions under {decision_limit} characters")
+    if not limits:
+        return ""
+    return "\n\nOutput budget: keep " + "; ".join(limits) + "." + _OUTPUT_BUDGET_SUFFIX

@@ -2,7 +2,10 @@
 
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
-from tradingagents.utils.prompt_safety import safety_instruction
+from tradingagents.utils.prompt_safety import (
+    output_budget_instruction,
+    safety_instruction,
+)
 
 
 def create_bear_researcher(llm):
@@ -53,7 +56,7 @@ Conversation history of the debate: {compact_history(history)}
 Deliver a compelling bear argument grounded in A-share market realities. Refute the bull's claims and demonstrate the risks of investing in this stock within the Chinese regulatory and market structure.
 """ + get_memory_context_block(
             state.get("memory_context", "")
-        ) + safety_instruction()
+        ) + safety_instruction() + output_budget_instruction()
 
         response = llm.invoke(prompt)
 

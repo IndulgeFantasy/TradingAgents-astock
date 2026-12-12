@@ -194,8 +194,82 @@ market + fundamentals），或降低 reasoning effort。单纯再优化 K 线/�
 `tests/test_news_time.py` 锁定窗口、跨年、中文日期、相对时间、工具级过滤和
 “拒绝未来正文”的行为。
 
-## 复现
+## 预算、partial 与并发（2026-12-12）
 
+评估现在把“完整 run”和“partial run”分开统计：
+
+- `results.jsonl` 每条记录带 `partial`、`budget_limits_hit`、`partial_reports`、
+  `debate_complete`、`risk_complete`、`final_complete`；
+- `report.md` / `summary.json` 的主统计只含 `partial=false`，partial 列表单独列出；
+- resume 会重跑 partial 的 `(date, ticker)`，不会把截断决策当成完成；
+- 旧 saved log 没有这些字段时视为 unknown（仍可评分），只有显式
+  `partial=true` 才剔除。
+
+预算语义：
+
+- `--timeout` 是整次硬墙；`--reserve-seconds`（默认 240）留给最终决策；
+- 研究截止 = `timeout - reserve`；到点后停止开新工具/辩论，最终决策仍有窗口；
+- `llm_timeout`（评估默认 300s）是单请求超时；它才是真正能中断挂起 HTTP 调用的
+  保险丝。只在每次调用前检查 deadline 无法中断已经在途的调用；
+- `llm_max_retries=1`（评估默认）把最坏等待限制在约两个 `llm_timeout`；
+- `--reasoning-effort low` 现在会透传给所有 OpenAI-compatible provider
+  （opencodego / deepseek / qwen / glm 等），不再只对 `provider=openai` 生效；
+  之前 opencodego 上会被静默忽略，模型可能长时间思考；
+- ⚠️ 流式响应下 provider 可能持续发送 chunk，Python 侧无法强制 kill 一个已经在途的
+  调用；如果某条 run 超过硬墙仍在跑，需要进程级看门狗，而不是再加一个 `if`。
+- 一旦 PM 开始，不再开新研究；不要在 PM 调用中间杀进程。
+
+输出预算（`default_config`）：
+
+```text
+report_char_limit    3000
+debate_char_limit    1800
+decision_char_limit  1800
+```
+
+上下文预算修复：
+
+- `ContextBudget._shorten` 之前把 `MIN_TRUNCATED_CHARS=240` 当成每条工具结果的
+  上限，导致 323k 字符的请求被压到 6k，模型几乎看不到工具数据；
+- 现在每条消息按窗口份额裁剪（`target // 超限消息数`），240 只在最后兜底；
+- 日志里的 `context budget: shortened ... to ...` 应接近 target，而不是几千字符。
+
+并发：
+
+- `--workers N` 用独立进程跑不同 `(date, ticker)`，默认 1；
+- 4 并发时 CLI 自动把 `EM_MIN_INTERVAL` 设为 `workers` 秒（4 并发 = 4s/进程，
+  4 个进程合计约 1 req/s）；也可手动调到 2–3s/进程；
+- 自定义 `graph_factory`（测试）自动退回串行：`set_config` 是进程级全局状态，
+  同进程多 graph 会互相覆盖 `data_cache_dir` / `evidence_run_id`。
+
+推荐评估命令：
+
+```bash
+python scripts/evaluate_signals.py --run \
+  --eval-id phase0-clean-20261212 --workers 4 \
+  --dates 2026-01-05,2026-04-01,2026-07-01 \
+  --tickers 600519,300750,601318,600036,000858,002594,688981,600900 \
+  --analysts market,fundamentals,news \
+  --timeout 1800 --reserve-seconds 240 --token-budget 450000 --tool-rounds 12 \
+  --llm-timeout 300 --llm-max-retries 1 --reasoning-effort low --max-tokens 16384 \
+  --provider opencodego --quick-model deepseek-v4.1-flash \
+  --deep-model deepseek-v4.1-flash --price-source playwright
+```
+
+### 30–50 条 clean sample 的网格
+
+用 benchmark 会话采样，而不是硬编码节假日：
+
+```bash
+--start 2025-06-01 --end 2026-08-31 --every 60 --max-dates 5 \
+--tickers 600519,300750,601318,600036,000858,002594,688981,600900 \
+--max-runs 0 --workers 4
+```
+
+5 个日期 × 8 只票 = 40 条；`every=60` 约每 3 个月一个点，覆盖约一年。
+partial 会被主统计剔除，resume 会重跑。
+
+## 复现
 ```bash
 # 启动服务（worktrade2 环境）
 # Chrome 需带 --remote-debugging-port=9222

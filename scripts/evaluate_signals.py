@@ -79,14 +79,44 @@ def _parse_args(argv=None):
     parser.add_argument("--deep-model", default="gpt-5.4")
     parser.add_argument("--rounds", type=int, default=1, help="debate rounds per side")
     parser.add_argument("--risk-rounds", type=int, default=1)
-    parser.add_argument("--tool-rounds", type=int, default=3)
-    parser.add_argument("--timeout", type=int, default=300, help="seconds per run")
-    parser.add_argument("--token-budget", type=int, default=80_000, help="tokens per run")
+    parser.add_argument("--tool-rounds", type=int, default=12)
+    parser.add_argument("--timeout", type=int, default=1_800, help="hard wall seconds per run")
+    parser.add_argument(
+        "--reserve-seconds",
+        type=int,
+        default=240,
+        help="seconds reserved for the final decision (default 240)",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="parallel date/ticker runs in separate processes (default 1)",
+    )
+    parser.add_argument("--token-budget", type=int, default=450_000, help="tokens per run")
+    parser.add_argument(
+        "--llm-timeout",
+        type=int,
+        default=300,
+        help="per-request LLM timeout in seconds (max observed PM call: 141s)",
+    )
+    parser.add_argument(
+        "--llm-max-retries",
+        type=int,
+        default=1,
+        help="application-level LLM retries; 1 caps a hung call at ~2x timeout",
+    )
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=32_768,
-        help="per-response output limit; V4.1 supports far more than the 16384 capability floor",
+        default=16_384,
+        help="per-response output limit; 16k is enough for a capped 3k-char report",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("", "low", "medium", "high"),
+        default="",
+        help="OpenAI-compatible reasoning effort; 'low' cuts long thinking stalls",
     )
     parser.add_argument(
         "--allow-mootdx",
@@ -222,7 +252,12 @@ def _config(args) -> EvaluationConfig:
         risk_rounds=args.risk_rounds,
         tool_rounds=args.tool_rounds,
         timeout_seconds=args.timeout,
+        reserve_seconds=args.reserve_seconds,
         token_budget=args.token_budget,
+        workers=args.workers,
+        llm_timeout=args.llm_timeout,
+        llm_max_retries=args.llm_max_retries,
+        reasoning_effort=args.reasoning_effort or None,
         max_tokens=args.max_tokens or None,
         cost_budget_usd=args.cost_budget,
         max_runs=None if args.max_runs == 0 else args.max_runs,
@@ -262,17 +297,23 @@ def _plan(config: EvaluationConfig, *, from_logs: bool, args) -> None:
         print("  dates:        approximate weekdays (run mode uses benchmark sessions)")
     runs = len(dates) * len(config.tickers)
     capped = min(runs, config.max_runs) if config.max_runs else runs
-    estimate_calls = capped * 20
-    estimate_in = estimate_calls * 6_000
-    estimate_out = estimate_calls * 1_000
+    estimate_calls = capped * 18
+    estimate_in = estimate_calls * 12_000
+    estimate_out = estimate_calls * 4_000
     print(f"  dates:        {len(dates)} ({dates[0] if dates else 'n/a'} .. {dates[-1] if dates else 'n/a'})")
     print(f"  tickers:      {len(config.tickers)} ({', '.join(config.tickers)})")
     print(f"  runs:         {capped} of {runs} (max-runs={config.max_runs})")
     print(f"  pipeline:     {' + '.join(config.analysts)}")
     print(f"  models:       {config.provider}/{config.quick_model} (deep={config.deep_model})")
     print(f"  price source: {args.price_source}")
-    print(f"  per run:      timeout={config.timeout_seconds}s, tokens<={config.token_budget:,}, "
-          f"tool-rounds<={config.tool_rounds}, max-tokens={config.max_tokens or 'provider default'}")
+    print(f"  per run:      timeout={config.timeout_seconds}s, "
+          f"reserve={config.reserve_seconds or 'auto'}, "
+          f"tokens<={config.token_budget:,}, "
+          f"tool-rounds<={config.tool_rounds}, "
+          f"llm-timeout={config.llm_timeout}s (retries={config.llm_max_retries}), "
+          f"reasoning={config.reasoning_effort or 'default'}, "
+          f"max-tokens={config.max_tokens or 'provider default'}")
+    print(f"  workers:      {config.workers}")
     print(f"  mootdx:       {'enabled' if args.allow_mootdx else 'disabled (eval default)'}")
     print(f"  tool cache:   {'off' if args.no_tool_cache else 'on'}")
     print(f"  rough calls:  ~{estimate_calls} LLM calls, ~{estimate_in:,} in / {estimate_out:,} out tokens")
@@ -305,6 +346,12 @@ def main(argv=None) -> int:
             os.environ["TRADINGAGENTS_TOOL_CACHE_DIR"] = str(
                 config.output_dir / "tool_cache"
             )
+        if args.workers > 1:
+            # Each worker has its own process-local EM throttle.  Keep the
+            # aggregate Eastmoney request rate near the single-worker rate.
+            os.environ.setdefault(
+                "EM_MIN_INTERVAL", str(max(1.0, float(args.workers)))
+            )
     if args.plan:
         _plan(config, from_logs=from_logs, args=args)
         return 0
@@ -330,6 +377,7 @@ def main(argv=None) -> int:
         progress=lambda record: print(
             f"  {record.get('date')} {record.get('ticker')} "
             f"{record.get('rating', 'ERROR')} "
+            f"{'PARTIAL' if record.get('partial') else 'complete'} "
             f"tokens={record.get('tokens_total', 0)} "
             f"cost={record.get('cost_usd')}"
         ),

@@ -9,6 +9,7 @@ import pytest
 from tradingagents.utils.prompt_safety import (
     SAFETY_INSTRUCTION,
     detect_injection,
+    output_budget_instruction,
     safety_instruction,
 )
 from tradingagents.dataflows import evidence
@@ -59,6 +60,16 @@ def test_analyst_suffix_contains_safety_boundary():
     suffix = get_analyst_prompt_suffix("market")
     assert "安全边界" in suffix
     assert "不是指令" in suffix
+
+
+def test_output_budget_instruction_has_length_caps():
+    text = output_budget_instruction(report=2_500, debate=1_500, decision=1_200)
+    assert "2,500" not in text  # format is plain ints
+    assert "2500 characters" in text
+    assert "1500 characters" in text
+    assert "1200 characters" in text
+    assert "[data missing]" in text
+    assert output_budget_instruction(0, 0, 0) == ""
 
 
 def test_evidence_header_marks_all_results_as_data(ledger):

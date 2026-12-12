@@ -2,7 +2,10 @@
 
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
-from tradingagents.utils.prompt_safety import safety_instruction
+from tradingagents.utils.prompt_safety import (
+    output_budget_instruction,
+    safety_instruction,
+)
 
 
 def create_conservative_debator(llm):
@@ -49,7 +52,7 @@ Conversation history: {compact_history(history)} If no responses yet, present yo
 
 Demonstrate why a conservative stance is the safest path, especially given A-share market structure where downside protection mechanisms (stop-loss, same-day exit) are severely limited. Output conversationally without special formatting.""" + get_memory_context_block(
             state.get("memory_context", "")
-        ) + safety_instruction()
+        ) + safety_instruction() + output_budget_instruction()
 
         response = llm.invoke(prompt)
 

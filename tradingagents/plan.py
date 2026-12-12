@@ -90,8 +90,12 @@ def build_research_plan(
         "budget": {
             "max_analyst_tool_rounds": config.get("max_analyst_tool_rounds", 8),
             "analysis_timeout_seconds": config.get("analysis_timeout"),
+            "analysis_reserve_seconds": config.get("analysis_reserve_seconds"),
             "analysis_token_budget": config.get("analysis_token_budget"),
             "analysis_cost_budget_usd": config.get("analysis_cost_budget_usd"),
+            "report_char_limit": config.get("report_char_limit"),
+            "debate_char_limit": config.get("debate_char_limit"),
+            "decision_char_limit": config.get("decision_char_limit"),
             "max_debate_rounds": config.get("max_debate_rounds", 1),
             "max_risk_discuss_rounds": config.get("max_risk_discuss_rounds", 1),
         },
@@ -129,7 +133,9 @@ def format_plan_text(plan: dict[str, Any]) -> str:
         f"  数据源: {vendor_text or '默认'}",
         f"  技术回溯: {plan.get('data', {}).get('lookback_days') or '工具默认（约 30 天）'}",
         f"  预算: 单分析师工具轮数 {budget.get('max_analyst_tool_rounds')} | "
-        f"整次时间 {timeout_text} | token {token_text} | 成本 {cost_text}",
+        f"整次时间 {timeout_text} | token {token_text} | 成本 {cost_text} | "
+        f"报告≤{budget.get('report_char_limit') or '不限'}字 / "
+        f"辩词≤{budget.get('debate_char_limit') or '不限'}字",
         f"  模型: {models.get('provider') or '默认'} "
         f"(quick={models.get('quick') or '默认'}, deep={models.get('deep') or '默认'})",
         f"  输出语言: {plan.get('data', {}).get('output_language', '')}",

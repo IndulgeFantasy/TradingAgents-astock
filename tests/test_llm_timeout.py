@@ -569,3 +569,25 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["llm_timeout"] == 150
         assert DEFAULT_CONFIG["llm_max_retries"] == 3
         assert DEFAULT_CONFIG["llm_retry_delay"] == 5
+
+    def test_reasoning_effort_forwarded_to_opencodego(self):
+        from tradingagents.graph import trading_graph as tg
+
+        graph = tg.TradingAgentsGraph.__new__(tg.TradingAgentsGraph)
+        graph.config = {
+            **DEFAULT_CONFIG,
+            "llm_provider": "opencodego",
+            "openai_reasoning_effort": "low",
+        }
+        assert graph._get_provider_kwargs()["reasoning_effort"] == "low"
+
+    def test_reasoning_effort_not_forwarded_to_anthropic(self):
+        from tradingagents.graph import trading_graph as tg
+
+        graph = tg.TradingAgentsGraph.__new__(tg.TradingAgentsGraph)
+        graph.config = {
+            **DEFAULT_CONFIG,
+            "llm_provider": "anthropic",
+            "openai_reasoning_effort": "low",
+        }
+        assert "reasoning_effort" not in graph._get_provider_kwargs()

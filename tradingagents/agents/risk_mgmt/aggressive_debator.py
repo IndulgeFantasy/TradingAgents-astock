@@ -2,7 +2,10 @@
 
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
-from tradingagents.utils.prompt_safety import safety_instruction
+from tradingagents.utils.prompt_safety import (
+    output_budget_instruction,
+    safety_instruction,
+)
 
 
 def create_aggressive_debator(llm):
@@ -48,7 +51,7 @@ Conversation history: {compact_history(history)} If no responses yet, present yo
 
 Engage actively, debate persuasively, and assert why aggressive positioning is optimal for this A-share opportunity. Output conversationally without special formatting.""" + get_memory_context_block(
             state.get("memory_context", "")
-        ) + safety_instruction()
+        ) + safety_instruction() + output_budget_instruction()
 
         response = llm.invoke(prompt)
 

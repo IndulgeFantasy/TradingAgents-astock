@@ -90,6 +90,32 @@ def test_shorten_keeps_a_single_long_line_as_prose():
     assert len(shortened) < 320
 
 
+def test_shorten_uses_the_shared_budget_not_the_240_floor():
+    rows = "\n".join(f"row{i} | value" for i in range(1_000))
+    text = "[e7] get_stock_data | as of 2026-01-05\n" + rows
+    shortened = _shorten(text, "\n[older tool result shortened]", limit=4_000)
+    assert len(shortened) > 3_000
+    assert "[... " in shortened
+
+
+def test_fit_messages_keeps_more_than_240_chars_per_tool_result():
+    budget = ContextBudget(
+        context_window=10_000, max_output_tokens=1_000, reserve_tokens=1_000
+    )
+    rows = "\n".join(f"row{i} | value" for i in range(2_000))
+    messages = [
+        SystemMessage(content="system"),
+        ToolMessage(content="[e7] older\n" + rows, tool_call_id="c1"),
+        ToolMessage(content="[e8] latest\n" + rows, tool_call_id="c2"),
+        HumanMessage(content="latest question"),
+    ]
+    fitted = budget.fit_messages(messages)
+
+    assert len(fitted[1].content) > 2_000
+    assert len(fitted[2].content) > 2_000
+    assert sum(len(str(m.content)) for m in fitted) < 20_000
+
+
 def test_budget_without_window_returns_input_unchanged():
     budget = ContextBudget(context_window=None)
     messages = _messages()
@@ -127,7 +153,10 @@ def test_runtime_applies_budget_before_invoke():
     )
     runtime.invoke(_messages())
     assert len(model.inputs) == 1
-    assert sum(len(str(m.content)) for m in model.inputs[0]) < 2_000
+    assert (
+        sum(len(str(m.content)) for m in model.inputs[0])
+        <= runtime.budget.target_chars()
+    )
 
 
 def test_runtime_wraps_bound_tools_with_budget():

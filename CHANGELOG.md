@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.25] — 2026-12-12
+
+### 评估：partial 标记、预算保险丝、并发与输出预算
+
+- `results.jsonl` 新增 `partial` / `budget_limits_hit` / `partial_reports` /
+  `debate_complete` / `risk_complete` / `final_complete`；`report.md` 与
+  `summary.json` 的主统计只含 `partial=false`，partial 单独列出，resume 时重跑。
+- `mark_budget_limit` 记录产生部分报告的角色；Research Manager / Portfolio
+  Manager 会收到“辩论不完整”提示，避免把单边发言当成默认同意。
+- 评估默认 `analysis_timeout=1800s`、`analysis_reserve_seconds=240`、
+  `llm_timeout=300s`、`llm_max_retries=1`；新增 `--workers` 进程并发、
+  `--reasoning-effort`、`--llm-timeout`、`--llm-max-retries`。
+- 输出预算：`report_char_limit=3000`、`debate_char_limit=1800`、
+  `decision_char_limit=1800`，追加到分析师/辩手/裁判提示词。
+- `ContextBudget._shorten` 改为按窗口份额裁剪，修复 323k 字符请求被压到
+  6k 的问题；240 字符只在最后兜底。
+- `openai_reasoning_effort` 现在透传给所有 OpenAI-compatible provider
+  （opencodego / deepseek / qwen / glm 等），不再只对 `provider=openai` 生效。
+
 ## [0.5.24] — 2026-12-11
 
 ### 修复：历史新闻前视偏差与未复权行情

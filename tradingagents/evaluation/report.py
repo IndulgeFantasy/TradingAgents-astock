@@ -73,6 +73,8 @@ def render_report(
     elapsed_seconds: float = 0.0,
 ) -> str:
     errors = [record for record in records if record.get("error")]
+    partial_records = [record for record in records if record.get("partial") is True]
+    complete_count = summary.get("n_records", len(records))
     lines = [
         f"# Signal Evaluation `{eval_id}`",
         "",
@@ -82,7 +84,8 @@ def render_report(
         f"- dates: {len(dates)} ({dates[0] if dates else 'n/a'} .. {dates[-1] if dates else 'n/a'})",
         f"- tickers: {len(tickers)} ({', '.join(tickers)})",
         f"- horizons: {', '.join(str(h) for h in horizons)} benchmark sessions",
-        f"- records: {len(records)} ({len(errors)} errors)",
+        f"- records: {len(records)} ({len(errors)} errors, {len(partial_records)} partial)",
+        f"- headline statistics: {complete_count} complete runs only",
         f"- wall time: {elapsed_seconds:.1f}s",
         "",
         "> ⚠️ **这是一次 point-in-time 信号评估，不是可交易回测。**",
@@ -90,6 +93,15 @@ def render_report(
         "> 结论只说明“这些评级在本次样本里有没有信息量”，不是收益承诺。",
         "",
     ]
+
+    if partial_records:
+        lines.extend(
+            [
+                f"> ⚠️ **{len(partial_records)} 条 partial run 已从主统计剔除。**",
+                "> 它们可能在辩论/风控/最终决策前被预算截断，衡量的是另一个决策过程。",
+                "",
+            ]
+        )
 
     resolved = summary.get("n_with_outcomes", 0)
     if resolved < MIN_MEANINGFUL_SAMPLE:
@@ -204,6 +216,40 @@ def render_report(
             "",
         ]
     )
+
+    if partial_records:
+        lines.extend(
+            [
+                "## Partial runs (excluded from headline statistics)",
+                "",
+                "| date | ticker | rating | reasons |",
+                "|---|---|---|---|",
+            ]
+        )
+        for record in partial_records[:30]:
+            reasons = []
+            if record.get("budget_limits_hit"):
+                reasons.append(
+                    "budget=" + ",".join(record["budget_limits_hit"])
+                )
+            if record.get("partial_reports"):
+                reasons.append(
+                    "reports=" + ",".join(record["partial_reports"])
+                )
+            if record.get("debate_complete") is False:
+                reasons.append("debate incomplete")
+            if record.get("risk_complete") is False:
+                reasons.append("risk incomplete")
+            if record.get("final_complete") is False:
+                reasons.append("final missing")
+            lines.append(
+                f"| {record.get('date')} | {record.get('ticker')} | "
+                f"{record.get('rating', 'n/a')} | "
+                f"{'; '.join(reasons) or 'unspecified'} |"
+            )
+        if len(partial_records) > 30:
+            lines.append(f"| ... | | | {len(partial_records) - 30} more |")
+        lines.append("")
 
     if errors:
         lines.extend(["## Errors", ""])

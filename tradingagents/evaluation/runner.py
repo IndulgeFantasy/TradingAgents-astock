@@ -48,13 +48,18 @@ class EvaluationConfig:
     deep_model: str = "gpt-5.4"
     debate_rounds: int = 1
     risk_rounds: int = 1
-    tool_rounds: int = 3
-    timeout_seconds: int = 300
-    token_budget: int = 80_000
-    max_tokens: int | None = 32_768
+    tool_rounds: int = 12
+    timeout_seconds: int = 1_800
+    token_budget: int = 450_000
+    max_tokens: int | None = 16_384
+    reasoning_effort: str | None = None
     cost_budget_usd: float | None = None
     max_runs: int | None = None
     max_total_cost_usd: float | None = None
+    workers: int = 1
+    reserve_seconds: int | None = 240
+    llm_timeout: int = 300
+    llm_max_retries: int = 1
     pricing: dict[str, dict[str, float]] = field(default_factory=dict)
     horizons: tuple[int, ...] = DEFAULT_HORIZONS
     bars: int = 1_200
@@ -361,6 +366,57 @@ def _extract_metrics(metrics: Mapping, pricing: Mapping) -> dict[str, Any]:
         "cost_usd": _estimate_cost(metrics, pricing),
         "unpriced_models": unpriced,
         "wall_time_seconds": metrics.get("wall_time_seconds"),
+        "budget_limits_hit": list(metrics.get("budget_limits_hit") or []),
+    }
+
+
+def _quality_flags(state: Mapping, config: EvaluationConfig) -> dict[str, Any]:
+    """Classify a run as complete or partial.
+
+    A partial run must not enter the headline edge statistics: a debate cut
+    after one side spoke measures a different decision process, not a noisier
+    version of the same one.  Missing debate keys are treated as "unknown"
+    (complete) so old logs and fake test graphs stay usable.
+    """
+    budget = state.get("analysis_budget") or {}
+    metrics = state.get("run_metrics") or {}
+    debate = state.get("investment_debate_state") or {}
+    risk = state.get("risk_debate_state") or {}
+
+    hits = list(
+        dict.fromkeys(
+            list(budget.get("limits_hit") or [])
+            + list(metrics.get("budget_limits_hit") or [])
+        )
+    )
+    partial_reports = list(dict.fromkeys(budget.get("partial_reports") or []))
+
+    if "investment_debate_state" in state:
+        rounds = int(config.debate_rounds)
+        debate_complete = rounds <= 0 or int(debate.get("count") or 0) >= 2 * rounds
+    else:
+        debate_complete = True
+    if "risk_debate_state" in state:
+        rounds = int(config.risk_rounds)
+        risk_complete = rounds <= 0 or int(risk.get("count") or 0) >= 3 * rounds
+    else:
+        risk_complete = True
+
+    final_complete = bool(str(state.get("final_trade_decision") or "").strip())
+    partial = bool(
+        partial_reports
+        or hits
+        or not debate_complete
+        or not risk_complete
+        or not final_complete
+    )
+    return {
+        "budget_limits_hit": hits,
+        "partial_reports": partial_reports,
+        "debate_complete": debate_complete,
+        "risk_complete": risk_complete,
+        "final_complete": final_complete,
+        "partial": partial,
     }
 
 
@@ -376,8 +432,12 @@ def _graph_config(config: EvaluationConfig, run_id: str) -> dict[str, Any]:
         "max_risk_discuss_rounds": config.risk_rounds,
         "max_analyst_tool_rounds": config.tool_rounds,
         "analysis_timeout": config.timeout_seconds,
+        "analysis_reserve_seconds": config.reserve_seconds,
         "analysis_token_budget": config.token_budget,
         "max_tokens": config.max_tokens,
+        "openai_reasoning_effort": config.reasoning_effort,
+        "llm_timeout": config.llm_timeout,
+        "llm_max_retries": config.llm_max_retries,
         "analysis_cost_budget_usd": config.cost_budget_usd,
         "output_language": config.output_language,
         "market_lookback_days": 60,
@@ -425,6 +485,7 @@ def _run_one(
         "rating": parse_rating(decision),
         "decision": decision,
         **metrics,
+        **_quality_flags(state, config),
     }
 
 
@@ -462,6 +523,45 @@ def _budget_reached(
     return False
 
 
+def _is_partial(record: Mapping) -> bool:
+    return record.get("partial") is True
+
+
+def _dedupe_records(records: Sequence[Mapping]) -> list[dict]:
+    """Keep the best record per (date, ticker).
+
+    A resumed run retries partial records; without dedupe the old partial and
+    the new complete row would both enter the summary and double-count the
+    same decision.
+    """
+    by_key: dict[tuple[str, str], dict] = {}
+    for record in records:
+        key = (str(record.get("date")), str(record.get("ticker")))
+        previous = by_key.get(key)
+        if previous is None:
+            by_key[key] = dict(record)
+            continue
+        # Never replace a complete row with a partial one; otherwise keep the
+        # latest attempt (it may fix a transient error).
+        if _is_partial(record) and not _is_partial(previous):
+            continue
+        by_key[key] = dict(record)
+    return list(by_key.values())
+
+
+def _pending_pairs(
+    dates: Sequence[str],
+    tickers: Sequence[str],
+    done: set[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    return [
+        (day, ticker)
+        for day in dates
+        for ticker in tickers
+        if (day, ticker) not in done
+    ]
+
+
 def run_evaluation(
     config: EvaluationConfig,
     *,
@@ -469,18 +569,27 @@ def run_evaluation(
     graph_factory: Callable[[EvaluationConfig, str], Any] = _default_graph_factory,
     progress: Callable[[Mapping], None] | None = None,
 ) -> dict[str, Any]:
-    """Run the reduced pipeline on a date × ticker grid and write a report."""
+    """Run the reduced pipeline on a date × ticker grid and write a report.
+
+    ``workers > 1`` runs independent date/ticker pairs in separate processes.
+    Processes, not threads: ``TradingAgentsGraph`` writes the dataflows config
+    through a process-global ``set_config``, so concurrent graphs in one
+    process would race on ``data_cache_dir`` / ``evidence_run_id``.  A custom
+    ``graph_factory`` (tests) stays sequential for the same reason.
+    """
     output_dir = Path(config.output_dir).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
     results_path = output_dir / "results.jsonl"
     if not config.resume:
         _archive_results(results_path)
 
-    existing = _load_jsonl(results_path) if config.resume else []
+    existing = _dedupe_records(_load_jsonl(results_path) if config.resume else [])
+    # Partial records are retried on resume: keeping them in ``done`` would
+    # freeze a truncated decision into the sample forever.
     done = {
-        (record.get("date"), record.get("ticker"))
+        (str(record.get("date")), str(record.get("ticker")))
         for record in existing
-        if not record.get("error")
+        if not record.get("error") and not _is_partial(record)
     }
 
     source = price_source or PlaywrightPriceSource(
@@ -506,16 +615,31 @@ def run_evaluation(
     runs = 0
     total_cost = sum(float(record.get("cost_usd") or 0) for record in existing)
     started = time.time()
+    pending = _pending_pairs(dates, config.tickers, done)
 
-    stop = False
-    for day in dates:
-        if stop:
-            break
-        for ticker in config.tickers:
-            if (day, ticker) in done:
-                continue
+    def _accept(day: str, ticker: str, record: dict) -> None:
+        nonlocal runs, total_cost
+        if not record.get("error"):
+            _score_record(record, config, bench, stock_bars)
+        records.append(record)
+        _append_jsonl(results_path, record)
+        runs += 1
+        total_cost += float(record.get("cost_usd") or 0)
+        if progress is not None:
+            progress(record)
+
+    workers = max(1, int(config.workers or 1))
+    if workers > 1 and graph_factory is not _default_graph_factory:
+        logger.warning(
+            "workers=%s ignored: a custom graph_factory is not process-safe; "
+            "running sequentially",
+            workers,
+        )
+        workers = 1
+
+    if workers <= 1 or len(pending) <= 1:
+        for day, ticker in pending:
             if _budget_reached(config, runs, total_cost):
-                stop = True
                 break
             try:
                 record = _run_one(config, ticker, day, graph_factory)
@@ -526,17 +650,51 @@ def run_evaluation(
                     "ticker": ticker,
                     "error": str(exc),
                 }
-            if not record.get("error"):
-                _score_record(record, config, bench, stock_bars)
-            records.append(record)
-            _append_jsonl(results_path, record)
-            runs += 1
-            total_cost += float(record.get("cost_usd") or 0)
-            if progress is not None:
-                progress(record)
+            _accept(day, ticker, record)
+    else:
+        from concurrent.futures import (
+            FIRST_COMPLETED,
+            ProcessPoolExecutor,
+            wait,
+        )
+
+        pending_iter = iter(pending)
+        stop = False
+        in_flight: dict[Any, tuple[str, str]] = {}
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            while True:
+                while not stop and len(in_flight) < workers:
+                    pair = next(pending_iter, None)
+                    if pair is None:
+                        break
+                    if _budget_reached(config, runs + len(in_flight), total_cost):
+                        stop = True
+                        break
+                    day, ticker = pair
+                    future = pool.submit(
+                        _run_one, config, ticker, day, _default_graph_factory
+                    )
+                    in_flight[future] = pair
+                if not in_flight:
+                    break
+                finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    day, ticker = in_flight.pop(future)
+                    try:
+                        record = future.result()
+                    except Exception as exc:
+                        record = {
+                            "eval_id": config.eval_id,
+                            "date": day,
+                            "ticker": ticker,
+                            "error": str(exc),
+                        }
+                    _accept(day, ticker, record)
 
     # Re-score every record from the cached bars so a resumed run with different
     # horizons or a refreshed price snapshot stays consistent.
+    records = _dedupe_records(records)
+    records.sort(key=lambda item: (str(item.get("date")), str(item.get("ticker"))))
     for record in records:
         if record.get("error"):
             continue
@@ -545,7 +703,16 @@ def run_evaluation(
         except Exception as exc:
             record["error"] = f"score failed: {exc}"
 
-    summary = summarize(records, config.horizons)
+    complete_records = [
+        record
+        for record in records
+        if not record.get("error") and not _is_partial(record)
+    ]
+    summary = summarize(complete_records, config.horizons)
+    summary["complete_only"] = True
+    summary["n_all_records"] = sum(1 for record in records if not record.get("error"))
+    summary["n_partial_records"] = summary["n_all_records"] - len(complete_records)
+    summary["n_error_records"] = sum(1 for record in records if record.get("error"))
     elapsed = time.time() - started
     report = render_report(
         eval_id=config.eval_id,
@@ -569,6 +736,13 @@ def run_evaluation(
                 "mode": "pipeline",
                 "dates": dates,
                 "tickers": list(config.tickers),
+                "workers": config.workers,
+                "budget": {
+                    "timeout_seconds": config.timeout_seconds,
+                    "reserve_seconds": config.reserve_seconds,
+                    "token_budget": config.token_budget,
+                    "tool_rounds": config.tool_rounds,
+                },
                 "summary": summary,
                 "report_path": str(report_path),
                 "results_path": str(results_path),
@@ -611,6 +785,14 @@ def load_saved_decisions(logs_dir: Path) -> list[dict]:
         if not day or not ticker or not decision.strip():
             continue
         metrics = data.get("run_metrics") or {}
+        budget = data.get("analysis_budget") or {}
+        partial_reports = list(dict.fromkeys(budget.get("partial_reports") or []))
+        budget_hits = list(
+            dict.fromkeys(
+                list(metrics.get("budget_limits_hit") or [])
+                + list(budget.get("limits_hit") or [])
+            )
+        )
         record = {
             "date": day[:10],
             "ticker": ticker,
@@ -623,6 +805,13 @@ def load_saved_decisions(logs_dir: Path) -> list[dict]:
             "cost_usd": metrics.get("estimated_cost_usd"),
             "unpriced_models": list(metrics.get("unpriced_models") or []),
             "wall_time_seconds": metrics.get("wall_time_seconds"),
+            "budget_limits_hit": budget_hits,
+            "partial_reports": partial_reports,
+            "partial": (
+                bool(budget_hits or partial_reports)
+                if (budget or "budget_limits_hit" in metrics)
+                else None
+            ),
             "source_path": str(path),
         }
         by_key[(record["date"], record["ticker"])] = record
@@ -670,7 +859,13 @@ def evaluate_saved(
         _score_record(item, config, bench, stock_bars)
         records.append(item)
 
-    summary = summarize(records, config.horizons)
+    summary = summarize(
+        [record for record in records if not _is_partial(record)],
+        config.horizons,
+    )
+    summary["complete_only"] = True
+    summary["n_all_records"] = len(records)
+    summary["n_partial_records"] = sum(1 for record in records if _is_partial(record))
     dates = sorted({item["date"] for item in decisions})
     report = render_report(
         eval_id=config.eval_id,

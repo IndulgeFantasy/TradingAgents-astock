@@ -109,6 +109,12 @@ DEFAULT_CONFIG = {
     # Output language for analyst reports and final decision
     # Internal agent debate stays in English for reasoning quality
     "output_language": "Chinese",
+    # Output length budget (characters).  Long reports are the dominant LLM
+    # latency cost in evaluation; these limits keep the evidence chain while
+    # cutting repetition.  Set any value to 0 to disable that limit.
+    "report_char_limit": 3_000,
+    "debate_char_limit": 1_800,
+    "decision_char_limit": 1_800,
     # How many days of price/indicator history the market analyst covers
     # (the "analysis window", ending at the analysis date). Drives the
     # look_back_days the market analyst passes to get_stock_data /
@@ -129,6 +135,10 @@ DEFAULT_CONFIG = {
     # unlimited behaviour.  When set, analysts/debates stop starting new work
     # and the final decision includes a partial-report warning.
     "analysis_timeout": None,
+    # Seconds kept back from analysis_timeout for the final decision.  None
+    # keeps the legacy min(120s, 25%) reserve; production/eval profiles should
+    # set 180-300s because a single PM call has been observed at 141s.
+    "analysis_reserve_seconds": None,
     # Cumulative run budgets.  The per-request ContextBudget still protects a
     # single call; these caps stop the whole run once total usage crosses them.
     # None disables the corresponding cap.

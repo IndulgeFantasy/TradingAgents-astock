@@ -11,6 +11,9 @@ import pytest
 from tradingagents.evaluation.runner import (
     EvaluationConfig,
     PriceSource,
+    _dedupe_records,
+    _pending_pairs,
+    _quality_flags,
     evaluate_saved,
     load_saved_decisions,
     run_evaluation,
@@ -131,10 +134,24 @@ def test_graph_config_raises_the_output_limit(tmp_path):
 
     graph_config = _graph_config(_config(tmp_path), "run-1")
 
-    assert graph_config["max_tokens"] == 32_768
+    assert graph_config["max_tokens"] == 16_384
     assert graph_config["memory_log_path"] == ""
     assert graph_config["structured_memory_path"] == ""
     assert graph_config["checkpoint_enabled"] is False
+    assert graph_config["analysis_timeout"] == 1_800
+    assert graph_config["analysis_reserve_seconds"] == 240
+    assert graph_config["llm_timeout"] == 300
+    assert graph_config["llm_max_retries"] == 1
+    assert graph_config["openai_reasoning_effort"] is None
+
+
+def test_graph_config_passes_reasoning_effort(tmp_path):
+    from tradingagents.evaluation.runner import _graph_config
+
+    graph_config = _graph_config(
+        _config(tmp_path, reasoning_effort="low"), "run-1"
+    )
+    assert graph_config["openai_reasoning_effort"] == "low"
 
 
 def test_pipeline_grid_writes_records_and_report(tmp_path):
@@ -251,3 +268,118 @@ def test_saved_logs_are_loaded_and_scored(tmp_path):
     report = result["report_path"].read_text(encoding="utf-8")
     assert "saved-logs" in report
     assert "Sell" in report
+
+
+def _complete_state(ticker, day):
+    return {
+        "final_trade_decision": f"**Rating**: Buy\n\n{ticker} {day}",
+        "analysis_budget": {"limits_hit": [], "partial_reports": []},
+        "investment_debate_state": {"count": 2},
+        "risk_debate_state": {"count": 3},
+        "run_metrics": {
+            "tokens_total": 1000,
+            "estimated_cost_usd": 0.01,
+            "unpriced_models": [],
+            "budget_limits_hit": [],
+        },
+    }
+
+
+def _partial_state(ticker, day):
+    return {
+        "final_trade_decision": f"**Rating**: Hold\n\n{ticker} {day}",
+        "analysis_budget": {"limits_hit": ["time"], "partial_reports": ["market"]},
+        "investment_debate_state": {"count": 1},
+        "risk_debate_state": {"count": 0},
+        "run_metrics": {
+            "tokens_total": 500,
+            "unpriced_models": [],
+            "budget_limits_hit": ["time"],
+        },
+    }
+
+
+def test_quality_flags_mark_truncated_debate_as_partial(tmp_path):
+    config = _config(tmp_path)
+    flags = _quality_flags(_partial_state("300750", "2026-01-05"), config)
+    assert flags["partial"] is True
+    assert flags["debate_complete"] is False
+    assert flags["risk_complete"] is False
+    assert flags["partial_reports"] == ["market"]
+    assert flags["budget_limits_hit"] == ["time"]
+
+    complete = _quality_flags(_complete_state("600519", "2026-01-05"), config)
+    assert complete["partial"] is False
+    assert complete["debate_complete"] is True
+    assert complete["risk_complete"] is True
+
+
+def test_dedupe_prefers_complete_and_keeps_latest_complete():
+    partial = {"date": "d", "ticker": "t", "partial": True}
+    complete = {"date": "d", "ticker": "t", "partial": False, "rating": "Buy"}
+    assert _dedupe_records([partial, complete])[0]["partial"] is False
+    assert _dedupe_records([complete, partial])[0]["partial"] is False
+    newer = {**complete, "rating": "Sell"}
+    assert _dedupe_records([complete, newer])[0]["rating"] == "Sell"
+
+
+def test_pending_pairs_skip_completed_pairs():
+    pairs = _pending_pairs(["d1", "d2"], ["t1", "t2"], {("d1", "t1")})
+    assert pairs == [("d1", "t2"), ("d2", "t1"), ("d2", "t2")]
+
+
+def test_partial_runs_are_excluded_and_retried(tmp_path):
+    calls = []
+
+    def mixed_factory(config, run_id):
+        class _Graph:
+            def propagate(self, ticker, day):
+                calls.append((ticker, day))
+                if ticker == "300750":
+                    return _partial_state(ticker, day), "HOLD"
+                return _complete_state(ticker, day), "BUY"
+
+        return _Graph()
+
+    config = _config(
+        tmp_path,
+        dates=("2026-01-05",),
+        tickers=("600519", "300750"),
+        max_runs=None,
+    )
+    first = run_evaluation(
+        config, price_source=_FakeSource(), graph_factory=mixed_factory
+    )
+    assert len(calls) == 2
+    assert first["summary"]["n_records"] == 1
+    assert first["summary"]["n_all_records"] == 2
+    assert first["summary"]["n_partial_records"] == 1
+    assert "Partial runs" in first["report_path"].read_text(encoding="utf-8")
+
+    calls.clear()
+
+    def complete_factory(config, run_id):
+        class _Graph:
+            def propagate(self, ticker, day):
+                calls.append((ticker, day))
+                return _complete_state(ticker, day), "BUY"
+
+        return _Graph()
+
+    second = run_evaluation(
+        config, price_source=_FakeSource(), graph_factory=complete_factory
+    )
+    assert calls == [("300750", "2026-01-05")]
+    assert second["summary"]["n_records"] == 2
+    assert second["summary"]["n_partial_records"] == 0
+
+
+def test_workers_with_custom_factory_falls_back_to_sequential(tmp_path):
+    calls = []
+    result = run_evaluation(
+        _config(tmp_path, workers=4),
+        price_source=_FakeSource(),
+        graph_factory=_factory(calls),
+    )
+    assert len(calls) == 4
+    assert result["summary"]["n_records"] == 4

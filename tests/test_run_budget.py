@@ -16,6 +16,7 @@ from tradingagents.agents.utils.run_budget import (
     ensure_analysis_budget,
     ensure_partial_marker,
     force_partial_report,
+    incomplete_debate_notice,
     mark_budget_limit,
     new_analysis_budget,
     partial_report_notice,
@@ -143,6 +144,61 @@ def test_mark_budget_limit_is_idempotent():
     assert len(budget["notes"]) == 1
 
 
+def test_mark_budget_limit_records_partial_role():
+    budget = mark_budget_limit(new_analysis_budget({}), "time", role="market")
+    budget = mark_budget_limit(budget, "time", role="market")
+    assert budget["partial_reports"] == ["market"]
+    assert budget["limits_hit"] == ["time"]
+
+
+def test_reserve_override_keeps_final_call_window():
+    budget = new_analysis_budget(
+        {"analysis_timeout": 1_800, "analysis_reserve_seconds": 240}
+    )
+    assert budget["reserve_seconds"] == 240
+
+
+def test_budget_warning_names_partial_reports():
+    budget = mark_budget_limit(new_analysis_budget({}), "steps", role="news")
+    warning = budget_warning({"analysis_budget": budget})
+    assert "分析预算告警" in warning
+    assert "news" in warning
+
+
+def test_incomplete_debate_notice_does_not_treat_silence_as_agreement():
+    state = {
+        "investment_debate_state": {
+            "bull_history": "看多",
+            "bear_history": "",
+        },
+        "risk_debate_state": {
+            "aggressive_history": "激进",
+            "conservative_history": "",
+            "neutral_history": "",
+        },
+    }
+    notice = incomplete_debate_notice(state)
+    assert "Bear" in notice
+    assert "Conservative" in notice
+    assert "不要把缺席视为同意" in notice
+    investment_only = incomplete_debate_notice(state, scope="investment")
+    assert "Bear" in investment_only
+    assert "Conservative" not in investment_only
+    risk_only = incomplete_debate_notice(state, scope="risk")
+    assert "Bull" not in risk_only
+    assert "Conservative" in risk_only
+    assert incomplete_debate_notice(
+        {
+            "investment_debate_state": {"bull_history": "a", "bear_history": "b"},
+            "risk_debate_state": {
+                "aggressive_history": "a",
+                "conservative_history": "b",
+                "neutral_history": "c",
+            },
+        }
+    ) == ""
+
+
 def test_partial_marker_is_added_once():
     text = ensure_partial_marker("正文", "steps")
     assert text.startswith(PARTIAL_REPORT_MARKER)
@@ -171,6 +227,7 @@ def test_force_partial_report_uses_no_tools_and_marks_budget():
     assert report.startswith(PARTIAL_REPORT_MARKER)
     assert "系统提示" in captured["messages"][-1].content
     assert budget["limits_hit"] == ["steps"]
+    assert budget["partial_reports"] == ["market"]
 
 
 def test_market_analyst_skips_tools_when_budget_expired(monkeypatch):
