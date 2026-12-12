@@ -1,9 +1,10 @@
 """Append-only markdown decision log for TradingAgents."""
 
-from typing import List, Optional
-from pathlib import Path
 import re
+from pathlib import Path
+from typing import List, Optional
 
+from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 from tradingagents.agents.utils.rating import parse_rating
 
 
@@ -158,9 +159,9 @@ class TradingMemoryLog:
 
         new_blocks = self._apply_rotation(new_blocks)
         new_text = self._SEPARATOR.join(new_blocks)
-        tmp_path = self._log_path.with_suffix(".tmp")
+        tmp_path = temp_path_for(self._log_path)
         tmp_path.write_text(new_text, encoding="utf-8")
-        tmp_path.replace(self._log_path)
+        replace_with_retry(tmp_path, self._log_path)
 
     def batch_update_with_outcomes(self, updates: List[dict]) -> None:
         """Apply multiple outcome updates in a single read + atomic write.
@@ -212,9 +213,9 @@ class TradingMemoryLog:
 
         new_blocks = self._apply_rotation(new_blocks)
         new_text = self._SEPARATOR.join(new_blocks)
-        tmp_path = self._log_path.with_suffix(".tmp")
+        tmp_path = temp_path_for(self._log_path)
         tmp_path.write_text(new_text, encoding="utf-8")
-        tmp_path.replace(self._log_path)
+        replace_with_retry(tmp_path, self._log_path)
 
     def mark_unsettleable(
         self,
@@ -265,11 +266,11 @@ class TradingMemoryLog:
         if not updated:
             return
         new_blocks = self._apply_rotation(new_blocks)
-        tmp_path = self._log_path.with_suffix(".tmp")
+        tmp_path = temp_path_for(self._log_path)
         tmp_path.write_text(
             self._SEPARATOR.join(new_blocks), encoding="utf-8"
         )
-        tmp_path.replace(self._log_path)
+        replace_with_retry(tmp_path, self._log_path)
 
     # --- Helpers ---
 

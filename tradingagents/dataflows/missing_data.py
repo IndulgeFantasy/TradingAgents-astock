@@ -30,6 +30,7 @@ from tradingagents.dataflows.missing_diagnosis import (
     _text_preview,
 )
 from tradingagents.dataflows.utils import safe_ticker_component
+from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 from tradingagents.tool_catalog import (
     REGISTERED_TOOL_NAMES as _REGISTERED_TOOL_NAMES,
     TOOL_LABELS,
@@ -78,10 +79,10 @@ def _cache_path(task_id: str) -> Path:
 def _write_cached_output(task_id: str, content: Any) -> Path:
     path = _cache_path(task_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("" if content is None else str(content))
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
     return path
 
 
@@ -139,10 +140,10 @@ def _load_index() -> list[dict[str, Any]]:
 def _save_index(entries: list[dict[str, Any]]) -> None:
     path = _MISSING_DATA_TASKS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(entries, f, ensure_ascii=False, indent=2, default=str)
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
     # The next read can reuse the just-written in-memory list without parsing
     # the JSON again.  Copy the list so callers cannot mutate the cache behind
     # the index lock.
@@ -387,7 +388,7 @@ class ToolResultCache:
     ) -> None:
         path = self._path(tool_name, args)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        tmp = temp_path_for(path)
         tmp.write_text(
             json.dumps(
                 {
@@ -401,7 +402,7 @@ class ToolResultCache:
             ),
             encoding="utf-8",
         )
-        tmp.replace(path)
+        replace_with_retry(tmp, path)
 
 
 def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str, Any], str, str]:
@@ -712,10 +713,10 @@ def sync_missing_snapshot_to_analysis_log(
         requires_reanalysis=bool(requires_reanalysis),
         run_id=run_id,
     )
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=4, default=str)
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
 
 
 def _tool_registry() -> dict[str, Any]:

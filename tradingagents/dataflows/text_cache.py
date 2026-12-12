@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from tradingagents.dataflows.config import get_data_cache_dir
+from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def _read(path: Path, ttl_seconds: int) -> str | None:
 
 def _write(path: Path, namespace: str, key_parts: Any, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     tmp.write_text(
         json.dumps(
             {
@@ -78,7 +79,7 @@ def _write(path: Path, namespace: str, key_parts: Any, value: str) -> None:
         ),
         encoding="utf-8",
     )
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
 
 
 def cached_text(

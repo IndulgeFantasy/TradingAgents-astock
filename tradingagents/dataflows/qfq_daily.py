@@ -24,6 +24,7 @@ from typing import Any
 import pandas as pd
 
 from tradingagents.dataflows.config import get_data_cache_dir
+from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -281,12 +282,12 @@ def _write_cache(path: Path, series: QfqSeries) -> None:
         "warning": series.warning,
         "bars": series.bars,
     }
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     tmp.write_text(
         json.dumps(payload, ensure_ascii=False, default=str),
         encoding="utf-8",
     )
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
 
 
 def _series_from_payload(payload: dict[str, Any]) -> QfqSeries | None:

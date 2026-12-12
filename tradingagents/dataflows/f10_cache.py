@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from tradingagents.dataflows.config import get_data_cache_dir
 from tradingagents.dataflows.utils import safe_ticker_component
+from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +62,12 @@ def _read(path: Path) -> dict[str, Any] | None:
 
 def _write(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = temp_path_for(path)
     tmp.write_text(
         json.dumps(payload, ensure_ascii=False, default=str),
         encoding="utf-8",
     )
-    tmp.replace(path)
+    replace_with_retry(tmp, path)
 
 
 def _fresh(payload: dict[str, Any]) -> bool:
