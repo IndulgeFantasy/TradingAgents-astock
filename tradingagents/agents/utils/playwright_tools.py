@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import statistics
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -21,7 +22,7 @@ from langchain_core.tools import tool
 
 from tradingagents.contracts.tools import Provenance, ToolResult
 from tradingagents.dataflows.f10_cache import cached_f10
-from tradingagents.dataflows.text_cache import text_cache_decorator
+from tradingagents.dataflows.text_cache import cached_text, text_cache_decorator
 from tradingagents.dataflows.news_time import (
     as_of_notice,
     filter_news_as_of,
@@ -446,6 +447,33 @@ def get_stock_industry_peers(
         return f"[行业对标] 获取异常: {e}"
 
 
+def _load_industry_peers(code: str) -> tuple[str, str, list[dict]] | None:
+    """Load the F10 industry path, rank and peer rows (cached)."""
+    try:
+        client = _get_client()
+        result = cached_f10(
+            "stock_industry_peers",
+            code,
+            lambda: client.stock_industry_peers(code),
+        )
+    except Exception as exc:  # noqa: BLE001 - caller returns a readable error
+        logger.warning("industry peers fetch failed for %s: %s", code, str(exc)[:200])
+        return None
+    if not result.get("success"):
+        return None
+    data = result.get("data", {})
+    peers = [
+        p
+        for p in (data.get("peers") or [])
+        if isinstance(p, dict) and p.get("name")
+    ]
+    return (
+        str(data.get("industry") or "N/A"),
+        str(data.get("companyRank") or "N/A"),
+        peers,
+    )
+
+
 @tool("get_industry_profile")
 def get_industry_profile(
     code: str,
@@ -462,26 +490,10 @@ def get_industry_profile(
     """
     if _parse_ymd(curr_date) is None:
         return f"[行业画像] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
-    try:
-        client = _get_client()
-        result = cached_f10(
-            "stock_industry_peers",
-            code,
-            lambda: client.stock_industry_peers(code),
-        )
-    except Exception as exc:  # noqa: BLE001 - tool must fail readable
-        return f"[行业画像] {code}: 获取异常: {exc}"
-    if not result.get("success"):
-        return f"[行业画像] {code}: {result.get('error', '')}"
-
-    data = result.get("data", {})
-    industry = str(data.get("industry") or "N/A")
-    rank = str(data.get("companyRank") or "N/A")
-    peers = [
-        p
-        for p in (data.get("peers") or [])
-        if isinstance(p, dict) and p.get("name")
-    ]
+    loaded = _load_industry_peers(code)
+    if loaded is None:
+        return f"[行业画像] {code}: F10 行业画像不可用（服务或缓存失败）"
+    industry, rank, peers = loaded
     historical = str(curr_date)[:10] < date.today().isoformat()
     lines = [
         f"# 行业画像 {code} | 分析日 {str(curr_date)[:10]}",
@@ -1461,6 +1473,169 @@ def get_historical_valuation(
         ]
     )
     return "\n".join(lines)
+
+
+def _sina_valuation_snapshot(code: str, curr_date: str) -> dict | None:
+    """PE/PB for one code at ``curr_date`` from raw close + Sina financials."""
+    raw = _raw_close_as_of(code, curr_date)
+    if raw is None:
+        return None
+    raw_close, raw_date, _ = raw
+    rows = _sina_valuation_rows(code, curr_date)
+    if not rows:
+        return None
+    latest = rows[0]
+    shares = latest["ni"] / latest["eps"] if latest["eps"] else None
+    if not shares or shares <= 0:
+        return None
+    ttm_ni, method = _ttm_net_profit(rows)
+    ttm_eps = ttm_ni / shares if ttm_ni and ttm_ni > 0 else None
+    bps = latest["equity"] / shares
+    return {
+        "code": code,
+        "raw_close": raw_close,
+        "raw_date": raw_date,
+        "latest_period": latest["date"],
+        "pe": raw_close / ttm_eps if ttm_eps else None,
+        "pb": raw_close / bps if bps and bps > 0 else None,
+        "ttm_eps": ttm_eps,
+        "bps": bps,
+        "method": method,
+    }
+
+
+def _peer_rank(peer: dict) -> int:
+    match = re.search(r"\d+", str(peer.get("排名") or ""))
+    return int(match.group()) if match else 999
+
+
+def _industry_valuation_text(
+    code: str, curr_date: str, max_peers: int
+) -> str:
+    loaded = _load_industry_peers(code)
+    if loaded is None:
+        return f"[行业估值] {code}: F10 行业画像无法获取，不能计算行业 PE/PB。"
+    industry, rank, peers = loaded
+    peer_rows = sorted(
+        [p for p in peers if str(p.get("name")) != code],
+        key=_peer_rank,
+    )[: max(1, min(8, int(max_peers)))]
+
+    target = _sina_valuation_snapshot(code, curr_date)
+    if target is None:
+        return (
+            f"[行业估值] {code}: 目标公司 {curr_date} 的 PE/PB 无法获取"
+            "（未复权价或已披露财报缺失）；不要用当前快照替代。"
+        )
+
+    snapshots = []
+    for peer in peer_rows:
+        peer_code = str(peer.get("name") or "")
+        snap = _sina_valuation_snapshot(peer_code, curr_date)
+        if snap is None:
+            snapshots.append(
+                {
+                    "code": peer_code,
+                    "name": str(peer.get("股票简称") or ""),
+                    "pe": None,
+                    "pb": None,
+                    "latest_period": "",
+                }
+            )
+        else:
+            snap["name"] = str(peer.get("股票简称") or "")
+            snapshots.append(snap)
+
+    pe_values = [s["pe"] for s in snapshots if s.get("pe") is not None]
+    pb_values = [s["pb"] for s in snapshots if s.get("pb") is not None]
+    median_pe = statistics.median(pe_values) if pe_values else None
+    median_pb = statistics.median(pb_values) if pb_values else None
+
+    def _premium(value: float | None, median: float | None) -> str:
+        if value is None or median is None or median == 0:
+            return "N/A"
+        return f"{(value / median - 1.0):+.2%}"
+
+    def _percentile(value: float | None, peers_values: list[float]) -> str:
+        if value is None or not peers_values:
+            return "N/A"
+        sample = peers_values + [value]
+        pct = sum(1 for item in sample if item <= value) / len(sample)
+        return f"{pct:.0%} (n={len(sample)})"
+
+    lines = [
+        f"# 行业估值 {code} | 分析日 {str(curr_date)[:10]}",
+        f"# 行业: {industry} | 公司排名: {rank}",
+        "# 口径: 同一分析日未复权收盘 + 新浪实际公布财报；"
+        "PE(TTM)/PB；行业分类/同行列表为当前 F10，不是历史成分",
+        "",
+        f"目标: {code} {str(target.get('name') or '')}".strip(),
+        f"- PE(TTM): {_fmt_num(target.get('pe'))} | "
+        f"PB: {_fmt_num(target.get('pb'))} | "
+        f"最新报告期: {target.get('latest_period') or 'N/A'}",
+        "",
+        f"同行 (选出 {len(peer_rows)} 家，{len(pe_values)} 家有 PE / "
+        f"{len(pb_values)} 家有 PB):",
+        "| 代码 | 名称 | PE(TTM) | PB | 最新报告期 |",
+        "|---|---|---:|---:|---|",
+    ]
+    for snap in snapshots:
+        lines.append(
+            f"| {snap['code']} | {snap.get('name') or ''} | "
+            f"{_fmt_num(snap.get('pe'))} | {_fmt_num(snap.get('pb'))} | "
+            f"{snap.get('latest_period') or 'N/A'} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            f"行业 median: PE {_fmt_num(median_pe)} (n={len(pe_values)}) | "
+            f"PB {_fmt_num(median_pb)} (n={len(pb_values)})",
+            f"目标 vs median: PE {_premium(target.get('pe'), median_pe)} | "
+            f"PB {_premium(target.get('pb'), median_pb)}",
+            f"目标分位（含目标，越高越贵）: "
+            f"PE {_percentile(target.get('pe'), pe_values)} | "
+            f"PB {_percentile(target.get('pb'), pb_values)}",
+            "",
+            "说明：PE(TTM) 不可用显示 N/A；同行少于 3 家时中位数/分位仅供参考。"
+            "行业分类和同行列表来自当前 F10，不是历史成分，因此这是近似行业分位。",
+        ]
+    )
+    return "\n".join(lines)
+
+
+@tool("get_industry_valuation")
+def get_industry_valuation(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；必须传当前分析日期，用同日未复权价和已披露财报",
+    ],
+    max_peers: Annotated[int, "同行数量，默认 5，最多 8"] = 5,
+) -> str:
+    """同行业同日 PE(TTM)/PB 中位数与目标分位。
+
+    用 ``get_industry_profile`` 的 F10 同行代码，对每家复用
+    ``get_historical_valuation`` 的未复权价 + 新浪实际公布财报逻辑。
+    行业分类/同行列表是当前 F10 口径，不是历史成分；结果标注为近似行业分位。
+    """
+    if _parse_ymd(curr_date) is None:
+        return f"[行业估值] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd。"
+    code = str(code or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        return f"[行业估值] 需要 6 位 A 股代码，收到 {code!r}。"
+    try:
+        peers_count = max(1, min(8, int(max_peers)))
+    except (TypeError, ValueError):
+        peers_count = 5
+    historical = str(curr_date)[:10] < date.today().isoformat()
+    ttl = 86_400 if historical else 3_600
+    return cached_text(
+        "industry_valuation",
+        {"code": code, "date": str(curr_date)[:10], "max_peers": peers_count},
+        ttl,
+        lambda: _industry_valuation_text(code, curr_date, peers_count),
+    )
 
 
 @tool("get_financial_quarterly", response_format="content_and_artifact")

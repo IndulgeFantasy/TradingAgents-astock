@@ -36,6 +36,10 @@ Breaking changes within the 0.x line are called out explicitly.
 - 新增 `set_valuation_framework`：让 LLM 自己选业务原型/主倍数/PEG 适用性/g
   口径；代码只校验逻辑（银行/保险/周期/亏损不能用 PE/PEG 主倍数、PEG 的 g
   必须保守），不维护行业→倍数硬编码表。
+- 新增 `get_industry_valuation(code, curr_date, max_peers=5)`：用 F10 同行代码
+  对每家算同一分析日的 PE(TTM)/PB，输出行业 median、目标溢价/分位；按
+  `(code, date, max_peers)` 缓存。行业分类/同行列表是当前 F10 口径，标注为
+  近似历史行业分位。
 - 跨进程原子写：`missing_data` / `f10_cache` / `qfq_daily` / `text_cache` /
   `memory` 使用唯一临时文件名（`utils/atomic_io.py`），修复 `--workers 4` 下
   多个进程同时 `replace('missing_data_tasks.tmp')` 的 `WinError 32`。

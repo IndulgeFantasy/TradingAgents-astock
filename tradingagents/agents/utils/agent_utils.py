@@ -44,6 +44,7 @@ from tradingagents.agents.utils.playwright_tools import (
     get_stock_homepage,
     get_stock_industry_peers,
     get_industry_profile,
+    get_industry_valuation,
     get_stock_holder,
     get_stock_dividend,
     get_stock_equity_history,
@@ -127,6 +128,8 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
             "\n\n估值流程：先调用 get_industry_profile(code, curr_date) 看行业路径与"
             "同行代码；再调用 set_valuation_framework(...) 写清业务原型、主倍数、"
             "PEG 是否适用、g 口径和同行逻辑；如果返回“需要修正”，先改框架再取数。"
+            "需要行业分位时调用 get_industry_valuation(code, curr_date, max_peers=5)；"
+            "它给的是当前 F10 行业成分的近似分位，数据不足时不要硬报分位。"
             "不要因为行业名就直接套一个固定 PE/PEG。"
             "\n\n历史估值要求：get_fundamentals 的当前 PE/PB 在历史日期会被略去；"
             "请调用 get_historical_valuation(code, curr_date) 获取基于已披露财报和"
