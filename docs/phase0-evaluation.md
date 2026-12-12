@@ -330,6 +330,10 @@ records      40（39 complete / 1 partial / 0 error）
   看空方向在样本里是逆风的。
 - 评级分布从旧 8 条的“全 Overweight”变成 70% Underweight，说明当前模型
   **评级分布不稳定/可能过空**，不是“稳定看空”。
+- 27 条 Underweight 的 60d **unsigned stock alpha 是 +3.8%**：这些被看空的票
+  平均跑赢沪深300，方向判断整体逆风；这也是整体 signal alpha 为负的来源。
+  报告里的 per-rating `avg stock alpha` 是未按评级取符号的，Underweight/Sell
+  的正值代表“看错了”。
 - 只有 5 个日期簇，`insufficient_sample` 是正确结论；cluster bootstrap 需要更多
   日期，而不是同一日期堆更多票。
 

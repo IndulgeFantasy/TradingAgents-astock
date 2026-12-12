@@ -144,7 +144,7 @@ def render_report(
         if rating_table:
             lines.extend(
                 [
-                    "| rating | n | direction | avg alpha | avg raw |",
+                    "| rating | n | direction | avg stock alpha | avg raw |",
                     "|---|---:|---:|---:|---:|",
                 ]
             )
@@ -274,6 +274,8 @@ def render_report(
             "more than the stock; read both verdicts.",
             "- `Stock alpha` / `Stock raw return` are unsigned and show how the stocks "
             "themselves did.",
+            "- In the per-rating table, `avg stock alpha` / `avg raw` are unsigned too: "
+            "for Underweight/Sell a positive value means the call was wrong, not right.",
             "- Confidence intervals resample **dates**, not individual decisions, because "
             "decisions made on the same day share the market regime.",
             "- Always-long is a naive baseline, not a strategy.",
