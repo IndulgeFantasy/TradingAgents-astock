@@ -43,6 +43,7 @@ from tradingagents.agents.utils.playwright_tools import (
     get_stock_basic,
     get_stock_homepage,
     get_stock_industry_peers,
+    get_industry_profile,
     get_stock_holder,
     get_stock_dividend,
     get_stock_equity_history,
@@ -63,6 +64,9 @@ from tradingagents.agents.utils.analysis_tools import (
 )
 from tradingagents.agents.utils.financial_rigor import (
     verify_stock_valuation,
+)
+from tradingagents.agents.utils.valuation_tools import (
+    set_valuation_framework,
 )
 
 
@@ -120,6 +124,10 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
         )
     elif role == "fundamentals":
         suffix += (
+            "\n\n估值流程：先调用 get_industry_profile(code, curr_date) 看行业路径与"
+            "同行代码；再调用 set_valuation_framework(...) 写清业务原型、主倍数、"
+            "PEG 是否适用、g 口径和同行逻辑；如果返回“需要修正”，先改框架再取数。"
+            "不要因为行业名就直接套一个固定 PE/PEG。"
             "\n\n历史估值要求：get_fundamentals 的当前 PE/PB 在历史日期会被略去；"
             "请调用 get_historical_valuation(code, curr_date) 获取基于已披露财报和"
             "当日未复权收盘价的 PE(TTM)/PB。未复权价只用于估值，不要用于收益/形态；"

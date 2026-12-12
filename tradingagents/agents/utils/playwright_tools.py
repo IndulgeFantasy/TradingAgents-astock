@@ -446,6 +446,73 @@ def get_stock_industry_peers(
         return f"[行业对标] 获取异常: {e}"
 
 
+@tool("get_industry_profile")
+def get_industry_profile(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；历史分析只返回行业分类和同行代码/名称，不返回当前财务快照",
+    ],
+) -> str:
+    """行业路径 + 同行代码/名称，用于选择估值原型。
+
+    复用 ``get_stock_industry_peers`` 的 F10 缓存，不额外抓取。历史日期下同行
+    财务指标全部略去，只保留当前 F10 行业分类和同行身份；该分类不是历史成分，
+    只用于选择估值框架，不能当作严格的历史行业分位。
+    """
+    if _parse_ymd(curr_date) is None:
+        return f"[行业画像] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+    try:
+        client = _get_client()
+        result = cached_f10(
+            "stock_industry_peers",
+            code,
+            lambda: client.stock_industry_peers(code),
+        )
+    except Exception as exc:  # noqa: BLE001 - tool must fail readable
+        return f"[行业画像] {code}: 获取异常: {exc}"
+    if not result.get("success"):
+        return f"[行业画像] {code}: {result.get('error', '')}"
+
+    data = result.get("data", {})
+    industry = str(data.get("industry") or "N/A")
+    rank = str(data.get("companyRank") or "N/A")
+    peers = [
+        p
+        for p in (data.get("peers") or [])
+        if isinstance(p, dict) and p.get("name")
+    ]
+    historical = str(curr_date)[:10] < date.today().isoformat()
+    lines = [
+        f"# 行业画像 {code} | 分析日 {str(curr_date)[:10]}",
+        "# 数据源: 同花顺F10（行业分类为当前分类，不是历史成分）",
+        f"行业路径: {industry}",
+        f"公司排名: {rank}",
+        f"同行数量: {len(peers)}",
+    ]
+    if peers:
+        lines.append("同行代码/名称（用于同日 PE/PB 对比）:")
+        for peer in peers[:8]:
+            peer_code = str(peer.get("name") or "")
+            peer_name = str(peer.get("股票简称") or "")
+            peer_rank = str(peer.get("排名") or "")
+            lines.append(
+                f"  {peer_code} {peer_name}"
+                + (f"（排名 {peer_rank}）" if peer_rank else "")
+            )
+    if historical:
+        lines.append(
+            "历史分析：同行财务快照已略去；只保留行业分类与同行身份。"
+            "行业分类是当前 F10 口径，严格历史行业分位需要历史成分数据。"
+        )
+    lines.append(
+        "用途：先按行业路径选估值原型（bank/insurer/cyclical/utility/"
+        "stable_growth/high_growth 等），再用同日 PE/PB 对比；"
+        "不要因为行业名就直接套一个固定 PE。"
+    )
+    return "\n".join(lines)
+
+
 @tool("get_stock_holder")
 def get_stock_holder(
     code: str,
