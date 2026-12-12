@@ -445,12 +445,45 @@ A/B 的完整 8 条（2 条 Hold 不计入方向）只有 **6 个方向样本、
 正在用同一 8 条样本做 **benchmark + valuation** 的 A/B，确认评级是否进一步
 校准；结果出来后再决定是否扩到 12 个日期簇。
 
+### A/B：benchmark + valuation
+
+在同一 8 条样本上再加 `get_historical_valuation`（历史 PE/PB）：
+
+| 日期 | 代码 | baseline | benchmark-only | +valuation |
+|---|---|---|---:|---:|
+| 2025-08-26 | 600519 | Underweight | Hold | **Underweight** |
+| 2025-08-26 | 300750 | Underweight | Hold | **Underweight** |
+| 2026-03-02 | 600519 | Hold | Overweight | **Underweight** |
+| 2026-03-02 | 300750 | Underweight | Underweight | **Underweight** |
+| 2026-05-29 | 600519 | Underweight | Underweight | **Underweight** |
+| 2026-05-29 | 300750 | Underweight | Underweight | **Sell** |
+| 2026-08-24 | 600519 | Underweight | Underweight | **Underweight** |
+| 2026-08-24 | 300750 | Underweight | Underweight | Overweight（partial，648k tokens） |
+
+7 条 complete：5/20/60d 相对方向 71.4%/57.1%/42.9%，signal alpha
+-0.42%/-4.68%/-9.65%；仍是 `insufficient_sample`。
+
+关键结论：
+
+- 历史 PE/PB 没有消除 Underweight，反而把 benchmark-only 的 2 个 Hold、
+  1 个 Overweight 拉回 Underweight，并把 `2026-05-29 300750` 降到 Sell。
+- 这说明 70% Underweight **不只是“看不到大盘/估值”**。模型拿到 PE 20x、
+  PB 6–8x、增速走弱、合同负债下降这些证据后，仍然选择看空。
+- 相对基准修正的是“绝对 vs 相对”的推理；最终评级仍由**绝对估值/基本面**
+  主导。评估按相对 alpha 打分，存在风格/期限错配。
+- 旧 8 条全 Overweight 是前视污染；新 70% Underweight 更接近真实的谨慎观点，
+  但评级分布仍不稳定（benchmark-only 会翻多，valuation 又翻空），校准不足。
+
 ## 下一步
 
-- 先补**日期簇**：下一批用 12–20 个日期 × 3–4 只票，而不是 5 个日期 × 8 只票；
-  cluster bootstrap 的自由度在日期，不在同一日期的更多票。
+- **先做 7 分析师对照 + 评级校准**：benchmark-only 会把评级翻多，valuation 又翻空，
+  说明当前 3 分析师对“绝对估值/基本面”与“相对强弱”的权重没有稳定口径。
+  不要再直接扩日期簇，否则只是重复同一个权重问题。
+- 让 PM 输出**两部分**：绝对观点（估值/基本面）和相对沪深300 观点（20/60d）；
+  评估用相对部分，避免“绝对看空”被当成“相对看空”。
 - 校准评级分布：当前 70% Underweight，而样本内股票整体跑赢沪深300；
-  需要检查是提示词/估值锚导致的系统性看空，还是模型对 regime 的判断错误。
+  检查 PEG/PE 阈值是否被过度使用，以及 policy/hot_money/lockup 是否提供了
+  被 3 分析师漏掉的正向证据。
 - 把 5d 的 58.8% 方向单独拿出来做样本外验证；在 alpha 约 0 的情况下，
   方向正确率不能单独作为 edge 证据。
 - 对数据失败做分层：把“news 超时/缺数据”的 run 与干净 run 分开统计，
