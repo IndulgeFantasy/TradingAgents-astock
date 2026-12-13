@@ -466,6 +466,7 @@ def _view_fields(decision: str) -> dict[str, Any]:
     from tradingagents.agents.utils.rating import (
         parse_absolute_rating,
         parse_conflict_flag,
+        parse_position_rating,
         parse_rating,
         parse_relative_rating,
     )
@@ -473,6 +474,8 @@ def _view_fields(decision: str) -> dict[str, Any]:
     absolute = parse_absolute_rating(decision)
     relative_20 = parse_relative_rating(decision, "20")
     relative_60 = parse_relative_rating(decision, "60")
+    position_20 = parse_position_rating(decision, "20")
+    position_60 = parse_position_rating(decision, "60")
     present = [absolute, relative_20, relative_60]
     if all(present):
         views = "dual"
@@ -482,11 +485,22 @@ def _view_fields(decision: str) -> dict[str, Any]:
         views = "legacy"
     if absolute is None:
         absolute = parse_rating(decision)
+
+    position_present = [position_20, position_60]
+    if all(position_present):
+        position_horizons = "dual"
+    elif any(position_present):
+        position_horizons = "partial"
+    else:
+        position_horizons = "legacy"
     return {
         "absolute_rating": absolute,
         "relative_rating_20d": relative_20,
         "relative_rating_60d": relative_60,
+        "position_rating_20d": position_20,
+        "position_rating_60d": position_60,
         "views": views,
+        "position_horizons": position_horizons,
         "conflict": parse_conflict_flag(decision),
     }
 

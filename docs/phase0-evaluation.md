@@ -630,6 +630,25 @@ reasoning-effort 都是 low。拆开双观点后冲突解释是自洽的（“�
 相对 60d 有 13pct alpha，所以减战术仓留核心仓”），但**仓位评级在低推理预算下不稳定**。
 后续 A/B 每条至少重复 2–3 次，或提高 reasoning effort，再谈 edge。
 
+### 双 horizon 仓位评级（Phase 2）
+
+`PortfolioDecision` 现在同时输出两套仓位观点：
+
+```text
+position_rating_20d / position_action_20d / position_size_20d   # 战术
+position_rating_60d / position_action_60d / position_size_60d   # 中期
+rating / position_action                                        # 60d 兼容别名
+```
+
+- 20d 只用 20d 收益评估，60d 只用 60d 收益评估；
+- 5d 只报 raw/alpha，不报方向正确率（没有 5d 仓位评级）；
+- 报告同时给两个 verdict，**不按结果选一个 primary**；
+- 旧记录没有 `Position Rating (20d/60d)` → `position_horizons=legacy`，
+  继续走旧单评级表；
+- `decision_char_limit` 提到 4000，避免双 horizon + 双 thesis 被截断。
+
+记忆/绩效目前仍按旧单评级结算；双 horizon 结算留待 Phase 3。
+
 ## 下一步
 
 - **双观点评级 Phase 1 已落地**：`rating` 仍是仓位评级，新增

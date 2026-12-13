@@ -21,7 +21,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ---------------------------------------------------------------------------
@@ -197,9 +197,10 @@ class PortfolioDecision(BaseModel):
 
     rating: PortfolioRating = Field(
         description=(
-            "The final position rating. Exactly one of Buy / Overweight / Hold / "
-            "Underweight / Sell. This is the portfolio action rating, not the "
-            "absolute or relative analytical view; those are separate fields."
+            "The final medium-term (60 trading day) position rating. Exactly one "
+            "of Buy / Overweight / Hold / Underweight / Sell. The tactical 20d "
+            "rating is separate in `position_rating_20d`; the absolute and "
+            "relative analytical views are also separate fields."
         ),
     )
     absolute_rating: PortfolioRating = Field(
@@ -239,21 +240,59 @@ class PortfolioDecision(BaseModel):
     position_action: PositionAction = Field(
         default=PositionAction.HOLD,
         description=(
-            "Concrete portfolio action: Add / Hold / Trim / Exit / Avoid. "
-            "Must be consistent with the position rating and explainable when "
-            "the absolute and relative views disagree."
+            "Legacy/medium-term 60d portfolio action: Add / Hold / Trim / Exit / "
+            "Avoid. Must mirror `position_action_60d` when that field is set."
         ),
     )
     position_size: Optional[str] = Field(
         default=None,
-        description="Optional sizing guidance, e.g. 'trim 1/3' or 'cap at 3%'.",
+        description=(
+            "Optional medium-term (60d) sizing guidance, e.g. 'trim 1/3' or "
+            "'cap at 3%'. Mirrors `position_size_60d`."
+        ),
+    )
+    position_rating_20d: Optional[PortfolioRating] = Field(
+        default=None,
+        description=(
+            "Tactical 20-trading-day position rating. Separate from the 60d "
+            "medium-term rating; the two horizons may disagree."
+        ),
+    )
+    position_action_20d: Optional[PositionAction] = Field(
+        default=None,
+        description=(
+            "Tactical 20d action: Add / Hold / Trim / Exit / Avoid. Must match "
+            "the tactical position rating and near-term evidence."
+        ),
+    )
+    position_size_20d: Optional[str] = Field(
+        default=None,
+        description="Optional tactical sizing, e.g. 'cut tactical book 30%'.",
+    )
+    position_rating_60d: Optional[PortfolioRating] = Field(
+        default=None,
+        description=(
+            "Medium-term 60-trading-day position rating. This is the canonical "
+            "position rating; the legacy `rating` field mirrors it."
+        ),
+    )
+    position_action_60d: Optional[PositionAction] = Field(
+        default=None,
+        description=(
+            "Medium-term 60d action: Add / Hold / Trim / Exit / Avoid. The "
+            "legacy `position_action` field mirrors it."
+        ),
+    )
+    position_size_60d: Optional[str] = Field(
+        default=None,
+        description="Optional medium-term sizing, e.g. 'core position 1.0x'.",
     )
     conflict: bool = Field(
         default=False,
         description=(
-            "True when the absolute and relative views point in different "
-            "directions. Set conflict_note to explain how the position action "
-            "resolves the disagreement."
+            "True when the absolute and relative views disagree, or when the "
+            "20d tactical and 60d medium position horizons disagree. Set "
+            "conflict_note to explain how the actions and sizing resolve it."
         ),
     )
     conflict_note: str = Field(
@@ -308,6 +347,27 @@ class PortfolioDecision(BaseModel):
             raise ValueError("absolute_thesis/relative_thesis must not be empty")
         return text
 
+    @model_validator(mode="after")
+    def _sync_legacy_horizon_fields(self):
+        """Keep the legacy ``rating`` / ``position_action`` on the 60d view.
+
+        The explicit 60d fields are the source of truth when the model provides
+        them; the legacy fields remain for Markdown parsers, memory and CLI.
+        """
+        if self.position_rating_60d is None:
+            self.position_rating_60d = self.rating
+        elif self.rating != self.position_rating_60d:
+            self.rating = self.position_rating_60d
+
+        if self.position_action_60d is None:
+            self.position_action_60d = self.position_action
+        elif self.position_action != self.position_action_60d:
+            self.position_action = self.position_action_60d
+
+        if self.position_size_60d is None:
+            self.position_size_60d = self.position_size
+        return self
+
 
 def render_pm_decision(decision: PortfolioDecision) -> str:
     """Render a PortfolioDecision back to the markdown shape the rest of the system expects.
@@ -330,8 +390,50 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         f"**Position Action**: {decision.position_action.value}"
         + (f" / {decision.position_size}" if decision.position_size else ""),
         "",
-        f"**Conflict**: {'Yes' if decision.conflict else 'No'}",
     ]
+    if decision.position_rating_20d is not None:
+        parts.extend(
+            [
+                f"**Position Rating (20d)**: {decision.position_rating_20d.value}",
+                "",
+            ]
+        )
+    if decision.position_action_20d is not None:
+        parts.extend(
+            [
+                f"**Position Action (20d)**: {decision.position_action_20d.value}"
+                + (
+                    f" / {decision.position_size_20d}"
+                    if decision.position_size_20d
+                    else ""
+                ),
+                "",
+            ]
+        )
+    if decision.position_rating_60d is not None:
+        parts.extend(
+            [
+                f"**Position Rating (60d)**: {decision.position_rating_60d.value}",
+                "",
+            ]
+        )
+    if decision.position_action_60d is not None:
+        parts.extend(
+            [
+                f"**Position Action (60d)**: {decision.position_action_60d.value}"
+                + (
+                    f" / {decision.position_size_60d}"
+                    if decision.position_size_60d
+                    else ""
+                ),
+                "",
+            ]
+        )
+    parts.extend(
+        [
+            f"**Conflict**: {'Yes' if decision.conflict else 'No'}",
+        ]
+    )
     if decision.conflict_note:
         parts.extend(["", f"**Conflict Note**: {decision.conflict_note}"])
     parts.extend(

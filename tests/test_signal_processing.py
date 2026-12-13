@@ -23,6 +23,7 @@ from tradingagents.agents.utils.rating import (
     RELATIVE_RATINGS,
     parse_absolute_rating,
     parse_conflict_flag,
+    parse_position_rating,
     parse_rating,
     parse_relative_rating,
 )
@@ -203,6 +204,29 @@ class TestParseDualViews:
         assert parse_conflict_flag("**Conflict**: 是") is True
         assert parse_conflict_flag("**Conflict**: 否") is False
 
+    def test_position_horizons_are_separate(self):
+        text = (
+            "**Rating**: Overweight\n\n"
+            "**Position Rating (20d)**: Underweight\n\n"
+            "**Position Rating (60d)**: Overweight"
+        )
+        assert parse_rating(text) == "Overweight"
+        assert parse_position_rating(text, "20") == "Underweight"
+        assert parse_position_rating(text, "60") == "Overweight"
+
+    def test_missing_position_horizons_return_none(self):
+        text = "**Rating**: Hold\n**Absolute Rating**: Underweight"
+        assert parse_position_rating(text, "20") is None
+        assert parse_position_rating(text, "60") is None
+
+    def test_position_horizon_chinese_labels(self):
+        text = (
+            "**仓位评级（20日）**：减持\n"
+            "**仓位评级（60日）**：增持"
+        )
+        assert parse_position_rating(text, "20") == "Underweight"
+        assert parse_position_rating(text, "60") == "Overweight"
+
 
 @pytest.mark.unit
 def test_portfolio_decision_rejects_empty_theses():
@@ -228,12 +252,18 @@ def test_portfolio_decision_rejects_empty_theses():
 @pytest.mark.unit
 def test_render_pm_decision_roundtrips_dual_views():
     decision = PortfolioDecision(
-        rating=PortfolioRating.HOLD,
+        rating=PortfolioRating.OVERWEIGHT,
         absolute_rating=PortfolioRating.UNDERWEIGHT,
         relative_rating_20d=RelativeRating.OUTPERFORM,
         relative_rating_60d=RelativeRating.NEUTRAL,
         position_action=PositionAction.HOLD,
-        position_size="trim 1/3",
+        position_size="core 1.0x",
+        position_rating_20d=PortfolioRating.UNDERWEIGHT,
+        position_action_20d=PositionAction.TRIM,
+        position_size_20d="cut tactical 30%",
+        position_rating_60d=PortfolioRating.OVERWEIGHT,
+        position_action_60d=PositionAction.HOLD,
+        position_size_60d="core 1.0x",
         conflict=True,
         conflict_note="估值偏贵但相对强度支持不追空",
         absolute_thesis="PE/PB 处于行业高分位",
@@ -243,17 +273,23 @@ def test_render_pm_decision_roundtrips_dual_views():
     )
     markdown = render_pm_decision(decision)
 
-    assert "**Rating**: Hold" in markdown
+    assert "**Rating**: Overweight" in markdown
     assert "**Absolute Rating**: Underweight" in markdown
     assert "**Relative Rating (20d)**: Outperform" in markdown
     assert "**Relative Rating (60d)**: Neutral" in markdown
-    assert "**Position Action**: Hold / trim 1/3" in markdown
+    assert "**Position Action**: Hold / core 1.0x" in markdown
+    assert "**Position Rating (20d)**: Underweight" in markdown
+    assert "**Position Action (20d)**: Trim / cut tactical 30%" in markdown
+    assert "**Position Rating (60d)**: Overweight" in markdown
+    assert "**Position Action (60d)**: Hold / core 1.0x" in markdown
     assert "**Conflict**: Yes" in markdown
 
-    assert parse_rating(markdown) == "Hold"
+    assert parse_rating(markdown) == "Overweight"
     assert parse_absolute_rating(markdown) == "Underweight"
     assert parse_relative_rating(markdown, "20") == "Outperform"
     assert parse_relative_rating(markdown, "60") == "Neutral"
+    assert parse_position_rating(markdown, "20") == "Underweight"
+    assert parse_position_rating(markdown, "60") == "Overweight"
 
 
 # ---------------------------------------------------------------------------

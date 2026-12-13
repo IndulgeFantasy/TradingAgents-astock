@@ -129,10 +129,15 @@ def parse_rating(text: str, default: str = "Hold") -> str:
         if (
             "absolute rating" in lower
             or "relative rating" in lower
+            or "position rating" in lower
+            or "position view" in lower
             or "绝对评级" in line
             or "相对评级" in line
             or "绝对观点" in line
             or "相对观点" in line
+            or "仓位评级" in line
+            or "持仓评级" in line
+            or "仓位观点" in line
         ):
             continue
         m = _RATING_LABEL_RE.search(line)
@@ -160,6 +165,13 @@ def parse_rating(text: str, default: str = "Hold") -> str:
     m = _CN_TERM_RE.search(text)
     if m:
         return _CN_RATING_MAP[m.group(0)]
+
+    # 5. Position-horizon fallback: the legacy rating is the 60d view.
+    if "position rating" in text.lower() or "仓位评级" in text:
+        for horizon in ("60", "20"):
+            value = parse_position_rating(text, horizon)
+            if value:
+                return value
 
     return default
 
@@ -232,6 +244,28 @@ def parse_relative_rating(text: str, horizon: str = "20") -> str | None:
     if generic:
         return _canonical_relative(generic.group(1))
     return None
+
+
+def _position_label_re(horizon: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?:position\s*(?:rating|view)|仓位评级|持仓评级|仓位观点)\s*"
+        rf"[\(（]\s*{horizon}\s*(?:d|日|天)?\s*[\)）]\s*"
+        rf"\*{{0,2}}\s*[:\-：]\s*\*{{0,2}}\s*([A-Za-z\u4e00-\u9fff]+)",
+        re.IGNORECASE,
+    )
+
+
+def parse_position_rating(text: str, horizon: str = "20") -> str | None:
+    """Extract ``Position Rating (20d/60d)`` / ``仓位评级（20日）``.
+
+    Returns ``None`` when the section is absent so callers can distinguish
+    legacy single-rating records from dual-horizon records.
+    """
+    normalized = str(horizon or "").lower().replace("d", "").replace("日", "")
+    match = _position_label_re(normalized).search(text or "")
+    if not match:
+        return None
+    return _canonical_5tier(match.group(1))
 
 
 _CONFLICT_RE = re.compile(

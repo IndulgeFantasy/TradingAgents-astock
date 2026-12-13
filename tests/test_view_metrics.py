@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tradingagents.evaluation.metrics import summarize
+from tradingagents.evaluation.report import render_report
 
 
 def _record(
@@ -13,7 +14,11 @@ def _record(
     rel60: str,
     alpha20: float,
     alpha60: float,
+    raw20: float = 0.0,
     raw60: float,
+    pos20: str | None = None,
+    pos60: str | None = None,
+    position_horizons: str = "legacy",
     conflict: bool = False,
     views: str = "dual",
 ):
@@ -24,11 +29,14 @@ def _record(
         "absolute_rating": absolute,
         "relative_rating_20d": rel20,
         "relative_rating_60d": rel60,
+        "position_rating_20d": pos20,
+        "position_rating_60d": pos60,
+        "position_horizons": position_horizons,
         "conflict": conflict,
         "views": views,
         "outcomes": {
             "5": {"alpha": 0.0, "raw": 0.0},
-            "20": {"alpha": alpha20, "raw": 0.0},
+            "20": {"alpha": alpha20, "raw": raw20},
             "60": {"alpha": alpha60, "raw": raw60},
         },
     }
@@ -43,7 +51,11 @@ def test_relative_alpha_uses_the_matching_horizon_rating():
             rel60="Outperform",
             alpha20=0.02,
             alpha60=0.03,
+            raw20=0.02,
             raw60=-0.01,
+            pos20="Underweight",
+            pos60="Hold",
+            position_horizons="dual",
             conflict=True,
         ),
         _record(
@@ -53,7 +65,11 @@ def test_relative_alpha_uses_the_matching_horizon_rating():
             rel60="Underperform",
             alpha20=0.01,
             alpha60=0.02,
+            raw20=-0.01,
             raw60=0.04,
+            pos20="Overweight",
+            pos60="Overweight",
+            position_horizons="dual",
             conflict=True,
         ),
         _record(
@@ -63,7 +79,11 @@ def test_relative_alpha_uses_the_matching_horizon_rating():
             rel60="Neutral",
             alpha20=0.01,
             alpha60=0.01,
+            raw20=0.01,
             raw60=0.01,
+            pos20="Hold",
+            pos60="Hold",
+            position_horizons="dual",
         ),
     ]
 
@@ -83,6 +103,21 @@ def test_relative_alpha_uses_the_matching_horizon_rating():
     assert views["absolute"]["60"]["raw"]["n"] == 2
     assert views["absolute"]["60"]["raw"]["mean"] == 0.025
     assert views["absolute"]["primary_horizon"] == 60
+
+    # Explicit position horizons: each rating is scored at its own horizon.
+    # 20d: Underweight on +2%, Overweight on -1% -> 0% direction, n=2.
+    assert views["position"]["20d"]["direction"]["n"] == 2
+    assert views["position"]["20d"]["direction"]["mean"] == 0.0
+    assert views["position"]["20d"]["raw"]["n"] == 2
+    assert views["position"]["20d"]["raw"]["mean"] == -0.015
+    # 60d: only the non-Hold record is directional, and it is right.
+    assert views["position"]["60d"]["direction"]["n"] == 1
+    assert views["position"]["60d"]["direction"]["mean"] == 1.0
+    assert views["position"]["60d"]["raw"]["mean"] == 0.04
+    # 5d is diagnostic only.
+    assert views["position"]["5d"]["raw"]["n"] == 3
+    assert views["position"]["5d"].get("diagnostic") is True
+    assert views["position_modes"]["dual"] == 3
 
     # Both records disagree between absolute and relative views.
     assert views["conflict"]["n_both"] == 2
@@ -106,6 +141,9 @@ def test_legacy_records_have_no_relative_view():
         "absolute_rating": "Buy",
         "relative_rating_20d": None,
         "relative_rating_60d": None,
+        "position_rating_20d": None,
+        "position_rating_60d": None,
+        "position_horizons": "legacy",
         "views": "legacy",
         "outcomes": {
             "5": {"alpha": 0.01, "raw": 0.01},
@@ -118,4 +156,43 @@ def test_legacy_records_have_no_relative_view():
     assert views["relative"]["20d"]["alpha"]["n"] == 0
     assert views["relative"]["60d"]["alpha"]["n"] == 0
     assert views["absolute"]["60"]["raw"]["n"] == 1
+    assert views["position"]["20d"]["direction"]["n"] == 0
+    assert views["position"]["60d"]["direction"]["n"] == 0
+    assert views["position_modes"]["legacy"] == 1
     assert views["modes"]["legacy"] == 1
+
+
+def test_report_shows_both_position_horizons_without_picking_one():
+    records = [
+        _record(
+            rating="Overweight",
+            absolute="Hold",
+            rel20="Neutral",
+            rel60="Outperform",
+            alpha20=-0.01,
+            alpha60=0.03,
+            raw20=-0.02,
+            raw60=0.04,
+            pos20="Underweight",
+            pos60="Overweight",
+            position_horizons="dual",
+        )
+    ]
+    summary = summarize(records, horizons=(5, 20, 60))
+    text = render_report(
+        eval_id="smoke",
+        dates=["2026-08-24"],
+        tickers=["601318"],
+        mode="pipeline",
+        summary=summary,
+        records=records,
+        pipeline="x",
+        model="x",
+        horizons=(5, 20, 60),
+    )
+    assert "### Position horizon views" in text
+    assert "20d tactical" in text
+    assert "60d medium" in text
+    assert "5d diagnostic" in text
+    assert "neither is selected" in text
+    assert "Position horizon modes: dual=1" in text

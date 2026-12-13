@@ -116,10 +116,12 @@ def render_report(
     views = summary.get("views") or {}
     relative = views.get("relative") or {}
     absolute = views.get("absolute") or {}
+    position = views.get("position") or {}
+    position_modes = views.get("position_modes") or {}
     conflict = views.get("conflict") or {}
     matrix = views.get("matrix_60d") or {}
     modes = views.get("modes") or {}
-    if relative or absolute:
+    if relative or absolute or position:
         lines.extend(["## View decomposition", ""])
         if relative:
             lines.extend(
@@ -166,10 +168,62 @@ def render_report(
                     f"{direction.get('n_clusters', 0)} |"
                 )
             lines.append(
-                f"Primary absolute horizon: "
-                f"{absolute.get('primary_horizon', 60)}d"
+                f"Absolute view reference horizon (analytical, not the position "
+                f"holding period): {absolute.get('primary_horizon', 60)}d"
             )
             lines.append("")
+        if position:
+            lines.extend(
+                [
+                    "### Position horizon views",
+                    "",
+                    "| horizon | rating field | direction | raw | alpha | verdict | n | clusters |",
+                    "|---|---|---:|---:|---:|---|---:|---:|",
+                ]
+            )
+            for horizon, label, field in (
+                ("20d", "20d tactical", "position_rating_20d"),
+                ("60d", "60d medium", "position_rating_60d"),
+            ):
+                data = position.get(horizon) or {}
+                direction = data.get("direction") or {}
+                raw = data.get("raw") or {}
+                alpha = data.get("alpha") or {}
+                lines.append(
+                    f"| {label} | {field} | "
+                    f"{format_rate(direction.get('mean'))} | "
+                    f"{format_pct(raw.get('mean'))} | "
+                    f"{format_pct(alpha.get('mean'))} | "
+                    f"`{data.get('verdict', 'n/a')}` | "
+                    f"{direction.get('n', 0)} | "
+                    f"{direction.get('n_clusters', 0)} |"
+                )
+            diagnostic = position.get("5d") or {}
+            raw5 = diagnostic.get("raw") or {}
+            alpha5 = diagnostic.get("alpha") or {}
+            lines.extend(
+                [
+                    f"| 5d diagnostic | N/A | N/A | "
+                    f"{format_pct(raw5.get('mean'))} | "
+                    f"{format_pct(alpha5.get('mean'))} | "
+                    f"diagnostic only (no position rating) | "
+                    f"{raw5.get('n', 0)} | {raw5.get('n_clusters', 0)} |",
+                    "",
+                    "20d and 60d are separate position views; neither is selected "
+                    "post-hoc as the primary. 5d is diagnostic only.",
+                    "",
+                ]
+            )
+            if position_modes:
+                lines.extend(
+                    [
+                        f"Position horizon modes: dual={position_modes.get('dual', 0)}, "
+                        f"partial={position_modes.get('partial', 0)}, "
+                        f"legacy={position_modes.get('legacy', 0)}, "
+                        f"unknown={position_modes.get('unknown', 0)}",
+                        "",
+                    ]
+                )
         if conflict:
             sign_rate = conflict.get("sign_conflict_rate")
             lines.extend(
@@ -207,7 +261,7 @@ def render_report(
                 ]
             )
 
-    lines.extend(["## Position rating (legacy)", ""])
+    lines.extend(["## Position rating (legacy single-rating records)", ""])
     for horizon in horizons:
         data = (summary.get("horizons") or {}).get(horizon) or {}
         lines.extend(

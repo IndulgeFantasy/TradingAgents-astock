@@ -14,6 +14,7 @@ from tradingagents.evaluation.runner import (
     _dedupe_records,
     _pending_pairs,
     _quality_flags,
+    _view_fields,
     evaluate_saved,
     load_saved_decisions,
     run_evaluation,
@@ -40,6 +41,25 @@ class _FakeSource(PriceSource):
         if ticker == "000300":
             return _bars(base=4000.0, step=2.0)
         return _bars(base=100.0, step=1.0)
+
+
+def test_view_fields_parses_position_horizons():
+    text = (
+        "**Rating**: Overweight\n\n"
+        "**Position Rating (20d)**: Underweight\n\n"
+        "**Position Rating (60d)**: Overweight\n\n"
+        "**Conflict**: Yes"
+    )
+    fields = _view_fields(text)
+    assert fields["position_rating_20d"] == "Underweight"
+    assert fields["position_rating_60d"] == "Overweight"
+    assert fields["position_horizons"] == "dual"
+    assert fields["conflict"] is True
+
+    legacy = _view_fields("**Rating**: Buy")
+    assert legacy["position_rating_20d"] is None
+    assert legacy["position_rating_60d"] is None
+    assert legacy["position_horizons"] == "legacy"
 
 
 def test_playwright_price_source_requests_forward_adjusted_bars(tmp_path, monkeypatch):

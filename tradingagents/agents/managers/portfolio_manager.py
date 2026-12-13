@@ -87,14 +87,23 @@ def create_portfolio_manager(llm):
    and **60 trading days**. Use the market analyst's relative-strength evidence,
    industry median, beta/defensiveness and sector rotation. Output
    `relative_rating_20d`, `relative_rating_60d` + `relative_thesis`.
-3. **Position action**: combine the two views into `position_action` /
-   `position_size`. `Rating` is the **position rating**, not a substitute for
-   either analytical view.
+3. **Position horizons (both required)**:
+   - **20d tactical**: output `position_rating_20d`, `position_action_20d`,
+     `position_size_20d`. Use the 20d relative view, technical levels,
+     near-term catalysts/liquidity and A-share trading constraints.
+   - **60d medium**: output `position_rating_60d`, `position_action_60d`,
+     `position_size_60d`. Use the absolute view, the 60d relative view,
+     valuation/fundamentals and the medium-term thesis.
+   - `Rating` and `position_action` are the legacy aliases for the 60d medium
+     view; they must match `position_rating_60d` / `position_action_60d`.
+   - The two horizons may disagree (e.g. tactical Trim, medium Hold/Add).
+     Never collapse them into one rating.
 
-If the absolute and relative views disagree, set `conflict=true` and explain
-how the position action resolves the disagreement in `conflict_note`. Do not
-silently force one view to win. A stock can be absolutely expensive but
-relatively strong (defensive), or absolutely cheap but relatively weak.
+If the absolute/relative views or the 20d/60d horizons disagree, set
+`conflict=true` and explain how the actions and sizing resolve it in
+`conflict_note`. Do not silently force one view to win. A stock can be
+absolutely expensive but relatively strong, or tactically weak but
+medium-term attractive.
 
 `absolute_thesis` and `relative_thesis` are **required and must not be empty**.
 Write 2-4 sentences in each and cite the supporting `[eN]` evidence. Do not put

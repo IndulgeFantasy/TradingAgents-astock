@@ -417,6 +417,67 @@ def _view_hit(direction: int, value: float | None) -> bool:
     return direction != 0 and value is not None and value * direction > 0
 
 
+def _position_views(records: list[Mapping]) -> tuple[dict, dict]:
+    """Split the explicit 20d/60d position ratings by their own horizon.
+
+    5d is a diagnostic only: it has no position rating and therefore no
+    direction accuracy.  Records without ``position_rating_*`` stay in the
+    legacy table instead of being assigned a horizon after the fact.
+    """
+    position: dict = {}
+    valid = set(_DIRECTION)
+    for horizon in (20, 60):
+        field = f"position_rating_{horizon}d"
+        rated = [
+            record
+            for record in records
+            if str(record.get(field) or "") in valid
+        ]
+        raw = raw_sample(rated, horizon, signed=True, rating_field=field)
+        alpha = alpha_sample(rated, horizon, signed=True, rating_field=field)
+        direction = direction_sample(
+            rated, horizon, field="raw", rating_field=field
+        )
+        stock_raw = raw_sample(
+            rated,
+            horizon,
+            signed=False,
+            directional_only=False,
+            rating_field=field,
+        )
+        stock_alpha = alpha_sample(
+            rated,
+            horizon,
+            signed=False,
+            directional_only=False,
+            rating_field=field,
+        )
+        position[f"{horizon}d"] = {
+            "raw": raw.as_dict(),
+            "alpha": alpha.as_dict(),
+            "direction": direction.as_dict(),
+            "stock_raw": stock_raw.as_dict(),
+            "stock_alpha": stock_alpha.as_dict(),
+            "verdict": view_verdict(raw, direction),
+        }
+
+    position["5d"] = {
+        "raw": raw_sample(
+            records, 5, signed=False, directional_only=False
+        ).as_dict(),
+        "alpha": alpha_sample(
+            records, 5, signed=False, directional_only=False
+        ).as_dict(),
+        "diagnostic": True,
+    }
+
+    modes = {"dual": 0, "partial": 0, "legacy": 0, "unknown": 0}
+    for record in records:
+        mode = str(record.get("position_horizons") or "unknown")
+        modes[mode if mode in modes else "unknown"] += 1
+    return position, modes
+
+
 def view_summary(
     records: Iterable[Mapping],
     horizons: Sequence[int] = (5, 20, 60),
@@ -425,10 +486,14 @@ def view_summary(
 
     Relative view uses ``relative_rating_20d`` at 20d and
     ``relative_rating_60d`` at 60d; 5d has no relative rating.  Absolute view
-    uses ``absolute_rating`` at every horizon.  Legacy records without those
-    fields produce empty samples, so the caller can fall back to ``rating``.
+    uses ``absolute_rating`` at every horizon.  Position view uses
+    ``position_rating_20d`` at 20d and ``position_rating_60d`` at 60d; 5d is a
+    diagnostic only.  Legacy records without those fields produce empty
+    samples, so the caller can fall back to ``rating``.
     """
     records = list(records)
+
+    position, position_modes = _position_views(records)
 
     relative = {}
     for horizon in (20, 60):
@@ -539,6 +604,8 @@ def view_summary(
     return {
         "relative": relative,
         "absolute": absolute,
+        "position": position,
+        "position_modes": position_modes,
         "conflict": {
             "n_both": n_both,
             "n_sign_conflict": n_sign_conflict,

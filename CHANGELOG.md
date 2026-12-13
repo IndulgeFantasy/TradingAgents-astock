@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.26] — 2026-12-13
+
+### 双 horizon 仓位评级（Phase 2）
+
+- `PortfolioDecision` 新增 `position_rating_20d` / `position_rating_60d`、
+  `position_action_20d` / `position_action_60d`、`position_size_20d` /
+  `position_size_60d`；`rating` / `position_action` 保留为 60d 兼容别名。
+- PM prompt 要求同时输出 20d 战术和 60d 中期仓位观点；两个 horizon 可以
+  冲突，必须在 `conflict_note` 解释如何用动作/仓位解决。
+- 渲染/解析新增 `Position Rating (20d/60d)`；`parse_rating` 跳过这些标签，
+  旧 22 例边界矩阵行为不变。
+- 评估新增 Position horizon views：20d 与 60d 各自按本窗口评分，5d 只做
+  诊断；不选单一主窗口，避免事后按结果择窗口。
+- `decision_char_limit` 3000 → 4000，避免双 horizon + 双 thesis 被截断。
+- 记忆/绩效仍按旧单评级结算；双 horizon 结算留待 Phase 3。
+
 ## [0.5.25] — 2026-12-12
 
 ### 评估：partial 标记、预算保险丝、并发与输出预算
