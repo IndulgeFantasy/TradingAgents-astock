@@ -8,6 +8,31 @@ from langchain_core.tools import tool
 from tradingagents.dataflows.interface import route_to_vendor
 
 
+def wilder_rsi(values, sessions: int = 14) -> float | None:
+    """Wilder RSI, matching stockstats' ``smma`` used by ``get_indicators``.
+
+    ``get_indicators`` delegates to stockstats, whose RSI uses an
+    exponentially smoothed average (``alpha=1/window``).  A simple
+    ``rolling(14).mean()`` is Cutler's RSI and can differ by tens of points
+    after a trend reversal, so both tools must use this same definition.
+    """
+    if len(values) <= sessions:
+        return None
+    delta = values.diff()
+    gain = delta.clip(lower=0).ewm(
+        alpha=1.0 / sessions, adjust=True, min_periods=0
+    ).mean()
+    loss = (-delta.clip(upper=0)).ewm(
+        alpha=1.0 / sessions, adjust=True, min_periods=0
+    ).mean()
+    last_gain = float(gain.iloc[-1])
+    last_loss = float(loss.iloc[-1])
+    if not last_loss:
+        return 100.0 if last_gain > 0 else 50.0
+    rs = last_gain / last_loss
+    return 100.0 - 100.0 / (1.0 + rs)
+
+
 @tool
 def get_benchmark_context(
     symbol: Annotated[
@@ -81,17 +106,7 @@ def get_benchmark_context(
         return float(merged[column].iloc[-sessions:].mean())
 
     def _rsi(column: str, sessions: int = 14) -> float | None:
-        if len(merged) <= sessions:
-            return None
-        delta = merged[column].diff()
-        gain = delta.clip(lower=0).rolling(sessions).mean()
-        loss = (-delta.clip(upper=0)).rolling(sessions).mean()
-        last_gain = float(gain.iloc[-1])
-        last_loss = float(loss.iloc[-1])
-        if not last_loss:
-            return 100.0 if last_gain > 0 else 50.0
-        rs = last_gain / last_loss
-        return 100.0 - 100.0 / (1.0 + rs)
+        return wilder_rsi(merged[column], sessions)
 
     def _pct(value: float | None) -> str:
         return "N/A" if value is None else f"{value:+.2%}"

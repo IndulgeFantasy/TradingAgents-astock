@@ -4,8 +4,13 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pandas as pd
+import pytest
+from stockstats import wrap
+
 from tradingagents.agents.utils.technical_indicators_tools import (
     get_benchmark_context,
+    wilder_rsi,
 )
 from tradingagents.dataflows.qfq_daily import QfqSeries
 
@@ -72,3 +77,23 @@ def test_benchmark_context_fails_closed_without_index(monkeypatch):
 
     assert "不可用" in text
     assert "不要用当前指数快照替代" in text
+
+
+def test_wilder_rsi_matches_stockstats_and_differs_from_simple_rsi():
+    # 260 bars up, then 14 bars down and one small bounce: Wilder keeps
+    # earlier gains in its smoothed average, while a simple 14-day average
+    # collapses toward zero.
+    closes = [100.0 + i * 0.2 for i in range(260)]
+    closes += [closes[-1] - i * 0.8 for i in range(1, 15)]
+    closes.append(closes[-1] + 0.8)
+    values = pd.Series(closes)
+
+    expected = float(wrap(pd.DataFrame({"close": values}))["rsi"].iloc[-1])
+    actual = wilder_rsi(values)
+    assert actual == pytest.approx(expected, abs=1e-9)
+
+    delta = values.diff()
+    gain = delta.clip(lower=0).rolling(14).mean().iloc[-1]
+    loss = (-delta.clip(upper=0)).rolling(14).mean().iloc[-1]
+    simple = 100.0 - 100.0 / (1.0 + gain / loss)
+    assert actual > simple + 5.0

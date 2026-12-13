@@ -24,6 +24,9 @@ Breaking changes within the 0.x line are called out explicitly.
   两条 pending；结构化记忆按 horizon 记录 outcome，结算同时跑 20d/60d；
   `performance` 新增 `by_horizon` 分组。旧记录无 horizon 归入 `legacy`，
   不硬拆。
+- `get_benchmark_context` 的 RSI14 改为 Wilder/SMMA，与 `get_indicators`
+  的 stockstats 口径一致；修复 600050 上 17.4 vs 34.06 的假冲突。
+  新增回归测试锁定两者一致。
 
 ## [0.5.25] — 2026-12-12
 

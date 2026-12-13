@@ -194,6 +194,11 @@ per-run 工具结果 memo 在 `dataflows/run_memo.py`，只缓存一次 run 内�
 `(run_id, tool, args)` 的成功结果，`prepare_graph_run` 开始和 `finalize/close` 清理，
 不会跨 run 复用实盘数据。
 
+⚠️ RSI14 口径：`get_indicators` 用 stockstats 的 Wilder/SMMA；`get_benchmark_context`
+必须复用 `technical_indicators_tools.wilder_rsi`，不能用 `rolling(14).mean()`
+（那是 Cutler RSI）。2026-12 曾在 600050 上出现 17.4 vs 34.06 的假冲突，
+模型被迫在报告里解释“口径不一”。
+
 数据复用缓存（v0.5.24）：
 - `_tencent_quote` 有 30 秒进程内 TTL（`TRADINGAGENTS_QUOTE_TTL` 可调），同一 run
   的 fundamentals/valuation/profit_forecast 不再重复请求腾讯；
