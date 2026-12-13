@@ -39,7 +39,17 @@ def _parse_quarterly(text: str, status: str) -> dict[str, Any]:
         if value is None:
             states.append(_state(label, "missing", "季频概览未返回该指标", True))
         elif _is_missing(value) or value.strip().upper() == "N/A":
-            states.append(_state(label, "missing", "该期指标为空", True))
+            if label == "毛利率":
+                states.append(
+                    _state(
+                        label,
+                        "empty",
+                        "毛利率为空（金融业通常不适用；非金融业需核对）",
+                        False,
+                    )
+                )
+            else:
+                states.append(_state(label, "missing", "该期指标为空", True))
 
     if "历史分析已略去：该说明来自当前快照" in text:
         states.append(

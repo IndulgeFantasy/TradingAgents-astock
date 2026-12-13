@@ -54,6 +54,58 @@ def test_kline_parses_missing_cells_and_historical_snapshot():
     assert states["涨停价/跌停价/最新价"]["retryable"] is False
 
 
+TENCENT_KLINE = """# 完整K线数据 601318 (腾讯qfq) | 截至 2026-08-24 近3日 | 3条
+
+# 分析日: 2026-08-24 | 仅使用该日及之前的K线
+# 历史分析：已略去当前涨跌停价/最新价快照，请勿当作分析日事实
+# 字段说明: 换手率(turnover)判断筹码活跃度(>5%活跃,<1%低迷)
+日均换手率: N/A（源未提供）
+⚠️ Tencent qfq fallback; turnover/limit prices are unavailable.
+
+  日期         收盘       涨跌幅     换手率   成交量(手)
+  -------------------------------------------------------
+  2026-08-20   53.00      +0.50%    N/A      12000
+  2026-08-21   53.50      +0.94%    N/A      12100
+  2026-08-24   53.94      +0.82%    N/A      12345
+"""
+
+
+def test_tencent_fallback_turnover_is_empty_not_retryable_missing():
+    parsed = field_parsers.parse_tool_fields(
+        "get_stock_kline_full", TENCENT_KLINE
+    )
+    states = _fields(parsed)
+    assert states["换手率"]["state"] == "empty"
+    assert states["换手率"]["retryable"] is False
+    assert states["涨停价/跌停价/最新价"]["state"] == "empty"
+
+
+QUARTERLY_INSURER = """# 财务综合数据 601318 (同花顺F10)
+# 分析日: 2026-08-24 | 仅保留法定披露截止日早于该日的报告期（保守截断）
+
+## 分析日可见的最新一期概览 (2026Q1)
+最新净利润同比: -7.38%
+最新营收同比: -6.18%
+最新扣非净利同比: -20.98%
+最新ROE: 2.50%
+最新毛利率: N/A
+最新净利率: 15.23%
+最新负债率: 89.88%
+最新每股收益: 1.43
+最新经营现金流/净利润: 5.06
+"""
+
+
+def test_quarterly_gross_margin_na_is_empty_not_retryable_missing():
+    parsed = field_parsers.parse_tool_fields(
+        "get_financial_quarterly", QUARTERLY_INSURER
+    )
+    states = _fields(parsed)
+    assert states["毛利率"]["state"] == "empty"
+    assert states["毛利率"]["retryable"] is False
+    assert "ROE" not in states
+
+
 def test_kline_failure_marks_all_core_fields_retryable():
     parsed = field_parsers.parse_tool_fields(
         "get_stock_kline_full", "[K线增强] 获取异常: timeout"
@@ -105,6 +157,32 @@ def test_sina_statement_accepts_report_day_header():
     assert parsed["as_of"] == "2026-09-30"
     # Both required cash-flow lines are present with values, so no retry task.
     assert _fields(parsed) == {}
+
+
+def test_dedicated_parser_does_not_treat_blank_second_cell_as_missing_date():
+    from tradingagents.dataflows import evidence
+
+    text = (
+        "# 限售解禁日历 | 600050 | 2026-12-13\n"
+        "## 个股解禁记录 (共 2 批)\n"
+        "解禁时间 | 类型 | 解禁数量 | 占比\n"
+        "2026-04-02 | | | 0.00721458771\n"
+        "2024-11-18 | | | 0.010053925425\n"
+        "未来 120 天无待解禁。\n"
+    )
+    metadata = evidence.parse_metadata(text, tool_name="get_lockup_expiry")
+    fields = {state["field"] for state in metadata["field_states"]}
+    assert "2026-04-02" not in fields
+    assert "2024-11-18" not in fields
+    assert "未来待解禁" in fields
+
+
+def test_explicit_missing_marker_survives_dedicated_parser():
+    from tradingagents.dataflows import evidence
+
+    text = SINA_CASHFLOW_REPORT_DAY + "\n[数据缺失: 经营现金流]\n"
+    metadata = evidence.parse_metadata(text, tool_name="get_cashflow")
+    assert "经营现金流" in metadata["missing_items"]
 
 
 PLAYWRIGHT_CASHFLOW = """# Cash Flow for 600519 (A-stock)

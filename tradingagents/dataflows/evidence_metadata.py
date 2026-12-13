@@ -56,7 +56,9 @@ def _is_missing_value(value: Any) -> bool:
     return text in _MISSING_VALUES or text.startswith("数据缺失")
 
 
-def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
+def _field_states_from_text(
+    text: str, *, status: str, include_tables: bool = True
+) -> list[dict[str, Any]]:
     """Extract field-level missing states from explicit markers and tables."""
     states: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -77,6 +79,9 @@ def _field_states_from_text(text: str, *, status: str) -> list[dict[str, Any]]:
 
     for item in EXPLICIT_MISSING_RE.findall(text):
         add(item, "tool reported a missing value")
+
+    if not include_tables:
+        return states
 
     for line in text.splitlines():
         if "|" in line and not _TABLE_SEPARATOR_RE.match(line):
@@ -118,8 +123,14 @@ def parse_metadata(
     source_match = _SOURCE_RE.search(text)
     as_of_match = _AS_OF_RE.search(text)
     revision_match = _REVISION_RE.search(text[:2000])
-    generic_states = _field_states_from_text(text, status=status)
     dedicated = parse_tool_fields(tool_name, text, status=status)
+    # A dedicated parser owns field-level diagnosis for its tool.  The generic
+    # table scanner is only a fallback: it treats a blank second cell as the
+    # first cell's missing value, which mislabels e.g. lockup dates when the
+    # type/quantity columns are empty but the ratio is present.
+    generic_states = _field_states_from_text(
+        text, status=status, include_tables=not dedicated
+    )
     field_states = _merge_field_states(
         dedicated.get("field_states", []), generic_states
     )

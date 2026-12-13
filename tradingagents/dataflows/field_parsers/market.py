@@ -44,14 +44,29 @@ def _parse_kline(text: str, status: str) -> dict[str, Any]:
         )
 
     columns = ("收盘价", "涨跌幅", "换手率", "成交量")
+    tencent_fallback = (
+        "tencent" in text.lower()
+        or "腾讯" in text
+        or "源未提供" in text
+    )
     for index, field in enumerate(columns, start=1):
         missing_dates = [row[0] for row in rows if _is_missing(row[index])]
         if not missing_dates:
             continue
         if len(missing_dates) == len(rows):
-            states.append(
-                _state(field, "missing", f"{len(missing_dates)} 个交易日均为空", True)
-            )
+            if field == "换手率" and tencent_fallback:
+                states.append(
+                    _state(
+                        field,
+                        "empty",
+                        "腾讯 qfq 兜底不提供换手率（源限制，非取数失败）",
+                        False,
+                    )
+                )
+            else:
+                states.append(
+                    _state(field, "missing", f"{len(missing_dates)} 个交易日均为空", True)
+                )
         else:
             states.append(
                 _state(
@@ -75,7 +90,17 @@ def _parse_kline(text: str, status: str) -> dict[str, Any]:
     else:
         for field in ("涨停价", "跌停价"):
             if f"{field}:" not in text:
-                states.append(_state(field, "missing", "接口未返回该价位", True))
+                if tencent_fallback:
+                    states.append(
+                        _state(
+                            field,
+                            "empty",
+                            "腾讯 qfq 兜底不提供涨跌停价（源限制，非取数失败）",
+                            False,
+                        )
+                    )
+                else:
+                    states.append(_state(field, "missing", "接口未返回该价位", True))
 
     return _result(
         source="东财 push2his",

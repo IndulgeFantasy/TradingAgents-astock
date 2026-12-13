@@ -204,6 +204,11 @@ per-run 工具结果 memo 在 `dataflows/run_memo.py`，只缓存一次 run 内�
 东财 push2ex 涨停池是短键 `c/n/p/hybk`（不是 `code/name/price/hy`），
 读错会让代码/名称/价格/行业全空。
 
+⚠️ 假缺失约定：有专用解析器的工具，`evidence_metadata` 不再跑通用表格扫描
+（通用扫描把“第二列为空”当成第一列缺失，解禁表类型/数量空白会误报日期）。
+腾讯 qfq 兜底不提供换手率/涨跌停价、金融业毛利率 N/A，都应标 `empty`
+且 `retryable=False`，不要生成重试任务。
+
 数据复用缓存（v0.5.24）：
 - `_tencent_quote` 有 30 秒进程内 TTL（`TRADINGAGENTS_QUOTE_TTL` 可调），同一 run
   的 fundamentals/valuation/profit_forecast 不再重复请求腾讯；
