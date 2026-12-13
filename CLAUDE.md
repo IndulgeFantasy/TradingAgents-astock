@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.10
-- **当前版本**: 0.5.27（2026-12-13）
+- **当前版本**: 0.5.28（2026-12-13）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -169,13 +169,17 @@ playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
   PE/PB/市值或一致预期。
 - 新增此类工具必须沿用同一契约；能截断就截断，不能截断就告警并略去，不能收了 `curr_date` 不用。
 
-F10 全量动态指标（v0.5.27）：`get_f10_metrics(code, curr_date, query)` 走
-`playwright_service/server.py` 的 `fetch_f10_snapshot`：在 finance.html 的财务表格
-控件内动态枚举 tab/子 tab（**不按 tab 名称白名单**），抓取所有可见 table 与同域
-XHR；冻结首列的“指标名 / 报告期 / 数值”分表按 group 结构化合并。EV/NBV、银行专项
-等固定 29 指标之外的字段必须先用它查，`query` 留空列目录；历史分析同样按
-`_statement_deadline` 保守截断。⚠️ 不要退回到 `tables[i]` 或 tab 名称匹配，也不要
-因为 `get_financial_quarterly` 没返回就断言指标不存在。
+F10 全量动态指标（v0.5.28）：`get_f10_metrics(code, curr_date, query, page)` 走
+`playwright_service/server.py` 的 `fetch_f10_snapshot`。`page` 只选择页面入口：
+`finance` / `operate` / `worth` / `holder` / `company` / `event` / `position` /
+`news` / `concept`；`all` 由工具并发抓取全部页面。页面内部仍**动态枚举** tab/子 tab
+（**不按 tab 名称白名单**），抓取所有可见 table 与同域 XHR；冻结首列的“指标名 /
+报告期 / 数值”分表按 group 结构化合并，嵌套父表（>30 列或 >80 行）会被丢弃，避免
+把扁平布局表当成指标。历史分析按 `_statement_deadline` 保守截断；无报告期/日期的
+当前快照指标在历史日期直接略去。查询先匹配 indicator label，再按页回退到 tab 名称。
+⚠️ 不要退回到 `tables[i]` 或 tab 名称匹配，也不要因为 `get_financial_quarterly`
+没返回就断言指标不存在；`worth`/`holder` 等页面的结构化数据优先用
+`get_profit_forecast` / `get_stock_holder` 等专用工具。
 
 估值倍数闸门（v0.5.27）：`set_valuation_framework` 的 `P_EV` 仅允许 `insurer`，且
 必须传 `ev_available=true` + `ev_period`（来自 `get_f10_metrics`）；未确认 EV 或 EV

@@ -33,8 +33,43 @@ from tradingagents.dataflows.news_time import (
 
 logger = logging.getLogger(__name__)
 
-_F10_SNAPSHOT_CACHE: dict[str, tuple[str, dict]] = {}
+_F10_SNAPSHOT_CACHE: dict[tuple[str, str], tuple[str, dict]] = {}
 _F10_SNAPSHOT_LOCK = threading.Lock()
+_F10_SNAPSHOT_PAGES = (
+    "finance",
+    "operate",
+    "worth",
+    "holder",
+    "company",
+    "event",
+    "position",
+    "news",
+    "concept",
+)
+_F10_PAGE_ALIASES = {
+    "财务": "finance",
+    "财务分析": "finance",
+    "经营": "operate",
+    "经营分析": "operate",
+    "估值": "worth",
+    "盈利预测": "worth",
+    "业绩预测": "worth",
+    "研报": "worth",
+    "股东": "holder",
+    "股东研究": "holder",
+    "公司": "company",
+    "公司资料": "company",
+    "大事": "event",
+    "公司大事": "event",
+    "事件": "event",
+    "持仓": "position",
+    "主力持仓": "position",
+    "新闻": "news",
+    "资讯": "news",
+    "公告": "news",
+    "概念": "concept",
+    "概念题材": "concept",
+}
 _F10_QUERY_ALIASES = {
     "ev": ("内含价值",),
     "nbv": ("新业务价值",),
@@ -1682,10 +1717,15 @@ def _f10_period_end(value: str) -> str | None:
             ).isoformat()
         except ValueError:
             return None
-    # Annual views label columns with a bare year, e.g. 2025.
+    # Annual views label columns with a bare year, e.g. 2025.  Restrict to a
+    # plausible range so chart axis numbers such as 1500/1058 are not treated
+    # as report periods.
     year_match = re.fullmatch(r"(\d{4})", text)
     if year_match:
-        return date(int(year_match.group(1)), 12, 31).isoformat()
+        year = int(year_match.group(1))
+        if 1990 <= year <= date.today().year + 5:
+            return date(year, 12, 31).isoformat()
+        return None
     return _period_end(text)
 
 
@@ -1787,18 +1827,51 @@ def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
     return out
 
 
-def _f10_snapshot(code: str) -> dict:
-    key = str(code or "").strip().upper()
+def _resolve_f10_pages(page: str) -> list[str]:
+    raw = str(page or "finance").strip().lower()
+    raw = _F10_PAGE_ALIASES.get(raw, raw)
+    if raw in {"all", "*", "全部", "所有"}:
+        return list(_F10_SNAPSHOT_PAGES)
+    return [raw]
+
+
+def _f10_snapshot(code: str, page: str = "finance") -> dict:
+    page_key = str(page or "finance").strip().lower()
+    key = (str(code or "").strip().upper(), page_key)
     day = date.today().isoformat()
     with _F10_SNAPSHOT_LOCK:
         cached = _F10_SNAPSHOT_CACHE.get(key)
         if cached and cached[0] == day:
             return cached[1]
-    result = _get_client().f10_snapshot(key)
+    result = _get_client().f10_snapshot(key[0], page_key)
     if isinstance(result, dict) and result.get("success"):
         with _F10_SNAPSHOT_LOCK:
             _F10_SNAPSHOT_CACHE[key] = (day, result)
     return result if isinstance(result, dict) else {"success": False, "error": "empty snapshot"}
+
+
+def _f10_snapshots(code: str, pages: list[str]) -> dict[str, dict]:
+    """Fetch one or more F10 pages; ``all`` fans out with a small thread pool."""
+    if len(pages) == 1:
+        return {pages[0]: _f10_snapshot(code, pages[0])}
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    results: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=min(3, len(pages))) as pool:
+        futures = {
+            pool.submit(_f10_snapshot, code, page): page for page in pages
+        }
+        for future in as_completed(futures):
+            page = futures[future]
+            try:
+                results[page] = future.result()
+            except Exception as exc:  # noqa: BLE001 - per-page failures stay readable
+                results[page] = {
+                    "success": False,
+                    "page": page,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+    return results
 
 
 def _f10_merge_group(tables: list[list[list[str]]]) -> list[dict]:
@@ -1876,51 +1949,87 @@ def _f10_merge_group(tables: list[list[list[str]]]) -> list[dict]:
     return out
 
 
+def _f10_short_caption(value) -> str:
+    raw = " ".join(str(value or "").split())
+    if not raw or raw in {"科目", "年度", "指标", "项目", "数值", "报告期", "日期"}:
+        return ""
+    if any(token in raw for token in ("科目\\年度", "科目/年度", "指标\\日期", "指标/日期")):
+        return ""
+    unit = ""
+    if "单位：" in raw:
+        unit = raw.split("单位：", 1)[1].split(" ", 1)[0].strip()
+    text = raw
+    for separator in ("汇总--", "汇总—", "--"):
+        if separator in text:
+            text = text.split(separator)[-1]
+            break
+    text = text[-48:]
+    return f"单位：{unit} {text}".strip() if unit else text
+
+
 def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
     metrics: list[dict] = []
-    by_label: dict[str, int] = {}
-    groups: dict[tuple[str, str], list[list[list[str]]]] = {}
+    by_key: dict[tuple[str, str], int] = {}
+    page = str(snapshot.get("page") or "")
+    groups: dict[tuple[str, str], list[dict]] = {}
     for tab in snapshot.get("tabs") or []:
-        tab_label = str(tab.get("label") or "")
+        tab_label = " ".join(str(tab.get("label") or "").split())
         group = str(tab.get("group") or "")
-        groups.setdefault((tab_label, group), []).append(tab.get("rows") or [])
+        groups.setdefault((tab_label, group), []).append(tab)
 
-    for (tab_label, group), tables in groups.items():
-        rows: list[dict] = []
-        if group and len(tables) >= 2:
-            rows = _f10_merge_group(tables)
-        if not rows:
-            for table in tables:
-                rows.extend(_f10_rows_from_table(table))
-        for row in rows:
-            label = row["label"]
-            dated = sum(
-                1 for period in row["values"] if _f10_period_end(period)
+    def add_metric(tab_label: str, caption: str, row: dict) -> None:
+        label = " ".join(str(row["label"]).split())
+        caption = _f10_short_caption(caption)
+        dated = sum(1 for period in row["values"] if _f10_period_end(period))
+        key = (label, caption)
+        existing = by_key.get(key)
+        if existing is not None:
+            # Same indicator captured in both the report-period and the annual
+            # view: keep the report-period (date-keyed) variant.
+            current = metrics[existing]
+            current_dated = sum(
+                1 for period in current["values"] if _f10_period_end(period)
             )
-            existing = by_label.get(label)
-            if existing is not None:
-                # Same indicator captured in both the report-period and the
-                # annual view: keep the report-period (date-keyed) variant.
-                current = metrics[existing]
-                current_dated = sum(
-                    1 for period in current["values"] if _f10_period_end(period)
-                )
-                if dated <= current_dated:
-                    continue
-                metrics[existing] = {
-                    "tab": tab_label,
-                    "label": label,
-                    "values": row["values"],
-                }
-                continue
-            by_label[label] = len(metrics)
-            metrics.append(
-                {
-                    "tab": tab_label,
-                    "label": label,
-                    "values": row["values"],
-                }
-            )
+            if dated <= current_dated:
+                return
+            metrics[existing] = {
+                "page": page,
+                "tab": tab_label,
+                "caption": caption,
+                "label": label,
+                "values": row["values"],
+            }
+            return
+        by_key[key] = len(metrics)
+        metrics.append(
+            {
+                "page": page,
+                "tab": tab_label,
+                "caption": caption,
+                "label": label,
+                "values": row["values"],
+            }
+        )
+
+    for (tab_label, group), entries in groups.items():
+        tables = [entry.get("rows") or [] for entry in entries]
+        group_caption = next(
+            (
+                _f10_short_caption(entry.get("caption"))
+                for entry in entries
+                if str(entry.get("caption") or "").strip()
+            ),
+            "",
+        )
+        merged = _f10_merge_group(tables) if group and len(tables) >= 2 else []
+        if merged:
+            for row in merged:
+                add_metric(tab_label, group_caption, row)
+            continue
+        for entry, table in zip(entries, tables):
+            caption = str(entry.get("caption") or "") or group_caption
+            for row in _f10_rows_from_table(table):
+                add_metric(tab_label, caption, row)
     return metrics
 
 
@@ -1945,12 +2054,17 @@ def get_f10_metrics(
         str,
         "指标关键词，多个用 | 分隔，例如 内含价值|NBV|EV；留空则列出所有 tab 和指标名",
     ] = "",
+    page: Annotated[
+        str,
+        "F10 页面: finance/operate/worth/holder/company/event/position/news/concept/all；"
+        "默认 finance；all 并发搜索所有页面（首次较慢）",
+    ] = "finance",
 ) -> str:
-    """动态查询同花顺 F10 finance.html 的所有 tab / 指标。
+    """动态查询同花顺 F10 指定页面的所有 tab / 指标。
 
-    不依赖 tab 名称或指标白名单：服务端遍历所有可点击 tab，抓取全部表格
-    与 XHR；这里按关键词在所有 label 中搜索。适用于 EV/NBV、保险专项指标、
-    银行专项指标、以及未来新增的任意专项表。query 留空可列出全部 tab 和指标名。
+    page 只选择页面入口（财务/经营/盈利预测/股东/公司资料/公司大事/主力持仓/
+    资讯/概念）；页面内部 tab 仍动态发现，不依赖 tab 名称或表下标。page='all'
+    会并发抓取所有页面，适合跨页搜索未知指标。query 留空可列出全部 tab 和指标名。
     """
     code = str(code or "").strip()
     if not re.fullmatch(r"\d{6}", code):
@@ -1960,107 +2074,206 @@ def get_f10_metrics(
     cutoff = _parse_ymd(curr_date)
     if cutoff is None:
         return f"[F10指标] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd。"
-
-    try:
-        snapshot = _f10_snapshot(code)
-    except Exception as exc:  # noqa: BLE001 - tool must fail readable
-        return f"[F10指标] {code}: 快照获取异常: {type(exc).__name__}: {exc}"
-    if not snapshot.get("success"):
-        return f"[F10指标] {code}: {snapshot.get('error', 'F10 快照不可用')}"
-
-    metrics = _f10_snapshot_metrics(snapshot)
-    if not metrics:
+    pages = _resolve_f10_pages(page)
+    unknown = [item for item in pages if item not in _F10_SNAPSHOT_PAGES]
+    if unknown:
         return (
-            f"[F10指标] {code}: 未从 F10 快照中解析出任何指标表格；"
-            "不要编造指标值。"
+            f"[F10指标] 未知页面 {page!r}；可选 "
+            f"{', '.join(_F10_SNAPSHOT_PAGES)}，或 all。"
         )
 
-    # Point-in-time: keep only periods whose statutory deadline is before the
-    # analysis date.  F10 has no per-row announcement date, so this is the
-    # conservative choice used by get_financial_quarterly.
+    try:
+        fetched_snapshots = _f10_snapshots(code, pages)
+    except Exception as exc:  # noqa: BLE001 - tool must fail readable
+        return f"[F10指标] {code}: 快照获取异常: {type(exc).__name__}: {exc}"
+    snapshots = {
+        item: fetched_snapshots[item]
+        for item in pages
+        if item in fetched_snapshots
+    }
+    failed = {
+        item: str(snapshot.get("error") or "")
+        for item, snapshot in snapshots.items()
+        if not snapshot.get("success")
+    }
+    if snapshots and len(failed) == len(snapshots):
+        return f"[F10指标] {code}: " + "; ".join(
+            f"{item}: {error}" for item, error in failed.items()
+        )
+
+    metrics: list[dict] = []
+    for page_key, snapshot in snapshots.items():
+        if not snapshot.get("success"):
+            continue
+        for metric in _f10_snapshot_metrics(snapshot):
+            metric["page"] = page_key
+            metrics.append(metric)
+    if not metrics:
+        return (
+            f"[F10指标] {code}: 未从 F10 页面（{', '.join(pages)}）解析出任何"
+            "指标表格；不要编造指标值。"
+        )
+
+    historical = str(curr_date)[:10] < date.today().isoformat()
+    # Point-in-time: period-keyed values use the statutory disclosure deadline
+    # (F10 has no per-row announcement date).  Undated current-snapshot metrics
+    # are only valid for a current-date analysis; for historical runs they are
+    # omitted rather than passed off as analysis-date facts.
     filtered: list[dict] = []
+    dropped_current = 0
     for metric in metrics:
         values = {}
         for period, raw in metric["values"].items():
             if period:
-                end = _f10_period_end(period)
-                deadline = _statement_deadline(end) if end else None
-                if deadline is None or deadline >= cutoff:
-                    continue
+                if historical:
+                    end = _f10_period_end(period)
+                    deadline = _statement_deadline(end) if end else None
+                    if deadline is None or deadline >= cutoff:
+                        continue
+            elif historical:
+                dropped_current += 1
+                continue
             if _f10_value_present(raw):
                 values[period] = raw
         if values:
             filtered.append({**metric, "values": values})
 
+    fetched_at = sorted(
+        {
+            str(snapshot.get("fetched_at") or "")
+            for snapshot in snapshots.values()
+            if snapshot.get("success")
+        }
+    )
+    tab_count = sum(
+        len(snapshot.get("tabs") or [])
+        for snapshot in snapshots.values()
+        if snapshot.get("success")
+    )
     lines = [
         f"# F10 指标查询 | {code} | 分析日 {str(curr_date)[:10]}",
-        f"# 数据源: 同花顺 F10 finance.html 全量快照 | {snapshot.get('fetched_at', '')}",
-        f"# 快照 tab 数: {len(snapshot.get('tabs') or [])} | 解析指标数: {len(metrics)}",
+        f"# 页面: {', '.join(pages)}",
+        f"# 数据源: 同花顺 F10 全量快照 | "
+        f"{fetched_at[0] if fetched_at else ''}"
+        + (f" ~ {fetched_at[-1]}" if len(fetched_at) > 1 else ""),
+        f"# 快照 tab 数: {tab_count} | 解析指标数: {len(metrics)}",
     ]
-    if str(curr_date)[:10] < date.today().isoformat():
+    if failed:
+        lines.append(
+            "# 部分页面抓取失败: "
+            + "; ".join(f"{item}: {error}" for item, error in failed.items())
+        )
+    if historical:
         lines.append(
             "# 历史分析：报告期按法定披露截止日保守截断（中报 8/31、年报 4/30），"
-            "不包含分析日之后才披露的数据。"
+            "不包含分析日之后才披露的数据；无报告期/日期的当前快照指标已略去。"
         )
+        if dropped_current:
+            lines.append(f"# 已略去 {dropped_current} 个无日期当前快照值")
+    if not filtered:
+        lines.append("")
+        if historical:
+            lines.append(
+                f"> 历史分析 {str(curr_date)[:10]}：这些页面没有分析日之前已披露的"
+                "报告期指标；无日期的当前快照已按 point-in-time 契约略去。"
+            )
+        else:
+            lines.append("> 未解析出任何指标表格；不要编造指标值。")
+        return "\n".join(lines)
+
     keywords = [
         item
         for item in re.split(r"[|,，\s]+", str(query or ""))
         if item.strip()
     ]
 
-    by_tab: dict[str, list[str]] = {}
+    by_page: dict[str, dict[str, list[str]]] = {}
     for metric in filtered:
-        bucket = by_tab.setdefault(metric["tab"] or "默认", [])
+        tabs = by_page.setdefault(metric.get("page") or "", {})
+        bucket = tabs.setdefault(metric["tab"] or "默认", [])
         if metric["label"] not in bucket:
             bucket.append(metric["label"])
 
     if not keywords:
         lines.append("")
-        lines.append("## 可用 tab / 指标")
-        for tab, labels in list(by_tab.items())[:12]:
-            lines.append(f"### {tab or '默认'}")
-            lines.append("  " + " | ".join(labels[:60]))
-            if len(labels) > 60:
-                lines.append(f"  ... 其余 {len(labels) - 60} 项请用 query 关键词查")
+        lines.append("## 可用页面 / tab / 指标")
+        multi = len(by_page) > 1
+        label_cap = 12 if multi else 60
+        tab_cap = 6 if multi else 12
+        for page_key, tabs in by_page.items():
+            if multi:
+                lines.append(f"### 页面: {page_key}")
+            for tab, labels in list(tabs.items())[:tab_cap]:
+                prefix = f"- {tab or '默认'}" if multi else f"### {tab or '默认'}"
+                lines.append(prefix + ": " + " | ".join(labels[:label_cap]))
+                if len(labels) > label_cap:
+                    lines.append(
+                        f"  ... 其余 {len(labels) - label_cap} 项请用 query 关键词查"
+                    )
         return "\n".join(lines)
 
-    matches = [
+    label_matches = [
         metric
         for metric in filtered
         if any(
             _f10_keyword_matches(
-                keyword, f"{metric.get('tab', '')} {metric.get('label', '')}"
+                keyword,
+                f"{metric.get('label', '')} {metric.get('caption', '')}",
             )
             for keyword in keywords
         )
     ]
+    label_pages = {metric.get("page") for metric in label_matches}
+    # For pages with no label hit, fall back to the tab/section name, so a
+    # query such as "股东人数" on holder returns the section's key rows.  Keep
+    # this fallback small to avoid one broad tab flooding a multi-page query.
+    tab_matches: list[dict] = []
+    for page_key, _tabs in by_page.items():
+        if page_key in label_pages:
+            continue
+        page_hits = [
+            metric
+            for metric in filtered
+            if metric.get("page") == page_key
+            and any(
+                _f10_keyword_matches(keyword, metric.get("tab", ""))
+                for keyword in keywords
+            )
+        ]
+        tab_matches.extend(page_hits[:8])
+    matches = label_matches + tab_matches
     if not matches:
         # Fallback: raw XHR bodies may contain metrics not rendered as tables.
         snippets = []
-        for response in snapshot.get("responses") or []:
-            body = str(response.get("body") or "")
-            for keyword in keywords:
-                if _f10_keyword_matches(keyword, body):
-                    lowered = body.lower()
-                    needles = (keyword.lower(),) + tuple(
-                        alias for alias in _F10_QUERY_ALIASES.get(
-                            keyword.lower(), ()
+        for page_key, snapshot in snapshots.items():
+            if not snapshot.get("success"):
+                continue
+            for response in snapshot.get("responses") or []:
+                body = str(response.get("body") or "")
+                for keyword in keywords:
+                    if _f10_keyword_matches(keyword, body):
+                        lowered = body.lower()
+                        needles = (keyword.lower(),) + tuple(
+                            alias for alias in _F10_QUERY_ALIASES.get(
+                                keyword.lower(), ()
+                            )
                         )
-                    )
-                    index = min(
-                        (
-                            lowered.find(needle)
-                            for needle in needles
-                            if lowered.find(needle) >= 0
-                        ),
-                        default=-1,
-                    )
-                    if index >= 0:
-                        snippets.append(
-                            f"- {response.get('url', '')}: "
-                            f"...{body[max(0, index - 80):index + 220]}..."
+                        index = min(
+                            (
+                                lowered.find(needle)
+                                for needle in needles
+                                if lowered.find(needle) >= 0
+                            ),
+                            default=-1,
                         )
-                        break
+                        if index >= 0:
+                            snippets.append(
+                                f"- [{page_key}] {response.get('url', '')}: "
+                                f"...{body[max(0, index - 80):index + 220]}..."
+                            )
+                            break
+                if len(snippets) >= 5:
+                    break
             if len(snippets) >= 5:
                 break
         lines.append("")
@@ -2069,26 +2282,40 @@ def get_f10_metrics(
             lines.append("可能相关的 XHR 片段：")
             lines.extend(snippets)
         else:
-            lines.append("可用 tab/指标（query 留空可列出全部）：")
-            for tab, labels in list(by_tab.items())[:12]:
-                lines.append(f"- {tab or '默认'}: " + " | ".join(labels[:12]))
+            lines.append("可用页面/tab/指标（query 留空可列出全部）：")
+            for page_key, tabs in list(by_page.items())[:9]:
+                lines.append(f"- 页面 {page_key}:")
+                for tab, labels in list(tabs.items())[:6]:
+                    lines.append(
+                        f"  {tab or '默认'}: " + " | ".join(labels[:12])
+                    )
         return "\n".join(lines)
 
     lines.append(f"# 查询: {query}")
+    multi = len(by_page) > 1
     for metric in matches[:20]:
         lines.append("")
-        lines.append(f"### {metric.get('tab') or '默认'} | {metric['label']}")
+        caption = str(metric.get("caption") or "")
+        tab_label = metric.get("tab") or "默认"
+        label = metric["label"]
+        if caption and caption not in tab_label and caption not in label:
+            label = f"{label} ({caption})"
+        if multi:
+            lines.append(
+                f"### {metric.get('page') or ''} | {tab_label} | {label}"
+            )
+        else:
+            lines.append(f"### {tab_label} | {label}")
         items = sorted(
             metric["values"].items(), key=lambda item: item[0], reverse=True
         )
         for period, raw in items[:8]:
             value, unit = _f10_value_parts(raw)
             label = period or "当前"
-            if value is not None:
-                if unit == "%":
-                    lines.append(f"- {label}: {raw} (= {value:g}%)")
-                else:
-                    lines.append(f"- {label}: {raw} (= {value:,.2f} 元)")
+            if value is not None and unit == "%":
+                lines.append(f"- {label}: {raw} (= {value:g}%)")
+            elif value is not None and unit:
+                lines.append(f"- {label}: {raw} (= {value:,.2f} 元)")
             else:
                 lines.append(f"- {label}: {raw}")
     if len(matches) > 20:

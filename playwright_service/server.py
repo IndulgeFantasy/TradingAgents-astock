@@ -2222,17 +2222,39 @@ async def _fetch_three_statements(page, code: str) -> dict:
         return {}
 
 
-# ── fetch_f10_snapshot: 同花顺 F10 finance.html 全量动态快照 ──
-@cached(ttl=3600)
-def fetch_f10_snapshot(code: str):
-    """Capture every tab/table/XHR on 同花顺 F10 finance.html.
+# ── fetch_f10_snapshot: 同花顺 F10 单页全量动态快照 ──
+_F10_SNAPSHOT_PAGES = {
+    "finance": "finance.html",
+    "operate": "operate.html",
+    "worth": "worth.html",
+    "holder": "holder.html",
+    "company": "company.html",
+    "event": "event.html",
+    "position": "position.html",
+    "news": "news.html",
+    "concept": "concept.html",
+}
 
-    No tab-name or indicator whitelist: discover visible clickable elements
-    inside the financial-table container, click them, and snapshot all tables
-    plus same-domain XHR/fetch responses.  The query layer searches labels at
-    runtime, so an unknown tab such as "其他专项指标" or a new EV/NBV label is
-    still captured.
+
+@cached(ttl=3600)
+def fetch_f10_snapshot(code: str, page: str = "finance"):
+    """Capture every tab/table/XHR on one 同花顺 F10 page.
+
+    ``page`` selects the entry point only (finance/operate/worth/holder/company/
+    event/position/news/concept); tab discovery inside each page stays dynamic
+    and name-agnostic.  ``all`` is handled by the caller by fanning out one
+    request per page, so the service never needs a tab whitelist.
     """
+    page_name = str(page or "finance").strip().lower()
+    slug = _F10_SNAPSHOT_PAGES.get(page_name)
+    if slug is None:
+        return {
+            "success": False,
+            "error": (
+                f"未知 F10 页面: {page!r}；可选 "
+                f"{sorted(_F10_SNAPSHOT_PAGES)}"
+            ),
+        }
     import asyncio
     try:
         from playwright.async_api import async_playwright
@@ -2242,11 +2264,11 @@ def fetch_f10_snapshot(code: str):
     async def _do_query():
         async with async_playwright() as p:
             browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
-            page = None
+            pw_page = None
             try:
                 ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
-                page = await ctx.new_page()
-                await page.set_viewport_size({"width": 1600, "height": 1000})
+                pw_page = await ctx.new_page()
+                await pw_page.set_viewport_size({"width": 1600, "height": 1000})
                 responses = []
                 response_tasks = set()
 
@@ -2269,19 +2291,21 @@ def fetch_f10_snapshot(code: str):
                     response_tasks.add(task)
                     task.add_done_callback(response_tasks.discard)
 
-                page.on("response", _on_response)
-                await page.goto(
-                    f"https://basic.10jqka.com.cn/{code}/finance.html",
+                pw_page.on("response", _on_response)
+                await pw_page.goto(
+                    f"https://basic.10jqka.com.cn/{code}/{slug}",
                     wait_until="domcontentloaded",
                     timeout=30000,
                 )
                 await _wait_for_ready(
-                    page,
-                    lambda: page.evaluate(
-                        "() => document.querySelectorAll('table').length >= 3"
+                    pw_page,
+                    lambda: pw_page.evaluate(
+                        "() => document.querySelectorAll('table').length >= 1"
+                        " || (document.body && document.body.innerText.length > 500)"
                     ),
                     timeout=15.0,
                 )
+                await pw_page.wait_for_timeout(800)
 
                 tabs = []
                 seen_tables = set()
@@ -2291,7 +2315,7 @@ def fetch_f10_snapshot(code: str):
                     # 同花顺 F10 的宽表使用冻结首列: 指标名、期间表头、数值
                     # 分别位于同一个 scroll container 下的不同 <table>。只抓
                     # 单张表会拿到没有指标名的数字，所以调用方按 group 合并。
-                    tables = await page.evaluate("""() => {
+                    tables = await pw_page.evaluate("""() => {
                         const visible = (el) => {
                             const style = getComputedStyle(el);
                             if (style.display === 'none' ||
@@ -2318,6 +2342,30 @@ def fetch_f10_snapshot(code: str):
                             }
                             return best;
                         };
+                        const captionOf = (t, rows) => {
+                            if (!rows.length) return '';
+                            const first = rows[0].join(' ');
+                            if (!first) return '';
+                            let n = t.parentElement;
+                            for (let i = 0; i < 4 && n; i++) {
+                                const text = (n.innerText || '')
+                                    .trim().replace(/\\s+/g, ' ');
+                                const idx = text.indexOf(first);
+                                if (idx > 0) {
+                                    const cap = text.slice(0, idx).trim();
+                                    if (
+                                        !cap ||
+                                        cap.length > 60 ||
+                                        (cap.match(/：/g) || []).length > 1
+                                    ) {
+                                        return '';
+                                    }
+                                    return cap;
+                                }
+                                n = n.parentElement;
+                            }
+                            return '';
+                        };
                         const out = [];
                         for (const t of document.querySelectorAll('table')) {
                             if (!visible(t)) continue;
@@ -2328,20 +2376,40 @@ def fetch_f10_snapshot(code: str):
                                         .trim().replace(/\\s+/g, ' '));
                                 if (cells.length) rows.push(cells);
                             }
+                            const max_cols = rows.reduce(
+                                (n, r) => Math.max(n, r.length), 0
+                            );
+                            // Layout/nested tables with hundreds of columns are
+                            // flattened row matrices, not indicators.  Small
+                            // parent tables (e.g. company profile) are kept.
+                            if (t.querySelector('table') &&
+                                (max_cols > 30 || rows.length > 80)) {
+                                continue;
+                            }
                             const cell_count = rows.reduce(
                                 (n, r) => n + r.length, 0
                             );
                             if (cell_count < 2) continue;
-                            out.push({rows: rows, group: groupOf(t)});
+                            out.push({
+                                rows: rows,
+                                group: groupOf(t),
+                                caption: captionOf(t, rows),
+                            });
                         }
                         return out;
                     }""")
                     for table in tables or []:
                         rows = table.get("rows") or []
                         group = str(table.get("group") or "")
-                        # Keep identical rows per (tab, group) so every tab's
-                        # frozen-label/header/value group stays complete.
-                        key = (label, group, json.dumps(rows, ensure_ascii=False))
+                        caption = str(table.get("caption") or "")
+                        # Keep identical rows per (tab, group, caption) so every
+                        # tab's frozen-label/header/value group stays complete.
+                        key = (
+                            label,
+                            group,
+                            caption,
+                            json.dumps(rows, ensure_ascii=False),
+                        )
                         if key in seen_tables:
                             continue
                         seen_tables.add(key)
@@ -2349,12 +2417,31 @@ def fetch_f10_snapshot(code: str):
                             "label": str(label or ""),
                             "depth": int(depth),
                             "group": group,
+                            "caption": caption,
                             "rows": rows,
                         })
 
                 async def table_signature():
-                    return await page.evaluate("""() => {
+                    return await pw_page.evaluate("""() => {
                         let h = 0;
+                        for (const t of document.querySelectorAll('table')) {
+                            const s = t.innerText || '';
+                            for (let i = 0; i < s.length; i++) {
+                                h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+                            }
+                        }
+                        return h;
+                    }""")
+
+                async def content_signature():
+                    # Include body text so list/div-rendered pages (news, event)
+                    # also register a change, not only <table> pages.
+                    return await pw_page.evaluate("""() => {
+                        let h = 0;
+                        const text = (document.body && document.body.innerText) || '';
+                        for (let i = 0; i < text.length; i++) {
+                            h = ((h << 5) - h + text.charCodeAt(i)) | 0;
+                        }
                         for (const t of document.querySelectorAll('table')) {
                             const s = t.innerText || '';
                             for (let i = 0; i < s.length; i++) {
@@ -2371,7 +2458,7 @@ def fetch_f10_snapshot(code: str):
                     # Inside it, any visible short javascript/#/onclick anchor
                     # in a list is a tab candidate; date pager cells are
                     # skipped.  No tab names are hardcoded.
-                    return await page.evaluate("""() => {
+                    return await pw_page.evaluate("""() => {
                         const tables = [...document.querySelectorAll('table')];
                         if (!tables.length) return [];
                         let biggest = tables[0];
@@ -2395,6 +2482,13 @@ def fetch_f10_snapshot(code: str):
                             'a,button,[role="tab"],[onclick]'
                         )) {
                             if (el.closest('table')) continue;
+                            // Top navigation / footer / section-jump chrome is
+                            // not a table tab.  Exclude it by structural
+                            // landmark (not by indicator/tab name).
+                            if (el.closest(
+                                'header,footer,.header,.nav,.topbar,'
+                                + '#header,#footer'
+                            )) continue;
                             const style = getComputedStyle(el);
                             if (style.display === 'none' ||
                                 style.visibility === 'hidden') continue;
@@ -2408,11 +2502,13 @@ def fetch_f10_snapshot(code: str):
                             const href = el.getAttribute('href') || '';
                             if (href.startsWith('http') || href.startsWith('/'))
                                 continue;
+                            // Pure hash anchors are same-page section jumps,
+                            // not table tabs.
+                            if (href === '#' || href === '###') continue;
                             const role = el.getAttribute('role') || '';
                             const onclick = el.getAttribute('onclick') || '';
                             const tab_like = role === 'tab' || onclick ||
-                                href.startsWith('javascript') ||
-                                href === '#' || href === '###' || href === '';
+                                href.startsWith('javascript') || href === '';
                             if (!tab_like) continue;
                             const list = el.closest(
                                 'ul,ol,[role="tablist"],.tab,.tabs'
@@ -2422,7 +2518,17 @@ def fetch_f10_snapshot(code: str):
                             if (!in_list && role !== 'tab') continue;
                             const cls = typeof el.className === 'string'
                                 ? el.className.trim() : '';
-                            const key = text + '|' + el.tagName + '|' + cls;
+                            const li = el.closest('li');
+                            const active = !!(
+                                li && /(^|\\s)(current|active|selected)(\\s|$)/.test(
+                                    typeof li.className === 'string'
+                                        ? li.className : ''
+                                )
+                            ) || el.getAttribute('aria-selected') === 'true';
+                            if (active) continue;
+                            // Same visible text usually means the same logical
+                            // tab rendered twice (desktop/mobile wrappers).
+                            const key = text;
                             if (seen.has(key)) continue;
                             seen.add(key);
                             el.setAttribute('data-f10-probe', String(out.length));
@@ -2437,11 +2543,13 @@ def fetch_f10_snapshot(code: str):
                         return out;
                     }""")
 
-                initial_label = await page.evaluate("""() => {
+                initial_label = await pw_page.evaluate("""() => {
                     const el = document.querySelector(
                         'li.current a, [role="tab"][aria-selected="true"], .tab.current a'
                     );
-                    return el ? (el.innerText || '').trim() : '默认';
+                    return el
+                        ? (el.innerText || '').trim().replace(/\\s+/g, ' ')
+                        : '默认';
                 }""")
                 await capture_tables(initial_label or "默认", 0)
                 visited = set()
@@ -2461,43 +2569,54 @@ def fetch_f10_snapshot(code: str):
                     if cand is None:
                         break
                     visited.add(cand.get("key"))
-                    before_url = page.url
-                    before_sig = await table_signature()
+                    before_url = pw_page.url
+                    before_sig = await content_signature()
+                    before_table_sig = await table_signature()
                     try:
-                        await page.click(
+                        await pw_page.click(
                             f'[data-f10-probe="{cand["idx"]}"]',
                             timeout=2500,
                         )
                         changed = False
+                        # XHR-rendered tabs may need a moment; networkidle returns
+                        # immediately when the click was a no-op, which keeps the
+                        # many non-tab candidates cheap.
+                        try:
+                            await pw_page.wait_for_load_state(
+                                "networkidle", timeout=2000
+                            )
+                        except Exception:
+                            pass
                         for _ in range(20):
-                            await page.wait_for_timeout(200)
-                            if await table_signature() != before_sig:
+                            await pw_page.wait_for_timeout(200)
+                            if await content_signature() != before_sig:
                                 changed = True
                                 break
-                        if page.url != before_url:
+                        if pw_page.url != before_url:
                             # A top-level navigation, not a table tab.
-                            await page.go_back(
+                            await pw_page.go_back(
                                 wait_until="domcontentloaded", timeout=15000
                             )
-                            await page.wait_for_timeout(1000)
+                            await pw_page.wait_for_timeout(1000)
                             continue
                         if not changed:
                             continue
-                        # Wait until the newly loaded tables stop changing so
-                        # label/header/value groups are captured complete and
-                        # attributed to the tab that produced them.
-                        last_sig = await table_signature()
-                        stable = 0
-                        for _ in range(16):
-                            await page.wait_for_timeout(250)
-                            current_sig = await table_signature()
-                            if current_sig == last_sig:
-                                stable += 1
-                                if stable >= 2:
-                                    break
-                            else:
-                                stable = 0
-                                last_sig = current_sig
+                        # Only table-rendered changes need to settle.  List-only
+                        # pages (news/event) capture immediately and their XHR is
+                        # already in ``responses``.
+                        if await table_signature() != before_table_sig:
+                            last_sig = await table_signature()
+                            stable = 0
+                            for _ in range(16):
+                                await pw_page.wait_for_timeout(250)
+                                current_sig = await table_signature()
+                                if current_sig == last_sig:
+                                    stable += 1
+                                    if stable >= 2:
+                                        break
+                                else:
+                                    stable = 0
+                                    last_sig = current_sig
                         await capture_tables(
                             cand.get("text") or "", cand.get("depth") or 1
                         )
@@ -2512,7 +2631,8 @@ def fetch_f10_snapshot(code: str):
                 return {
                     "success": True,
                     "code": code,
-                    "url": page.url,
+                    "page": page_name,
+                    "url": pw_page.url,
                     "tabs": tabs,
                     "responses": responses,
                     "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -2523,8 +2643,8 @@ def fetch_f10_snapshot(code: str):
                     "error": f"{type(e).__name__}: {str(e)[:300]}",
                 }
             finally:
-                if page is not None:
-                    await page.close()
+                if pw_page is not None:
+                    await pw_page.close()
 
     return asyncio.run(_do_query())
 
@@ -5335,7 +5455,7 @@ ROUTES = {
     "/api/stock-position":       ("主力持仓(同花顺F10)",    fetch_stock_position, ["code"]),
     "/api/stock-kline-full":     ("个股增强K线(东财)",      fetch_stock_kline_full, ["code"]),
     "/api/financial-quarterly":  ("财务指标(同花顺F10)",    fetch_financial_quarterly, ["code"]),
-    "/api/f10-snapshot":         ("F10全量动态快照(同花顺)", fetch_f10_snapshot, ["code"]),
+    "/api/f10-snapshot":         ("F10单页全量快照(同花顺)",  fetch_f10_snapshot, ["code"]),
     "/api/concept-blocks":       ("个股概念归属(问财)",      fetch_concept_blocks_wencai, ["code"]),
     "/api/stock-concept":        ("概念板块明细(同花顺F10)", fetch_stock_concept, ["code"]),
     "/api/stock-levels":         ("支撑位/压力位(问财)",     fetch_stock_levels, ["code"]),

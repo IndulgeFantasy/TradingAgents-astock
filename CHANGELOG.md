@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.28] — 2026-12-13
+
+### F10 Phase 2：跨页面动态快照
+
+- `fetch_f10_snapshot(code, page)` 支持 9 个 F10 页面入口：`finance` / `operate` /
+  `worth` / `holder` / `company` / `event` / `position` / `news` / `concept`。
+  页面内部仍动态枚举 tab/子 tab，不新增 tab 名称白名单。
+- `get_f10_metrics` 新增 `page` 参数（默认 `finance`，支持中文别名），`page="all"`
+  由工具并发抓取全部页面；空白 query 按页面列出可用 tab/指标。
+- 嵌套父表过滤：>30 列或 >80 行的布局表不再被当作指标表，避免 199 列扁平矩阵；
+  小尺寸父表保留（公司资料等）。初始 tab label 统一空白字符。
+- 表格标题/单位捕获：盈利预测页多张表共用同一表头时，用表格附近的标题区分
+  （如“单位：亿元 预测年报净利润”），避免 EPS 与净利润预测互相覆盖。
+- 查询先匹配指标 label，再按页回退到 tab 名称；`page="all"` 时每页 fallback 限 8 条，
+  避免一个宽 tab 淹没跨页结果。
+- 列表/div 渲染页（news/event）用正文内容签名检测切换；跳过已激活 tab 与重复文本，
+  只对真正变化的表格做稳定等待。裸 4 位数字仅在 1990–今年+5 范围内才当作年份，
+  避免把图表坐标/编号误认成报告期。
+- Point-in-time：历史日期下，无报告期/日期的当前快照指标（盈利预测、公司资料、
+  概念题材等）直接略去并提示；当前日期保留盈利预测的未来年份。报告期指标仍按
+  法定披露截止日保守截断。
+- 实测 601318：`operate` 读出主营构成/运营数据；`holder` 读出股东总户数时序；
+  `company` 读出董事长/高管信息；`page="all"` 可跨页匹配 EV、股东人数等。
+
 ## [0.5.27] — 2026-12-13
 
 ### 同花顺 F10 全量动态指标 + P/EV 数据闸门

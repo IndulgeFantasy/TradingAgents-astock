@@ -186,10 +186,15 @@ class PlaywrightClient:
         """季频财务指标(同花顺F10): 净利润同比/ROE/毛利率/负债率/EPS"""
         return self._get("/api/financial-quarterly", {"code": code})
 
-    def f10_snapshot(self, code: str, timeout: int = 150) -> dict:
-        """同花顺 F10 finance.html 全量动态快照（所有 tab/table/XHR）。"""
+    def f10_snapshot(self, code: str, page: str = "finance", timeout: int = 150) -> dict:
+        """同花顺 F10 单页全量动态快照（所有 tab/table/XHR）。
+
+        page: finance/operate/worth/holder/company/event/position/news/concept
+        """
         return self._get(
-            "/api/f10-snapshot", {"code": code}, timeout=max(self.timeout, timeout)
+            "/api/f10-snapshot",
+            {"code": code, "page": page},
+            timeout=max(self.timeout, timeout),
         )
 
     def concept_blocks(self, code: str) -> dict:
