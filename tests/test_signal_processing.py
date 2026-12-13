@@ -250,6 +250,34 @@ def test_portfolio_decision_rejects_empty_theses():
 
 
 @pytest.mark.unit
+def test_portfolio_decision_syncs_legacy_60d_fields():
+    explicit = PortfolioDecision(
+        rating=PortfolioRating.HOLD,
+        position_rating_60d=PortfolioRating.OVERWEIGHT,
+        position_action=PositionAction.HOLD,
+        position_action_60d=PositionAction.ADD,
+        absolute_thesis="absolute view",
+        relative_thesis="relative view",
+        executive_summary="exec",
+        investment_thesis="thesis",
+    )
+    assert explicit.rating == PortfolioRating.OVERWEIGHT
+    assert explicit.position_action == PositionAction.ADD
+
+    legacy = PortfolioDecision(
+        rating=PortfolioRating.UNDERWEIGHT,
+        position_action=PositionAction.TRIM,
+        absolute_thesis="absolute view",
+        relative_thesis="relative view",
+        executive_summary="exec",
+        investment_thesis="thesis",
+    )
+    assert legacy.position_rating_60d == PortfolioRating.UNDERWEIGHT
+    assert legacy.position_action_60d == PositionAction.TRIM
+    assert legacy.position_rating_20d is None
+
+
+@pytest.mark.unit
 def test_render_pm_decision_roundtrips_dual_views():
     decision = PortfolioDecision(
         rating=PortfolioRating.OVERWEIGHT,
