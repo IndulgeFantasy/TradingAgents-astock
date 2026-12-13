@@ -27,6 +27,10 @@ Breaking changes within the 0.x line are called out explicitly.
 - `get_benchmark_context` 的 RSI14 改为 Wilder/SMMA，与 `get_indicators`
   的 stockstats 口径一致；修复 600050 上 17.4 vs 34.06 的假冲突。
   新增回归测试锁定两者一致。
+- 修复新浪财报字段解析：Sina CSV 表头是 `报告日,`，解析器只认 `报告期,`，
+  导致现金流/利润表被误报“报表未返回该科目”。现在两种表头都接受。
+- 修复涨停池字段映射：东财 push2ex 返回短键 `c/n/p/hybk`，旧代码读
+  `code/name/price/hy`，导致代码/名称/价格/行业全空；现在短键优先、长键兼容。
 
 ## [0.5.25] — 2026-12-12
 

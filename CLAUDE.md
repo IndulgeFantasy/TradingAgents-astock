@@ -199,6 +199,11 @@ per-run 工具结果 memo 在 `dataflows/run_memo.py`，只缓存一次 run 内�
 （那是 Cutler RSI）。2026-12 曾在 600050 上出现 17.4 vs 34.06 的假冲突，
 模型被迫在报告里解释“口径不一”。
 
+⚠️ 新浪财报 CSV 表头是 **`报告日,`**，不是 `报告期,`；`field_parsers/statements.py`
+两种都要认。只认 `报告期,` 会把整张表当成空表，误报“报表未返回该科目”。
+东财 push2ex 涨停池是短键 `c/n/p/hybk`（不是 `code/name/price/hy`），
+读错会让代码/名称/价格/行业全空。
+
 数据复用缓存（v0.5.24）：
 - `_tencent_quote` 有 30 秒进程内 TTL（`TRADINGAGENTS_QUOTE_TTL` 可调），同一 run
   的 fundamentals/valuation/profit_forecast 不再重复请求腾讯；

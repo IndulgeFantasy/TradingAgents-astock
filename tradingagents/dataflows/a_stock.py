@@ -3433,10 +3433,14 @@ def get_astock_limit_up_pool(
         # Parse and sort by consecutive boards desc, first limit time asc
         stocks = []
         for item in pool:
+            # Eastmoney returns short keys (c/n/p/hybk); keep long-key
+            # fallbacks for older captures and tests.
             stocks.append({
-                "code": item.get("code", ""),
-                "name": item.get("name", ""),
-                "price": round(item.get("price", 0) / 1000, 2),
+                "code": item.get("c") or item.get("code", ""),
+                "name": item.get("n") or item.get("name", ""),
+                "price": round(
+                    float(item.get("p") or item.get("price") or 0) / 1000, 2
+                ),
                 "change_pct": item.get("zdp", 0),
                 "amount": item.get("amount", 0),
                 "turnover": item.get("hs", 0),
@@ -3445,7 +3449,7 @@ def get_astock_limit_up_pool(
                 "last_limit_time": str(item.get("lbt", "")).zfill(6),
                 "seal_amount": item.get("fund", 0),
                 "break_count": item.get("zbc", 0),
-                "industry": item.get("hy", ""),
+                "industry": item.get("hybk") or item.get("hy", ""),
             })
 
         stocks.sort(key=lambda x: (-x["consecutive_boards"], x["first_limit_time"]))

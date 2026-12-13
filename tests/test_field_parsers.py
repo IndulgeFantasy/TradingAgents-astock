@@ -87,6 +87,26 @@ def test_sina_statement_uses_period_and_reports_missing_column():
     assert states["负债合计"]["retryable"] is True
 
 
+SINA_CASHFLOW_REPORT_DAY = """# Cash Flow for 600050 (A-stock, quarterly)
+# Data source: sina direct HTTP (point-in-time filtered)
+# Data retrieved on: 2026-12-13 15:06:33
+
+报告日,经营活动产生的现金流量,经营活动产生的现金流量净额,现金及现金等价物净增加额
+2026-09-30,59686090074,59686090074,3964956192
+2026-06-30,33278997676,33278997676,3449331590
+"""
+
+
+def test_sina_statement_accepts_report_day_header():
+    parsed = field_parsers.parse_tool_fields(
+        "get_cashflow", SINA_CASHFLOW_REPORT_DAY
+    )
+    assert parsed["source"] == "新浪财经"
+    assert parsed["as_of"] == "2026-09-30"
+    # Both required cash-flow lines are present with values, so no retry task.
+    assert _fields(parsed) == {}
+
+
 PLAYWRIGHT_CASHFLOW = """# Cash Flow for 600519 (A-stock)
 # Data source: 同花顺F10 (playwright fallback)
 # Data retrieved on: 2026-12-09 10:00:00

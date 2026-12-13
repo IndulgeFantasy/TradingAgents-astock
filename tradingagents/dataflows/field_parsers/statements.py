@@ -30,7 +30,11 @@ def _statement_required(tool_name: str) -> tuple[str, ...]:
 
 def _parse_sina_statement(tool_name: str, text: str) -> dict[str, Any]:
     header_line = next(
-        (line for line in text.splitlines() if line.startswith("报告期,")),
+        (
+            line
+            for line in text.splitlines()
+            if line.lstrip("\ufeff").startswith(("报告期,", "报告日,"))
+        ),
         "",
     )
     if not header_line:
