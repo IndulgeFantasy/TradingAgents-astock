@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.27] — 2026-12-13
+
+### 同花顺 F10 全量动态指标 + P/EV 数据闸门
+
+- 新增 `get_f10_metrics(code, curr_date, query)`：服务端 `fetch_f10_snapshot`
+  动态遍历 `finance.html` 财务表格控件内的 tab/子 tab（不按 tab 名称或表下标
+  白名单），抓取所有可见 `<table>` 与同域 XHR；冻结首列的“指标名 / 报告期 /
+  数值”分表按结构合并。601318 可读出保险专项 `内含价值(元)`、`寿险内含价值`、
+  `一年新业务价值` 及个险/团险/银行渠道 NBV；600036 可读出 `银行专项指标`
+  （资本充足率/拨备覆盖率/不良贷款率），无需新增代码。
+- 查询按关键词搜索所有 tab 与 label，`EV` / `NBV` 自动映射到 `内含价值` /
+  `新业务价值`；`query` 留空列出全部可用 tab/指标名，避免一次性塞满 prompt。
+- 历史分析按法定披露截止日保守截断（中报 8/31、年报 4/30），不返回分析日
+  之后才披露的 EV/NBV；`暂无`/`--` 视为空值，不渲染。
+- `set_valuation_framework` 新增 `ev_available` / `ev_period`：`P_EV` 仅允许
+  `insurer`，且必须先确认分析日可见 EV；未确认或 EV 缺失时给出硬校验问题，
+  要求回退 PB/ROE 并记录 fallback 原因。保险股禁止 `EV_EBITDA` 主倍数。
+- 基本面提示词/skill/tool catalog 注册 `get_f10_metrics`。
+- 新增 `tests/test_f10_metrics.py`（未知 tab 名、冻结列合并、历史截断、
+  无匹配不误报）与 `P_EV` 校验用例。
+
 ## [0.5.26] — 2026-12-13
 
 ### 双 horizon 仓位评级（Phase 2）

@@ -70,6 +70,8 @@ def _normalize(framework: dict) -> dict:
         framework.get("g_basis") or "none"
     ).strip().upper()
     normalized["peg_applicable"] = bool(framework.get("peg_applicable"))
+    normalized["ev_available"] = framework.get("ev_available")
+    normalized["ev_period"] = str(framework.get("ev_period") or "").strip()
     return normalized
 
 
@@ -104,6 +106,26 @@ def validate_framework(framework: dict) -> tuple[list[str], list[str]]:
     if archetype == "cyclical" and primary in {"PE", "PEG"}:
         if not ({"PB", "EV_EBITDA"} & set(secondary)) and "normalized" not in rationale and "正常化" not in rationale:
             issues.append("周期股以 PE/PEG 为主倍数时，必须同时给 PB/EV_EBITDA 或正常化盈利")
+    if primary == "P_EV":
+        if archetype != "insurer":
+            issues.append(
+                "P_EV 只适用于 insurer（寿险/保险）；其他行业用 EV_EBITDA/PB/PE 等，"
+                "不要把 P_EV 当通用倍数"
+            )
+        if data["ev_available"] is not True:
+            issues.append(
+                "P_EV 主倍数需要可用的 EV 数据：先调用 "
+                "get_f10_metrics(code, curr_date, query=\"内含价值|EV\") 确认；"
+                "EV 缺失或只有未来报告期时改用 PB/ROE，并在报告中记录 fallback_reason"
+            )
+        elif not data["ev_period"]:
+            warnings.append(
+                "P_EV 已声明 EV 可用，但没有写 EV 报告期；请注明，避免用分析日之后披露的 EV"
+            )
+    if archetype == "insurer" and primary == "EV_EBITDA":
+        issues.append(
+            "保险股不能用 EV_EBITDA 作为主倍数；用 P/EV（EV 可用时）或 PB/ROE"
+        )
     if data["peg_applicable"] and data["g_basis"] not in G_BASES:
         issues.append(f"g_basis={data['g_basis']!r} 不合法，需为 {sorted(G_BASES)}")
     if data["peg_applicable"] and data["g_basis"] == "NONE":
@@ -139,6 +161,8 @@ def _memo(data: dict, issues: list[str], warnings: list[str]) -> str:
         f"- 盈利质量: {normalized['earnings_quality']}",
         f"- 质量标记: {', '.join(normalized['quality_flags']) or '无'}",
         f"- PEG 适用: {'是' if normalized['peg_applicable'] else '否'}",
+        f"- EV 可用: {normalized['ev_available'] if normalized['ev_available'] is not None else '未声明'}"
+        + (f" | EV 报告期: {normalized['ev_period']}" if normalized["ev_period"] else ""),
         f"- g 口径: {normalized['g_basis']}"
         + (
             f" | g={normalized.get('g_value')}"
@@ -202,12 +226,20 @@ def set_valuation_framework(
     falsifiers: Annotated[
         str, "什么情况说明这个估值框架选错了"
     ] = "",
+    ev_available: Annotated[
+        bool | None,
+        "P_EV 专用：是否已通过 get_f10_metrics 确认分析日可见 EV；未确认不要填 true",
+    ] = None,
+    ev_period: Annotated[
+        str,
+        "P_EV 专用：EV 数据对应的报告期（如 2026-06-30），必须是分析日之前已披露",
+    ] = "",
 ) -> str:
     """记录并校验估值框架；返回备忘录和一致性问题。
 
     这是基本面分析师估值前的第一步：先选业务原型和主倍数，再取数。代码只
-    校验逻辑（PEG 是否适用、银行/保险/周期是否用错倍数、g 是否保守），不维护
-    行业→倍数的硬编码表。
+    校验逻辑（PEG 是否适用、银行/保险/周期是否用错倍数、P_EV 是否有 EV 数据、
+    g 是否保守），不维护行业→倍数的硬编码表。
     """
     framework = {
         "business_archetype": business_archetype,
@@ -222,6 +254,8 @@ def set_valuation_framework(
         "peer_logic": peer_logic,
         "framework_rationale": framework_rationale,
         "falsifiers": falsifiers,
+        "ev_available": ev_available,
+        "ev_period": ev_period,
     }
     issues, warnings = validate_framework(framework)
     return _memo(framework, issues, warnings)

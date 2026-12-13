@@ -70,6 +70,56 @@ def test_peg_requires_growth_basis_and_conservative_g():
     assert any("25" in warning for warning in warnings2)
 
 
+def test_insurer_pe_and_evebitda_are_rejected():
+    for primary in ("PE", "EV_EBITDA"):
+        issues, _ = validate_framework(
+            _base(
+                business_archetype="insurer",
+                primary_multiple=primary,
+                peg_applicable=False,
+            )
+        )
+        assert any("P/EV" in issue or "PB" in issue for issue in issues)
+
+
+def test_pev_without_confirmed_ev_data_is_rejected():
+    issues, _ = validate_framework(
+        _base(
+            business_archetype="insurer",
+            primary_multiple="P_EV",
+            secondary_multiples=["PB"],
+            peg_applicable=False,
+        )
+    )
+    assert any("EV" in issue and "get_f10_metrics" in issue for issue in issues)
+
+    issues2, warnings2 = validate_framework(
+        _base(
+            business_archetype="insurer",
+            primary_multiple="P_EV",
+            secondary_multiples=["PB"],
+            peg_applicable=False,
+            ev_available=True,
+            ev_period="2026-06-30",
+        )
+    )
+    assert issues2 == []
+    assert not any("报告期" in warning for warning in warnings2)
+
+
+def test_pev_on_non_insurer_is_rejected():
+    issues, _ = validate_framework(
+        _base(
+            business_archetype="stable_growth",
+            primary_multiple="P_EV",
+            peg_applicable=False,
+            ev_available=True,
+            ev_period="2026-06-30",
+        )
+    )
+    assert any("insurer" in issue for issue in issues)
+
+
 def test_tool_returns_a_memo_and_flags_invalid_framework():
     good = set_valuation_framework.invoke(
         {

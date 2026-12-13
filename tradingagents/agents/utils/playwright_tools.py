@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import statistics
+import threading
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -31,6 +32,14 @@ from tradingagents.dataflows.news_time import (
 )
 
 logger = logging.getLogger(__name__)
+
+_F10_SNAPSHOT_CACHE: dict[str, tuple[str, dict]] = {}
+_F10_SNAPSHOT_LOCK = threading.Lock()
+_F10_QUERY_ALIASES = {
+    "ev": ("内含价值",),
+    "nbv": ("新业务价值",),
+    "pev": ("内含价值", "p/ev"),
+}
 
 from tradingagents.agents.utils.playwright_common import (
     _data_time_line,
@@ -1661,6 +1670,432 @@ def get_industry_valuation(
     )
 
 
+def _f10_period_end(value: str) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", text)
+    if match:
+        try:
+            return date(
+                int(match.group(1)), int(match.group(2)), int(match.group(3))
+            ).isoformat()
+        except ValueError:
+            return None
+    # Annual views label columns with a bare year, e.g. 2025.
+    year_match = re.fullmatch(r"(\d{4})", text)
+    if year_match:
+        return date(int(year_match.group(1)), 12, 31).isoformat()
+    return _period_end(text)
+
+
+def _f10_value_present(value) -> bool:
+    text = str(value or "").strip()
+    return bool(text) and text not in {"--", "-", "暂无", "N/A", "—", "/"}
+
+
+def _f10_value_parts(value) -> tuple[float | None, str]:
+    """Parse Chinese units such as 1.57万亿 / 248.47亿 / -27.26%."""
+    text = str(value or "").strip().replace(",", "")
+    match = re.match(r"^([-+]?\d+(?:\.\d+)?)\s*(万亿|亿|万|元|%)?$", text)
+    if not match:
+        return None, ""
+    number = float(match.group(1))
+    unit = match.group(2) or ""
+    multiplier = {"万亿": 1e12, "亿": 1e8, "万": 1e4, "元": 1.0, "%": 1.0}
+    return number * multiplier.get(unit, 1.0), unit
+
+
+def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
+    """Generic matrix parser: label column + period columns (or transpose)."""
+    if not rows or len(rows) < 2:
+        return []
+
+    # Header orientation candidates.
+    best_row = None
+    best_periods: list[tuple[int, str]] = []
+    for index in range(min(4, len(rows))):
+        periods = [
+            (cell_index, _f10_period_end(cell))
+            for cell_index, cell in enumerate(rows[index])
+            if _f10_period_end(cell)
+        ]
+        if len(periods) > len(best_periods):
+            best_row = index
+            best_periods = periods
+
+    # Transposed orientation: the first column is the period.  Prefer it when
+    # it has more period rows than the best header row has period columns.
+    period_rows = [
+        (index, _f10_period_end(row[0]))
+        for index, row in enumerate(rows)
+        if len(row) >= 2 and _f10_period_end(row[0])
+    ]
+    if len(period_rows) >= 2 and len(period_rows) > len(best_periods):
+        header = rows[0]
+        out: list[dict] = []
+        for cell_index in range(1, len(header)):
+            label = str(header[cell_index]).strip()
+            if not label or _f10_period_end(label):
+                continue
+            values = {
+                str(rows[row_index][0]).strip(): str(rows[row_index][cell_index]).strip()
+                for row_index, _ in period_rows
+                if cell_index < len(rows[row_index])
+            }
+            if values and any(_f10_value_present(v) for v in values.values()):
+                out.append({"label": label, "values": values})
+        return out
+
+    out = []
+    if best_row is not None and best_periods:
+        header = rows[best_row]
+        period_indexes = [index for index, _ in best_periods]
+        period_labels = [header[index] for index in period_indexes]
+        label_index = 0
+        if 0 in period_indexes:
+            label_index = next(
+                (
+                    index
+                    for index in range(len(header))
+                    if index not in period_indexes
+                ),
+                0,
+            )
+        for row in rows[best_row + 1:]:
+            if label_index >= len(row):
+                continue
+            label = str(row[label_index]).strip()
+            if not label or _f10_period_end(label):
+                continue
+            values = {}
+            for position, cell_index in enumerate(period_indexes):
+                if cell_index < len(row):
+                    values[period_labels[position]] = str(row[cell_index]).strip()
+            if values and any(_f10_value_present(v) for v in values.values()):
+                out.append({"label": label, "values": values})
+        return out
+
+    # Fallback: label/value pairs without a period axis.
+    for row in rows:
+        if len(row) < 2:
+            continue
+        label = str(row[0]).strip()
+        value = str(row[1]).strip()
+        if label and not _f10_period_end(label) and _f10_value_present(value):
+            out.append({"label": label, "values": {"": value}})
+    return out
+
+
+def _f10_snapshot(code: str) -> dict:
+    key = str(code or "").strip().upper()
+    day = date.today().isoformat()
+    with _F10_SNAPSHOT_LOCK:
+        cached = _F10_SNAPSHOT_CACHE.get(key)
+        if cached and cached[0] == day:
+            return cached[1]
+    result = _get_client().f10_snapshot(key)
+    if isinstance(result, dict) and result.get("success"):
+        with _F10_SNAPSHOT_LOCK:
+            _F10_SNAPSHOT_CACHE[key] = (day, result)
+    return result if isinstance(result, dict) else {"success": False, "error": "empty snapshot"}
+
+
+def _f10_merge_group(tables: list[list[list[str]]]) -> list[dict]:
+    """Merge frozen-column tables: label table + period header + value table.
+
+    同花顺 F10 的宽表把“指标名 / 报告期 / 数值”拆成同一容器下的三张表。
+    这里按结构而不是表下标合并；任何一张表缺失就退回逐表解析。
+    """
+    if len(tables) < 2:
+        return []
+
+    header_row: list[str] | None = None
+    period_indexes: list[tuple[int, str]] = []
+    for rows in tables:
+        for row in rows[:3]:
+            periods = [
+                (index, _f10_period_end(cell))
+                for index, cell in enumerate(row)
+                if _f10_period_end(cell)
+            ]
+            if len(periods) > len(period_indexes):
+                header_row = row
+                period_indexes = periods
+    if header_row is None or not period_indexes:
+        return []
+    period_labels = [header_row[index] for index, _ in period_indexes]
+
+    # Label table: narrow (1-3 cols), >=2 rows, first cell textual and not a
+    # date.  Value tables are wide, so this excludes them.
+    label_rows: list[list[str]] = []
+    for rows in tables:
+        if len(rows) < 2 or not rows:
+            continue
+        if max((len(row) for row in rows), default=0) > 3:
+            continue
+        candidate = []
+        ok = True
+        for row in rows:
+            first = str(row[0]).strip() if row else ""
+            if not first or _f10_period_end(first):
+                ok = False
+                break
+            candidate.append(first)
+        if ok and len(candidate) > len(label_rows):
+            label_rows = candidate
+    if len(label_rows) < 2:
+        return []
+
+    # Value table: same row count as labels and enough columns for periods.
+    value_rows: list[list[str]] = []
+    for rows in tables:
+        if len(rows) != len(label_rows):
+            continue
+        if max((len(row) for row in rows), default=0) < len(period_indexes):
+            continue
+        if any(
+            _f10_period_end(cell)
+            for row in rows[:1]
+            for cell in row
+        ):
+            continue
+        value_rows = rows
+        break
+    if not value_rows:
+        return []
+
+    out: list[dict] = []
+    for label, row in zip(label_rows, value_rows):
+        values = {}
+        for position, (cell_index, _) in enumerate(period_indexes):
+            if cell_index < len(row):
+                values[period_labels[position]] = str(row[cell_index]).strip()
+        if values and any(_f10_value_present(v) for v in values.values()):
+            out.append({"label": label, "values": values})
+    return out
+
+
+def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
+    metrics: list[dict] = []
+    by_label: dict[str, int] = {}
+    groups: dict[tuple[str, str], list[list[list[str]]]] = {}
+    for tab in snapshot.get("tabs") or []:
+        tab_label = str(tab.get("label") or "")
+        group = str(tab.get("group") or "")
+        groups.setdefault((tab_label, group), []).append(tab.get("rows") or [])
+
+    for (tab_label, group), tables in groups.items():
+        rows: list[dict] = []
+        if group and len(tables) >= 2:
+            rows = _f10_merge_group(tables)
+        if not rows:
+            for table in tables:
+                rows.extend(_f10_rows_from_table(table))
+        for row in rows:
+            label = row["label"]
+            dated = sum(
+                1 for period in row["values"] if _f10_period_end(period)
+            )
+            existing = by_label.get(label)
+            if existing is not None:
+                # Same indicator captured in both the report-period and the
+                # annual view: keep the report-period (date-keyed) variant.
+                current = metrics[existing]
+                current_dated = sum(
+                    1 for period in current["values"] if _f10_period_end(period)
+                )
+                if dated <= current_dated:
+                    continue
+                metrics[existing] = {
+                    "tab": tab_label,
+                    "label": label,
+                    "values": row["values"],
+                }
+                continue
+            by_label[label] = len(metrics)
+            metrics.append(
+                {
+                    "tab": tab_label,
+                    "label": label,
+                    "values": row["values"],
+                }
+            )
+    return metrics
+
+
+def _f10_keyword_matches(keyword: str, text: str) -> bool:
+    lowered = str(text or "").lower()
+    needle = str(keyword or "").strip().lower()
+    if not needle:
+        return False
+    if needle in lowered:
+        return True
+    return any(alias in lowered for alias in _F10_QUERY_ALIASES.get(needle, ()))
+
+
+@tool("get_f10_metrics")
+def get_f10_metrics(
+    code: str,
+    curr_date: Annotated[
+        str,
+        "分析日期 yyyy-mm-dd；历史分析只保留该日之前已披露的报告期",
+    ],
+    query: Annotated[
+        str,
+        "指标关键词，多个用 | 分隔，例如 内含价值|NBV|EV；留空则列出所有 tab 和指标名",
+    ] = "",
+) -> str:
+    """动态查询同花顺 F10 finance.html 的所有 tab / 指标。
+
+    不依赖 tab 名称或指标白名单：服务端遍历所有可点击 tab，抓取全部表格
+    与 XHR；这里按关键词在所有 label 中搜索。适用于 EV/NBV、保险专项指标、
+    银行专项指标、以及未来新增的任意专项表。query 留空可列出全部 tab 和指标名。
+    """
+    code = str(code or "").strip()
+    if not re.fullmatch(r"\d{6}", code):
+        return f"[F10指标] 需要 6 位 A 股代码，收到 {code!r}。"
+    if not (curr_date or "").strip():
+        return "[F10指标] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）。"
+    cutoff = _parse_ymd(curr_date)
+    if cutoff is None:
+        return f"[F10指标] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd。"
+
+    try:
+        snapshot = _f10_snapshot(code)
+    except Exception as exc:  # noqa: BLE001 - tool must fail readable
+        return f"[F10指标] {code}: 快照获取异常: {type(exc).__name__}: {exc}"
+    if not snapshot.get("success"):
+        return f"[F10指标] {code}: {snapshot.get('error', 'F10 快照不可用')}"
+
+    metrics = _f10_snapshot_metrics(snapshot)
+    if not metrics:
+        return (
+            f"[F10指标] {code}: 未从 F10 快照中解析出任何指标表格；"
+            "不要编造指标值。"
+        )
+
+    # Point-in-time: keep only periods whose statutory deadline is before the
+    # analysis date.  F10 has no per-row announcement date, so this is the
+    # conservative choice used by get_financial_quarterly.
+    filtered: list[dict] = []
+    for metric in metrics:
+        values = {}
+        for period, raw in metric["values"].items():
+            if period:
+                end = _f10_period_end(period)
+                deadline = _statement_deadline(end) if end else None
+                if deadline is None or deadline >= cutoff:
+                    continue
+            if _f10_value_present(raw):
+                values[period] = raw
+        if values:
+            filtered.append({**metric, "values": values})
+
+    lines = [
+        f"# F10 指标查询 | {code} | 分析日 {str(curr_date)[:10]}",
+        f"# 数据源: 同花顺 F10 finance.html 全量快照 | {snapshot.get('fetched_at', '')}",
+        f"# 快照 tab 数: {len(snapshot.get('tabs') or [])} | 解析指标数: {len(metrics)}",
+    ]
+    if str(curr_date)[:10] < date.today().isoformat():
+        lines.append(
+            "# 历史分析：报告期按法定披露截止日保守截断（中报 8/31、年报 4/30），"
+            "不包含分析日之后才披露的数据。"
+        )
+    keywords = [
+        item
+        for item in re.split(r"[|,，\s]+", str(query or ""))
+        if item.strip()
+    ]
+
+    by_tab: dict[str, list[str]] = {}
+    for metric in filtered:
+        bucket = by_tab.setdefault(metric["tab"] or "默认", [])
+        if metric["label"] not in bucket:
+            bucket.append(metric["label"])
+
+    if not keywords:
+        lines.append("")
+        lines.append("## 可用 tab / 指标")
+        for tab, labels in list(by_tab.items())[:12]:
+            lines.append(f"### {tab or '默认'}")
+            lines.append("  " + " | ".join(labels[:60]))
+            if len(labels) > 60:
+                lines.append(f"  ... 其余 {len(labels) - 60} 项请用 query 关键词查")
+        return "\n".join(lines)
+
+    matches = [
+        metric
+        for metric in filtered
+        if any(
+            _f10_keyword_matches(
+                keyword, f"{metric.get('tab', '')} {metric.get('label', '')}"
+            )
+            for keyword in keywords
+        )
+    ]
+    if not matches:
+        # Fallback: raw XHR bodies may contain metrics not rendered as tables.
+        snippets = []
+        for response in snapshot.get("responses") or []:
+            body = str(response.get("body") or "")
+            for keyword in keywords:
+                if _f10_keyword_matches(keyword, body):
+                    lowered = body.lower()
+                    needles = (keyword.lower(),) + tuple(
+                        alias for alias in _F10_QUERY_ALIASES.get(
+                            keyword.lower(), ()
+                        )
+                    )
+                    index = min(
+                        (
+                            lowered.find(needle)
+                            for needle in needles
+                            if lowered.find(needle) >= 0
+                        ),
+                        default=-1,
+                    )
+                    if index >= 0:
+                        snippets.append(
+                            f"- {response.get('url', '')}: "
+                            f"...{body[max(0, index - 80):index + 220]}..."
+                        )
+                        break
+            if len(snippets) >= 5:
+                break
+        lines.append("")
+        lines.append(f"> 未在表格中找到匹配 `{query}` 的指标。")
+        if snippets:
+            lines.append("可能相关的 XHR 片段：")
+            lines.extend(snippets)
+        else:
+            lines.append("可用 tab/指标（query 留空可列出全部）：")
+            for tab, labels in list(by_tab.items())[:12]:
+                lines.append(f"- {tab or '默认'}: " + " | ".join(labels[:12]))
+        return "\n".join(lines)
+
+    lines.append(f"# 查询: {query}")
+    for metric in matches[:20]:
+        lines.append("")
+        lines.append(f"### {metric.get('tab') or '默认'} | {metric['label']}")
+        items = sorted(
+            metric["values"].items(), key=lambda item: item[0], reverse=True
+        )
+        for period, raw in items[:8]:
+            value, unit = _f10_value_parts(raw)
+            label = period or "当前"
+            if value is not None:
+                if unit == "%":
+                    lines.append(f"- {label}: {raw} (= {value:g}%)")
+                else:
+                    lines.append(f"- {label}: {raw} (= {value:,.2f} 元)")
+            else:
+                lines.append(f"- {label}: {raw}")
+    if len(matches) > 20:
+        lines.append(f"\n（仅显示前 20 条，共 {len(matches)} 条匹配）")
+    return "\n".join(lines)
+
+
 @tool("get_financial_quarterly", response_format="content_and_artifact")
 def get_financial_quarterly(
     code: str,
@@ -1672,7 +2107,8 @@ def get_financial_quarterly(
     """获取财务综合数据（8期财务指标矩阵+指标变动说明+审计意见+资产负债构成）。数据源: 同花顺F10 finance.html
 
     curr_date 必须传当前分析日期；历史复盘时按法定披露截止日保守截断，
-    不返回分析日之后才披露的财务数据。
+    不返回分析日之后才披露的财务数据。保险 EV/NBV、银行专项等固定矩阵之外的
+    指标请用 get_f10_metrics(code, curr_date, query=...) 动态查询。
     """
     if not (curr_date or "").strip():
         return "[季频数据] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。", None

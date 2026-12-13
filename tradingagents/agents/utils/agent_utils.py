@@ -52,6 +52,7 @@ from tradingagents.agents.utils.playwright_tools import (
     get_market_context,
     get_stock_kline_full,
     get_financial_quarterly,
+    get_f10_metrics,
     get_historical_valuation,
     get_stock_levels,
     get_industry_hotmap,
@@ -131,6 +132,10 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
             "需要行业分位时调用 get_industry_valuation(code, curr_date, max_peers=5)；"
             "它给的是当前 F10 行业成分的近似分位，数据不足时不要硬报分位。"
             "不要因为行业名就直接套一个固定 PE/PEG。"
+            "\n\nF10 全量指标：三张表和季频矩阵没有的指标（保险 EV/NBV、银行专项、"
+            "新专项表）用 get_f10_metrics(code, curr_date, query=\"关键词\") 动态查；"
+            "query 留空可列出所有 tab/指标名。先查再判断，不要因为旧工具没返回就写"
+            "“数据缺失”。"
             "\n\n历史估值要求：get_fundamentals 的当前 PE/PB 在历史日期会被略去；"
             "请调用 get_historical_valuation(code, curr_date) 获取基于已披露财报和"
             "当日未复权收盘价的 PE(TTM)/PB。未复权价只用于估值，不要用于收益/形态；"

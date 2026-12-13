@@ -111,7 +111,7 @@
 | 🏪 市场分析师 | K 线形态、技术指标、量价分析、行业热力 | `get_stock_kline_full`, `get_indicators`, `get_market_context`, `get_stock_levels`, `get_chip_distribution`, `get_industry_hotmap`, `analyze_pattern` |
 | 💬 舆情分析师 | 社交媒体情绪、散户讨论热度、主力资金情绪 | `get_news`, `get_fund_flow`, `get_market_context`, `get_industry_hotmap` |
 | 📰 新闻分析师 | 行业新闻、公告、宏观事件 | `get_news`, `get_global_news` |
-| 📊 基本面分析师 | 财报三表、盈利能力、估值 | `get_fundamentals`, `get_balance_sheet`, `get_cashflow`, `get_income_statement`, `get_profit_forecast`, `get_industry_comparison`, `get_financial_quarterly`, `get_stock_homepage`, `get_stock_industry_peers`, `get_company_events`, `get_stock_holder`, `verify_stock_valuation` |
+| 📊 基本面分析师 | 财报三表、盈利能力、估值 | `get_fundamentals`, `get_balance_sheet`, `get_cashflow`, `get_income_statement`, `get_profit_forecast`, `get_industry_comparison`, `get_financial_quarterly`, `get_f10_metrics`, `get_stock_homepage`, `get_stock_industry_peers`, `get_company_events`, `get_stock_holder`, `verify_stock_valuation` |
 
 ### A 股特化 3 角色（新增）
 

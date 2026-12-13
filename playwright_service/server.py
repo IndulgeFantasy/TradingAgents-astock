@@ -2222,6 +2222,313 @@ async def _fetch_three_statements(page, code: str) -> dict:
         return {}
 
 
+# ── fetch_f10_snapshot: 同花顺 F10 finance.html 全量动态快照 ──
+@cached(ttl=3600)
+def fetch_f10_snapshot(code: str):
+    """Capture every tab/table/XHR on 同花顺 F10 finance.html.
+
+    No tab-name or indicator whitelist: discover visible clickable elements
+    inside the financial-table container, click them, and snapshot all tables
+    plus same-domain XHR/fetch responses.  The query layer searches labels at
+    runtime, so an unknown tab such as "其他专项指标" or a new EV/NBV label is
+    still captured.
+    """
+    import asyncio
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        return {"success": False, "error": "playwright 未安装"}
+
+    async def _do_query():
+        async with async_playwright() as p:
+            browser = await p.chromium.connect_over_cdp(_WENCAI_CDP)
+            page = None
+            try:
+                ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
+                page = await ctx.new_page()
+                await page.set_viewport_size({"width": 1600, "height": 1000})
+                responses = []
+                response_tasks = set()
+
+                async def _capture_response(resp):
+                    try:
+                        if "10jqka.com.cn" not in resp.url:
+                            return
+                        if resp.request.resource_type not in ("xhr", "fetch"):
+                            return
+                        if len(responses) >= 120:
+                            return
+                        body = await resp.text()
+                        if body:
+                            responses.append({"url": resp.url, "body": body[:200_000]})
+                    except Exception:
+                        return
+
+                def _on_response(resp):
+                    task = asyncio.create_task(_capture_response(resp))
+                    response_tasks.add(task)
+                    task.add_done_callback(response_tasks.discard)
+
+                page.on("response", _on_response)
+                await page.goto(
+                    f"https://basic.10jqka.com.cn/{code}/finance.html",
+                    wait_until="domcontentloaded",
+                    timeout=30000,
+                )
+                await _wait_for_ready(
+                    page,
+                    lambda: page.evaluate(
+                        "() => document.querySelectorAll('table').length >= 3"
+                    ),
+                    timeout=15.0,
+                )
+
+                tabs = []
+                seen_tables = set()
+
+                async def capture_tables(label, depth):
+                    # Capture visible tables together with a *group* key.
+                    # 同花顺 F10 的宽表使用冻结首列: 指标名、期间表头、数值
+                    # 分别位于同一个 scroll container 下的不同 <table>。只抓
+                    # 单张表会拿到没有指标名的数字，所以调用方按 group 合并。
+                    tables = await page.evaluate("""() => {
+                        const visible = (el) => {
+                            const style = getComputedStyle(el);
+                            if (style.display === 'none' ||
+                                style.visibility === 'hidden' ||
+                                style.opacity === '0') return false;
+                            const r = el.getBoundingClientRect();
+                            return r.width > 1 && r.height > 1;
+                        };
+                        const groupOf = (t) => {
+                            // Use the broadest table container (2..8 tables) so
+                            // frozen-label, header and value tables share one
+                            // group even when nested in different sub-wrappers.
+                            let n = t.parentElement, best = '';
+                            for (let i = 0; i < 8 && n; i++) {
+                                const count = n.querySelectorAll('table').length;
+                                if (count >= 2 && count <= 8) {
+                                    const cls = typeof n.className === 'string'
+                                        ? n.className.trim() : '';
+                                    const id = n.id ? '#' + n.id : '';
+                                    best = n.tagName + id + (cls
+                                        ? '.' + cls.split(/\\s+/).join('.') : '');
+                                }
+                                n = n.parentElement;
+                            }
+                            return best;
+                        };
+                        const out = [];
+                        for (const t of document.querySelectorAll('table')) {
+                            if (!visible(t)) continue;
+                            const rows = [];
+                            for (const tr of t.querySelectorAll('tr')) {
+                                const cells = [...tr.querySelectorAll('td,th')]
+                                    .map(c => (c.innerText || '')
+                                        .trim().replace(/\\s+/g, ' '));
+                                if (cells.length) rows.push(cells);
+                            }
+                            const cell_count = rows.reduce(
+                                (n, r) => n + r.length, 0
+                            );
+                            if (cell_count < 2) continue;
+                            out.push({rows: rows, group: groupOf(t)});
+                        }
+                        return out;
+                    }""")
+                    for table in tables or []:
+                        rows = table.get("rows") or []
+                        group = str(table.get("group") or "")
+                        # Keep identical rows per (tab, group) so every tab's
+                        # frozen-label/header/value group stays complete.
+                        key = (label, group, json.dumps(rows, ensure_ascii=False))
+                        if key in seen_tables:
+                            continue
+                        seen_tables.add(key)
+                        tabs.append({
+                            "label": str(label or ""),
+                            "depth": int(depth),
+                            "group": group,
+                            "rows": rows,
+                        })
+
+                async def table_signature():
+                    return await page.evaluate("""() => {
+                        let h = 0;
+                        for (const t of document.querySelectorAll('table')) {
+                            const s = t.innerText || '';
+                            for (let i = 0; i < s.length; i++) {
+                                h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+                            }
+                        }
+                        return h;
+                    }""")
+
+                async def discover_candidates():
+                    # Restrict discovery to the financial-table widget (the
+                    # largest table's 6th ancestor), not the whole page: this
+                    # keeps top navigation (which loads other F10 pages) out.
+                    # Inside it, any visible short javascript/#/onclick anchor
+                    # in a list is a tab candidate; date pager cells are
+                    # skipped.  No tab names are hardcoded.
+                    return await page.evaluate("""() => {
+                        const tables = [...document.querySelectorAll('table')];
+                        if (!tables.length) return [];
+                        let biggest = tables[0];
+                        for (const t of tables) {
+                            if (t.querySelectorAll('td,th').length >
+                                biggest.querySelectorAll('td,th').length) {
+                                biggest = t;
+                            }
+                        }
+                        let root = biggest;
+                        for (let i = 0; i < 6 && root.parentElement; i++) {
+                            root = root.parentElement;
+                        }
+                        const out = [];
+                        const seen = new Set();
+                        const skip = ['登录', '注册', '开户', '下载', '客服',
+                                      '反馈', 'APP', '返回顶部', '换肤'];
+                        const isDate = (s) =>
+                            /^\\d{4}([-/]\\d{1,2}([-/]\\d{1,2})?)?$/.test(s);
+                        for (const el of root.querySelectorAll(
+                            'a,button,[role="tab"],[onclick]'
+                        )) {
+                            if (el.closest('table')) continue;
+                            const style = getComputedStyle(el);
+                            if (style.display === 'none' ||
+                                style.visibility === 'hidden') continue;
+                            const rect = el.getBoundingClientRect();
+                            if (rect.width < 2 || rect.height < 2) continue;
+                            const text = (el.innerText || '')
+                                .trim().replace(/\\s+/g, ' ');
+                            if (!text || text.length > 24) continue;
+                            if (isDate(text)) continue;
+                            if (skip.some(s => text.includes(s))) continue;
+                            const href = el.getAttribute('href') || '';
+                            if (href.startsWith('http') || href.startsWith('/'))
+                                continue;
+                            const role = el.getAttribute('role') || '';
+                            const onclick = el.getAttribute('onclick') || '';
+                            const tab_like = role === 'tab' || onclick ||
+                                href.startsWith('javascript') ||
+                                href === '#' || href === '###' || href === '';
+                            if (!tab_like) continue;
+                            const list = el.closest(
+                                'ul,ol,[role="tablist"],.tab,.tabs'
+                            );
+                            const in_list = !!list &&
+                                list.querySelectorAll('li,[role="tab"]').length >= 2;
+                            if (!in_list && role !== 'tab') continue;
+                            const cls = typeof el.className === 'string'
+                                ? el.className.trim() : '';
+                            const key = text + '|' + el.tagName + '|' + cls;
+                            if (seen.has(key)) continue;
+                            seen.add(key);
+                            el.setAttribute('data-f10-probe', String(out.length));
+                            out.push({
+                                idx: out.length,
+                                text: text,
+                                tag: el.tagName,
+                                key: key,
+                            });
+                            if (out.length >= 30) break;
+                        }
+                        return out;
+                    }""")
+
+                initial_label = await page.evaluate("""() => {
+                    const el = document.querySelector(
+                        'li.current a, [role="tab"][aria-selected="true"], .tab.current a'
+                    );
+                    return el ? (el.innerText || '').trim() : '默认';
+                }""")
+                await capture_tables(initial_label or "默认", 0)
+                visited = set()
+
+                # Click one unseen candidate at a time, re-discovering after
+                # every click because tabs may re-render or reveal sub-tabs.
+                # A click only produces a snapshot label when the visible table
+                # content actually changes, so navigation/theme clicks do not
+                # create mislabelled copies of the same table.
+                for _round in range(24):
+                    candidates = await discover_candidates()
+                    cand = next(
+                        (c for c in candidates or []
+                         if c.get("key") not in visited),
+                        None,
+                    )
+                    if cand is None:
+                        break
+                    visited.add(cand.get("key"))
+                    before_url = page.url
+                    before_sig = await table_signature()
+                    try:
+                        await page.click(
+                            f'[data-f10-probe="{cand["idx"]}"]',
+                            timeout=2500,
+                        )
+                        changed = False
+                        for _ in range(20):
+                            await page.wait_for_timeout(200)
+                            if await table_signature() != before_sig:
+                                changed = True
+                                break
+                        if page.url != before_url:
+                            # A top-level navigation, not a table tab.
+                            await page.go_back(
+                                wait_until="domcontentloaded", timeout=15000
+                            )
+                            await page.wait_for_timeout(1000)
+                            continue
+                        if not changed:
+                            continue
+                        # Wait until the newly loaded tables stop changing so
+                        # label/header/value groups are captured complete and
+                        # attributed to the tab that produced them.
+                        last_sig = await table_signature()
+                        stable = 0
+                        for _ in range(16):
+                            await page.wait_for_timeout(250)
+                            current_sig = await table_signature()
+                            if current_sig == last_sig:
+                                stable += 1
+                                if stable >= 2:
+                                    break
+                            else:
+                                stable = 0
+                                last_sig = current_sig
+                        await capture_tables(
+                            cand.get("text") or "", cand.get("depth") or 1
+                        )
+                    except Exception:
+                        continue
+
+                if response_tasks:
+                    await asyncio.gather(
+                        *list(response_tasks), return_exceptions=True
+                    )
+
+                return {
+                    "success": True,
+                    "code": code,
+                    "url": page.url,
+                    "tabs": tabs,
+                    "responses": responses,
+                    "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+            except Exception as e:
+                return {
+                    "success": False,
+                    "error": f"{type(e).__name__}: {str(e)[:300]}",
+                }
+            finally:
+                if page is not None:
+                    await page.close()
+
+    return asyncio.run(_do_query())
+
+
 # ── fetch_stock_industry_peers: 同行业对标（同花顺 field.html）──
 @cached(ttl=3600)
 def fetch_stock_industry_peers(code: str):
@@ -5028,6 +5335,7 @@ ROUTES = {
     "/api/stock-position":       ("主力持仓(同花顺F10)",    fetch_stock_position, ["code"]),
     "/api/stock-kline-full":     ("个股增强K线(东财)",      fetch_stock_kline_full, ["code"]),
     "/api/financial-quarterly":  ("财务指标(同花顺F10)",    fetch_financial_quarterly, ["code"]),
+    "/api/f10-snapshot":         ("F10全量动态快照(同花顺)", fetch_f10_snapshot, ["code"]),
     "/api/concept-blocks":       ("个股概念归属(问财)",      fetch_concept_blocks_wencai, ["code"]),
     "/api/stock-concept":        ("概念板块明细(同花顺F10)", fetch_stock_concept, ["code"]),
     "/api/stock-levels":         ("支撑位/压力位(问财)",     fetch_stock_levels, ["code"]),
