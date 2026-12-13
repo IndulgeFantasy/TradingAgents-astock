@@ -863,3 +863,60 @@ class TestLegacyRemoval:
         assert len(entries) == 1
         assert entries[0]["ticker"] == "NVDA"
         assert entries[0]["pending"] is True
+
+
+DUAL_DECISION = (
+    "**Rating**: Overweight\n\n"
+    "**Position Rating (20d)**: Underweight\n\n"
+    "**Position Rating (60d)**: Overweight\n"
+)
+
+
+def test_dual_horizon_decision_writes_two_pending_entries(tmp_path):
+    log = TradingMemoryLog({"memory_log_path": str(tmp_path / "memory.md")})
+    log.store_decision("601318", "2026-08-24", DUAL_DECISION)
+
+    text = (tmp_path / "memory.md").read_text(encoding="utf-8")
+    assert "20d: Underweight | pending" in text
+    assert "60d: Overweight | pending" in text
+
+    entries = log.load_entries()
+    assert {entry["horizon"] for entry in entries} == {"20d", "60d"}
+    assert {entry["rating"] for entry in entries} == {"Underweight", "Overweight"}
+    # Dual entries are settled by structured memory, not the legacy resolver.
+    assert log.get_pending_entries() == []
+
+
+def test_batch_update_resolves_each_dual_horizon_entry(tmp_path):
+    log = TradingMemoryLog({"memory_log_path": str(tmp_path / "memory.md")})
+    log.store_decision("601318", "2026-08-24", DUAL_DECISION)
+    log.batch_update_with_outcomes(
+        [
+            {
+                "ticker": "601318",
+                "trade_date": "2026-08-24",
+                "raw_return": -0.02,
+                "alpha_return": -0.01,
+                "holding_days": 20,
+                "reflection": "20d lesson",
+                "horizon": "20d",
+            },
+            {
+                "ticker": "601318",
+                "trade_date": "2026-08-24",
+                "raw_return": 0.04,
+                "alpha_return": 0.03,
+                "holding_days": 60,
+                "reflection": "60d lesson",
+                "horizon": "60d",
+            },
+        ]
+    )
+    entries = {entry["horizon"]: entry for entry in log.load_entries()}
+    assert entries["20d"]["raw"] == "-2.0%"
+    assert entries["20d"]["alpha"] == "-1.0%"
+    assert entries["20d"]["holding"] == "20d"
+    assert entries["60d"]["raw"] == "+4.0%"
+    assert entries["60d"]["alpha"] == "+3.0%"
+    assert entries["60d"]["holding"] == "60d"
+    assert all(not entry["pending"] for entry in entries.values())

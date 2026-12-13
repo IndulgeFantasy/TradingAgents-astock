@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
-from tradingagents.agents.utils.rating import parse_rating
+from tradingagents.agents.utils.rating import parse_position_rating, parse_rating
 
 
 class TradingMemoryLog:
@@ -35,7 +35,13 @@ class TradingMemoryLog:
         trade_date: str,
         final_trade_decision: str,
     ) -> None:
-        """Append pending entry at end of propagate(). No LLM call."""
+        """Append pending entry at end of propagate(). No LLM call.
+
+        Dual-horizon decisions write one entry per position horizon
+        (``20d:`` / ``60d:``) so the legacy tag format and ``performance``
+        parser keep working.  Legacy decisions (no horizon sections) write a
+        single untagged entry exactly as before.
+        """
         if not self._log_path:
             return
         # Idempotency guard: fast raw-text scan instead of full parse
@@ -45,6 +51,25 @@ class TradingMemoryLog:
                 if line.startswith(f"[{trade_date} | {ticker} |") and line.endswith("| pending]"):
                     return
         rating = parse_rating(final_trade_decision)
+        position_20 = parse_position_rating(final_trade_decision, "20")
+        position_60 = parse_position_rating(final_trade_decision, "60")
+        if position_20 and position_60:
+            payload = []
+            for horizon, horizon_rating in (
+                ("20d", position_20),
+                ("60d", position_60),
+            ):
+                tag = (
+                    f"[{trade_date} | {ticker} | {horizon}: {horizon_rating}"
+                    " | pending]"
+                )
+                payload.append(
+                    f"{tag}\n\nDECISION:\n{final_trade_decision}"
+                    f"\n\nHORIZON: {horizon}{self._SEPARATOR}"
+                )
+            with open(self._log_path, "a", encoding="utf-8") as f:
+                f.write("".join(payload))
+            return
         tag = f"[{trade_date} | {ticker} | {rating} | pending]"
         entry = f"{tag}\n\nDECISION:\n{final_trade_decision}{self._SEPARATOR}"
         with open(self._log_path, "a", encoding="utf-8") as f:
@@ -66,8 +91,16 @@ class TradingMemoryLog:
         return entries
 
     def get_pending_entries(self) -> List[dict]:
-        """Return entries with outcome:pending (for Phase B)."""
-        return [e for e in self.load_entries() if e.get("pending")]
+        """Return legacy pending entries (for Phase B).
+
+        Dual-horizon entries are settled by ``StructuredMemoryLog`` so the
+        legacy 5-day resolver must not touch them.
+        """
+        return [
+            e
+            for e in self.load_entries()
+            if e.get("pending") and not e.get("horizon")
+        ]
 
     def get_past_context(self, ticker: str, n_same: int = 5, n_cross: int = 3) -> str:
         """Return formatted past context string for agent prompt injection."""
@@ -106,12 +139,13 @@ class TradingMemoryLog:
         alpha_return: float,
         holding_days: int,
         reflection: str,
+        horizon: str | None = None,
     ) -> None:
         """Replace pending tag and append REFLECTION section using atomic write.
 
-        Finds the first pending entry matching (trade_date, ticker), updates
-        its tag with return figures, and appends a REFLECTION section.  Uses
-        a temp-file + os.replace() so a crash mid-write never corrupts the log.
+        Finds the first pending entry matching (trade_date, ticker) and, when
+        ``horizon`` is given, the ``20d:`` / ``60d:`` tag prefix.  Uses a
+        temp-file + os.replace() so a crash mid-write never corrupts the log.
         """
         if not self._log_path or not self._log_path.exists():
             return
@@ -119,7 +153,11 @@ class TradingMemoryLog:
         text = self._log_path.read_text(encoding="utf-8")
         blocks = text.split(self._SEPARATOR)
 
-        pending_prefix = f"[{trade_date} | {ticker} |"
+        pending_prefix = (
+            f"[{trade_date} | {ticker} | {horizon}:"
+            if horizon
+            else f"[{trade_date} | {ticker} |"
+        )
         raw_pct = f"{raw_return:+.1%}"
         alpha_pct = f"{alpha_return:+.1%}"
 
@@ -139,11 +177,11 @@ class TradingMemoryLog:
                 and tag_line.startswith(pending_prefix)
                 and tag_line.endswith("| pending]")
             ):
-                # Parse rating from the existing pending tag
+                # Parse the rating label from the existing pending tag.
                 fields = [f.strip() for f in tag_line[1:-1].split("|")]
-                rating = fields[2]
+                rating_label = fields[2]
                 new_tag = (
-                    f"[{trade_date} | {ticker} | {rating}"
+                    f"[{trade_date} | {ticker} | {rating_label}"
                     f" | {raw_pct} | {alpha_pct} | {holding_days}d]"
                 )
                 rest = "\n".join(lines[1:])
@@ -166,8 +204,9 @@ class TradingMemoryLog:
     def batch_update_with_outcomes(self, updates: List[dict]) -> None:
         """Apply multiple outcome updates in a single read + atomic write.
 
-        Each element of updates must have keys: ticker, trade_date,
-        raw_return, alpha_return, holding_days, reflection.
+        Each element must have keys: ticker, trade_date, raw_return,
+        alpha_return, holding_days, reflection.  An optional ``horizon``
+        (``20d`` / ``60d``) targets the matching dual-horizon entry.
         """
         if not self._log_path or not self._log_path.exists() or not updates:
             return
@@ -175,8 +214,14 @@ class TradingMemoryLog:
         text = self._log_path.read_text(encoding="utf-8")
         blocks = text.split(self._SEPARATOR)
 
-        # Build lookup keyed by (trade_date, ticker) for O(1) dispatch
-        update_map = {(u["trade_date"], u["ticker"]): u for u in updates}
+        def norm_horizon(value) -> str | None:
+            label = str(value or "").strip().lower()
+            return label or None
+
+        update_map = {
+            (u["trade_date"], u["ticker"], norm_horizon(u.get("horizon"))): u
+            for u in updates
+        }
 
         new_blocks = []
         for block in blocks:
@@ -187,29 +232,35 @@ class TradingMemoryLog:
 
             lines = stripped.splitlines()
             tag_line = lines[0].strip()
-
-            matched = False
-            for (trade_date, ticker), upd in list(update_map.items()):
-                pending_prefix = f"[{trade_date} | {ticker} |"
-                if tag_line.startswith(pending_prefix) and tag_line.endswith("| pending]"):
-                    fields = [f.strip() for f in tag_line[1:-1].split("|")]
-                    rating = fields[2]
-                    raw_pct = f"{upd['raw_return']:+.1%}"
-                    alpha_pct = f"{upd['alpha_return']:+.1%}"
-                    new_tag = (
-                        f"[{trade_date} | {ticker} | {rating}"
-                        f" | {raw_pct} | {alpha_pct} | {upd['holding_days']}d]"
-                    )
-                    rest = "\n".join(lines[1:])
-                    new_blocks.append(
-                        f"{new_tag}\n\n{rest.lstrip()}\n\nREFLECTION:\n{upd['reflection']}"
-                    )
-                    del update_map[(trade_date, ticker)]
-                    matched = True
-                    break
-
-            if not matched:
+            if not (tag_line.startswith("[") and tag_line.endswith("| pending]")):
                 new_blocks.append(block)
+                continue
+
+            fields = [f.strip() for f in tag_line[1:-1].split("|")]
+            if len(fields) < 4:
+                new_blocks.append(block)
+                continue
+            tag_date, tag_ticker, rating_label = fields[0], fields[1], fields[2]
+            horizon = None
+            match = re.match(r"^(20d|60d)\s*:", rating_label, re.IGNORECASE)
+            if match:
+                horizon = match.group(1).lower()
+            upd = update_map.get((tag_date, tag_ticker, horizon))
+            if upd is None:
+                new_blocks.append(block)
+                continue
+
+            raw_pct = f"{upd['raw_return']:+.1%}"
+            alpha_pct = f"{upd['alpha_return']:+.1%}"
+            new_tag = (
+                f"[{tag_date} | {tag_ticker} | {rating_label}"
+                f" | {raw_pct} | {alpha_pct} | {upd['holding_days']}d]"
+            )
+            rest = "\n".join(lines[1:])
+            new_blocks.append(
+                f"{new_tag}\n\n{rest.lstrip()}\n\nREFLECTION:\n{upd['reflection']}"
+            )
+            del update_map[(tag_date, tag_ticker, horizon)]
 
         new_blocks = self._apply_rotation(new_blocks)
         new_text = self._SEPARATOR.join(new_blocks)
@@ -222,6 +273,7 @@ class TradingMemoryLog:
         ticker: str,
         trade_date: str,
         reason: str,
+        horizon: str | None = None,
     ) -> None:
         """Close a pending entry when no reliable price observation exists.
 
@@ -233,7 +285,11 @@ class TradingMemoryLog:
 
         text = self._log_path.read_text(encoding="utf-8")
         blocks = text.split(self._SEPARATOR)
-        pending_prefix = f"[{trade_date} | {ticker} |"
+        pending_prefix = (
+            f"[{trade_date} | {ticker} | {horizon}:"
+            if horizon
+            else f"[{trade_date} | {ticker} |"
+        )
         updated = False
         new_blocks = []
         for block in blocks:
@@ -249,9 +305,9 @@ class TradingMemoryLog:
                 and tag_line.endswith("| pending]")
             ):
                 fields = [f.strip() for f in tag_line[1:-1].split("|")]
-                rating = fields[2]
+                rating_label = fields[2]
                 new_tag = (
-                    f"[{trade_date} | {ticker} | {rating}"
+                    f"[{trade_date} | {ticker} | {rating_label}"
                     " | n/a | n/a | 0d]"
                 )
                 rest = "\n".join(lines[1:])
@@ -321,10 +377,17 @@ class TradingMemoryLog:
         fields = [f.strip() for f in tag_line[1:-1].split("|")]
         if len(fields) < 4:
             return None
+        rating_label = fields[2]
+        horizon = None
+        match = re.match(r"^(20d|60d)\s*:\s*(.+)$", rating_label, re.IGNORECASE)
+        if match:
+            horizon = match.group(1).lower()
+            rating_label = match.group(2).strip()
         entry = {
             "date": fields[0],
             "ticker": fields[1],
-            "rating": fields[2],
+            "rating": rating_label,
+            "horizon": horizon,
             "pending": fields[3] == "pending",
             "raw": fields[3] if fields[3] != "pending" else None,
             "alpha": fields[4] if len(fields) > 4 else None,
@@ -341,14 +404,24 @@ class TradingMemoryLog:
         raw = e["raw"] or "n/a"
         alpha = e["alpha"] or "n/a"
         holding = e["holding"] or "n/a"
-        tag = f"[{e['date']} | {e['ticker']} | {e['rating']} | {raw} | {alpha} | {holding}]"
+        rating = (
+            f"{e['horizon']}: {e['rating']}"
+            if e.get("horizon")
+            else e["rating"]
+        )
+        tag = f"[{e['date']} | {e['ticker']} | {rating} | {raw} | {alpha} | {holding}]"
         parts = [tag, f"DECISION:\n{e['decision']}"]
         if e["reflection"]:
             parts.append(f"REFLECTION:\n{e['reflection']}")
         return "\n\n".join(parts)
 
     def _format_reflection_only(self, e: dict) -> str:
-        tag = f"[{e['date']} | {e['ticker']} | {e['rating']} | {e['raw'] or 'n/a'}]"
+        rating = (
+            f"{e['horizon']}: {e['rating']}"
+            if e.get("horizon")
+            else e["rating"]
+        )
+        tag = f"[{e['date']} | {e['ticker']} | {rating} | {e['raw'] or 'n/a'}]"
         if e["reflection"]:
             return f"{tag}\n{e['reflection']}"
         text = e["decision"][:300]

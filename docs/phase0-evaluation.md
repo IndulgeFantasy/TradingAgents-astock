@@ -647,7 +647,12 @@ rating / position_action                                        # 60d 兼容别�
   继续走旧单评级表；
 - `decision_char_limit` 提到 4000，避免双 horizon + 双 thesis 被截断。
 
-记忆/绩效目前仍按旧单评级结算；双 horizon 结算留待 Phase 3。
+记忆/绩效已接双 horizon：
+
+- Markdown 日志写 `20d:` / `60d:` 两条 pending，各自结算；
+- 结构化记忆按 horizon 记录 outcome，20d 先到先结算，60d 到期后结算；
+- `tradingagents performance` 新增 `by_horizon` 分组；
+- 旧记录没有 horizon → `legacy`，继续按旧单评级统计，不硬拆。
 
 首条双 horizon smoke（2026-08-24，600519 / 601318，2/2 complete）：
 

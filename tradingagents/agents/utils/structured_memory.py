@@ -24,7 +24,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from tradingagents.agents.utils.rating import RATINGS_5_TIER, parse_rating
+from tradingagents.agents.utils.rating import (
+    RATINGS_5_TIER,
+    parse_position_rating,
+    parse_rating,
+)
 
 _LOCK = threading.RLock()
 _DEFAULT_RECALL_CHARS = 6_000
@@ -81,6 +85,11 @@ def parse_decision_markdown(final_trade_decision: str) -> dict[str, str]:
         "thesis": _clip(thesis, _DEFAULT_THESIS_CHARS),
         "horizon": _clip(_field(text, "Time Horizon"), 120),
         "executive_summary": _clip(_field(text, "Executive Summary"), 800),
+        "position_ratings": {
+            label: value
+            for label in ("20d", "60d")
+            if (value := parse_position_rating(text, label))
+        },
     }
 
 
@@ -165,6 +174,7 @@ class StructuredMemoryLog:
         horizon: str = "",
         model: str = "",
         recorded: str | None = None,
+        position_ratings: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """Append one decision; a second call for the same day/ticker is a no-op."""
         if not self.enabled:
@@ -177,6 +187,11 @@ class StructuredMemoryLog:
         rating = rating if rating in RATINGS_5_TIER else parse_rating(str(rating))
         if rating not in RATINGS_5_TIER:
             rating = "Hold"
+        horizon_views: dict[str, dict[str, str]] = {}
+        for label in ("20d", "60d"):
+            value = str((position_ratings or {}).get(label) or "").strip()
+            if value in RATINGS_5_TIER:
+                horizon_views[label] = {"rating": value}
         record = {
             "kind": "decision",
             "id": decision_id,
@@ -193,6 +208,11 @@ class StructuredMemoryLog:
                 "benchmark": self.benchmark,
             },
         }
+        if horizon_views:
+            record["horizon_views"] = horizon_views
+            record["observation"]["horizons"] = [
+                int(label.removesuffix("d")) for label in horizon_views
+            ]
         with _LOCK:
             for item in self._read_unlocked():
                 if item.get("kind") == "decision" and item.get("id") == decision_id:
@@ -205,9 +225,15 @@ class StructuredMemoryLog:
         decision_id: str,
         outcome: dict[str, Any],
         *,
+        horizon: str | None = None,
         recorded: str | None = None,
     ) -> bool:
-        """Append the first outcome for a decision; later calls are ignored."""
+        """Append the first outcome for a decision/horizon pair.
+
+        ``horizon`` is ``20d`` / ``60d`` for dual-horizon decisions; omit it
+        for legacy single-outcome records.  Later calls for the same pair are
+        ignored.
+        """
         if not self.enabled or not decision_id:
             return False
         state = str(outcome.get("state") or "settled")
@@ -219,6 +245,8 @@ class StructuredMemoryLog:
             "resolved": str(outcome.get("resolved") or recorded or _today())[:10],
             **{k: v for k, v in outcome.items() if k not in {"kind", "decision"}},
         }
+        if horizon:
+            record["horizon"] = str(horizon).lower()
         with _LOCK:
             items = self._read_unlocked()
             if not any(
@@ -226,8 +254,11 @@ class StructuredMemoryLog:
                 for item in items
             ):
                 return False
+            target_horizon = str(horizon or "").lower()
             if any(
-                item.get("kind") == "outcome" and item.get("decision") == decision_id
+                item.get("kind") == "outcome"
+                and item.get("decision") == decision_id
+                and str(item.get("horizon") or "").lower() == target_horizon
                 for item in items
             ):
                 return False
@@ -283,6 +314,7 @@ class StructuredMemoryLog:
     def fold(self) -> dict[str, Any]:
         decisions: list[dict[str, Any]] = []
         outcomes: dict[str, dict[str, Any]] = {}
+        outcomes_by_horizon: dict[str, dict[str, dict[str, Any]]] = {}
         lessons: dict[str, dict[str, Any]] = {}
         seen: set[str] = set()
         for item in self.entries():
@@ -290,14 +322,53 @@ class StructuredMemoryLog:
             if kind == "decision" and item.get("id") not in seen:
                 seen.add(str(item.get("id")))
                 decisions.append(item)
-            elif kind == "outcome" and item.get("decision") not in outcomes:
-                outcomes[str(item.get("decision"))] = item
+            elif kind == "outcome":
+                decision_id = str(item.get("decision"))
+                label = str(item.get("horizon") or "legacy").lower()
+                outcomes_by_horizon.setdefault(decision_id, {})[label] = item
             elif kind == "lesson" and item.get("decision") not in lessons:
                 lessons[str(item.get("decision"))] = item
-        return {"decisions": decisions, "outcomes": outcomes, "lessons": lessons}
+        for decision_id, by_horizon in outcomes_by_horizon.items():
+            ordered = [
+                by_horizon[label]
+                for label in ("60d", "20d", "legacy")
+                if label in by_horizon
+            ]
+            if not ordered:
+                ordered = list(by_horizon.values())
+            settled = [
+                outcome
+                for outcome in ordered
+                if outcome.get("state") == "settled"
+            ]
+            outcomes[decision_id] = (settled or ordered)[0]
+        return {
+            "decisions": decisions,
+            "outcomes": outcomes,
+            "outcomes_by_horizon": outcomes_by_horizon,
+            "lessons": lessons,
+        }
 
     def outcome_for(self, decision_id: str) -> dict[str, Any] | None:
         return self.fold()["outcomes"].get(decision_id)
+
+    def outcomes_by_horizon(self, decision_id: str) -> dict[str, dict[str, Any]]:
+        """Return ``{horizon_label: outcome}`` for one decision."""
+        return self.fold()["outcomes_by_horizon"].get(decision_id, {})
+
+    def horizons_for(self, decision: dict[str, Any]) -> list[str]:
+        """Required settlement horizons for one decision.
+
+        Dual-horizon decisions carry ``horizon_views`` (``20d`` / ``60d``);
+        legacy decisions keep the single ``observation.sessions`` behavior.
+        """
+        views = decision.get("horizon_views") or {}
+        labels = [
+            label for label in ("20d", "60d") if label in views
+        ]
+        if labels:
+            return labels
+        return ["legacy"]
 
     def lesson_for(self, decision_id: str) -> dict[str, Any] | None:
         return self.fold()["lessons"].get(decision_id)
@@ -322,14 +393,20 @@ class StructuredMemoryLog:
             ),
         ):
             decision_id = str(decision.get("id"))
-            outcome = folded["outcomes"].get(decision_id)
-            if outcome is None:
+            by_horizon = folded["outcomes_by_horizon"].get(decision_id, {})
+            required = self.horizons_for(decision)
+            missing = [label for label in required if label not in by_horizon]
+            if missing:
                 # A decision made today cannot have a final forward close yet.
                 if str(decision.get("effective") or "")[:10] < today:
                     pending_outcome.append(decision)
             elif (
                 include_lessons
-                and outcome.get("state") == "settled"
+                and any(
+                    by_horizon[label].get("state") == "settled"
+                    for label in required
+                    if label in by_horizon
+                )
                 and decision_id not in folded["lessons"]
             ):
                 pending_lesson.append(decision)
@@ -415,9 +492,21 @@ class StructuredMemoryLog:
             )
             for decision in same:
                 decision_id = str(decision.get("id"))
-                outcome = known(folded["outcomes"].get(decision_id))
+                known_outcomes = {
+                    label: known(outcome)
+                    for label, outcome in folded["outcomes_by_horizon"]
+                    .get(decision_id, {})
+                    .items()
+                }
+                known_outcomes = {
+                    label: outcome
+                    for label, outcome in known_outcomes.items()
+                    if outcome is not None
+                }
                 lesson = known(folded["lessons"].get(decision_id))
-                lines.extend(self._format_decision(decision, outcome, lesson))
+                lines.extend(
+                    self._format_decision(decision, known_outcomes, lesson)
+                )
         if cross:
             lines.append("Lessons from other instruments:")
             for decision in cross:
@@ -438,43 +527,62 @@ class StructuredMemoryLog:
     def _format_decision(
         self,
         decision: dict[str, Any],
-        outcome: dict[str, Any] | None,
+        outcomes: dict[str, dict[str, Any]],
         lesson: dict[str, Any] | None,
     ) -> list[str]:
-        horizon = (
-            f", horizon {decision.get('horizon')}"
-            if decision.get("horizon")
-            else ""
-        )
+        views = decision.get("horizon_views") or {}
+        if views:
+            labels = [
+                label for label in ("20d", "60d") if label in views
+            ]
+            rating_text = " / ".join(
+                f"{label} {views[label].get('rating', '?')}"
+                for label in labels
+            )
+            head = f"- {decision.get('effective')}: {rating_text}."
+        else:
+            horizon = (
+                f", horizon {decision.get('horizon')}"
+                if decision.get("horizon")
+                else ""
+            )
+            head = (
+                f"- {decision.get('effective')}: {decision.get('rating')}{horizon}."
+            )
         thesis = _clip(decision.get("thesis"), 600)
-        head = (
-            f"- {decision.get('effective')}: {decision.get('rating')}{horizon}."
-        )
         if thesis:
             head += f" Thesis: {thesis}"
         lines = [head]
-        if outcome is None:
+        if not outcomes:
             sessions = (decision.get("observation") or {}).get("sessions", 5)
             lines.append(
                 f"  Outcome: pending ({sessions}-session observation not settled yet)."
             )
-        elif outcome.get("state") == "settled":
-            entry = outcome.get("entry") or {}
-            exit_ = outcome.get("exit") or {}
-            lines.append(
-                "  Outcome: "
-                f"{_pct(outcome.get('raw'))} raw vs {decision.get('observation', {}).get('benchmark', 'benchmark')} "
-                f"{_pct(outcome.get('benchmark_return'))} "
-                f"({_pct(outcome.get('alpha'))} alpha) over "
-                f"{outcome.get('sessions', '?')} sessions "
-                f"({entry.get('date', '?')} to {exit_.get('date', '?')}, "
-                f"{outcome.get('basis', 'basis not recorded')}); "
-                "an observation, not a verdict on the horizon."
-            )
         else:
-            lines.append(
-                f"  Outcome: unavailable — {outcome.get('reason', 'no observation')}."
-            )
+            for label in ("20d", "60d", "legacy"):
+                outcome = outcomes.get(label)
+                if outcome is None:
+                    continue
+                if outcome.get("state") == "settled":
+                    entry = outcome.get("entry") or {}
+                    exit_ = outcome.get("exit") or {}
+                    prefix = f"  {label} outcome: " if label != "legacy" else "  Outcome: "
+                    lines.append(
+                        prefix
+                        + f"{_pct(outcome.get('raw'))} raw vs "
+                        f"{decision.get('observation', {}).get('benchmark', 'benchmark')} "
+                        f"{_pct(outcome.get('benchmark_return'))} "
+                        f"({_pct(outcome.get('alpha'))} alpha) over "
+                        f"{outcome.get('sessions', '?')} sessions "
+                        f"({entry.get('date', '?')} to {exit_.get('date', '?')}, "
+                        f"{outcome.get('basis', 'basis not recorded')}); "
+                        "an observation, not a verdict on the horizon."
+                    )
+                else:
+                    lines.append(
+                        f"  {label} outcome: unavailable — "
+                        f"{outcome.get('reason', 'no observation')}."
+                    )
         if lesson:
             lines.append(f"  Lesson: {_clip(lesson.get('text'), 700)}")
         return lines

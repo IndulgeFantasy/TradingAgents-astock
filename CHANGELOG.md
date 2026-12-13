@@ -20,7 +20,10 @@ Breaking changes within the 0.x line are called out explicitly.
 - 评估新增 Position horizon views：20d 与 60d 各自按本窗口评分，5d 只做
   诊断；不选单一主窗口，避免事后按结果择窗口。
 - `decision_char_limit` 3000 → 4000，避免双 horizon + 双 thesis 被截断。
-- 记忆/绩效仍按旧单评级结算；双 horizon 结算留待 Phase 3。
+- 记忆/绩效双 horizon 结算（Phase 2b）：Markdown 日志写 `20d:` / `60d:`
+  两条 pending；结构化记忆按 horizon 记录 outcome，结算同时跑 20d/60d；
+  `performance` 新增 `by_horizon` 分组。旧记录无 horizon 归入 `legacy`，
+  不硬拆。
 
 ## [0.5.25] — 2026-12-12
 

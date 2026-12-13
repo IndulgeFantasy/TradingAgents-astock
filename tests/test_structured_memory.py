@@ -282,6 +282,74 @@ def test_settle_all_tickers_and_mirror_to_markdown(tmp_path):
     assert all("lesson" in entry["reflection"] for entry in entries)
 
 
+def test_settles_both_horizons_and_mirrors_to_markdown(tmp_path):
+    from tradingagents.graph.trading_graph import TradingAgentsGraph
+
+    structured = _memory(tmp_path)
+    legacy = TradingMemoryLog({"memory_log_path": str(tmp_path / "memory.md")})
+    decision = (
+        "**Rating**: Overweight\n\n"
+        "**Position Rating (20d)**: Underweight\n\n"
+        "**Position Rating (60d)**: Overweight\n"
+    )
+    legacy.store_decision("601318", "2026-01-05", decision)
+    structured.store_decision(
+        ticker="601318",
+        trade_date="2026-01-05",
+        rating="Overweight",
+        thesis="dual horizon thesis",
+        position_ratings={"20d": "Underweight", "60d": "Overweight"},
+        recorded="2026-01-05",
+    )
+
+    def observation(ticker, trade_date, sessions, benchmark="000300"):
+        return ReturnObservation(
+            ticker=ticker,
+            trade_date=trade_date,
+            holding_days=sessions,
+            entry_date="2026-01-06",
+            exit_date="2026-03-01",
+            entry_close=100.0,
+            exit_close=105.0,
+            benchmark_entry=4000.0,
+            benchmark_exit=4040.0,
+            raw=0.05,
+            benchmark_return=0.01,
+            alpha=0.04,
+            actual_days=sessions,
+        )
+
+    class Reflector:
+        def reflect_on_settled_decision(self, decision, outcome):
+            return "dual lesson"
+
+    fake = SimpleNamespace(
+        structured_memory=structured,
+        memory_log=legacy,
+        reflector=Reflector(),
+        config={
+            "memory_settlements_per_run": 5,
+            "memory_lessons_per_run": 2,
+            "deep_think_llm": "test-model",
+        },
+        _fetch_return_observation=observation,
+    )
+    fake._migrate_legacy_pending = lambda: None
+
+    TradingAgentsGraph._settle_structured_memory(fake)
+
+    decision_id = structured.decision_id("601318", "2026-01-05")
+    assert set(structured.outcomes_by_horizon(decision_id)) == {"20d", "60d"}
+    assert structured.lesson_for(decision_id) is not None
+
+    entries = {entry["horizon"]: entry for entry in legacy.load_entries()}
+    assert set(entries) == {"20d", "60d"}
+    assert entries["20d"]["holding"] == "20d"
+    assert entries["60d"]["holding"] == "60d"
+    assert all(not entry["pending"] for entry in entries.values())
+    assert all("dual lesson" in entry["reflection"] for entry in entries.values())
+
+
 def test_lesson_cap_leaves_the_rest_for_the_next_run(tmp_path):
     from tradingagents.graph.trading_graph import TradingAgentsGraph
 
@@ -419,3 +487,71 @@ def test_give_up_marks_old_decision_unsettleable(tmp_path):
     assert structured.due_decisions(limit=5) == []
     assert legacy.get_pending_entries() == []
     assert legacy.load_entries()[0]["raw"] == "n/a"
+
+
+DUAL_DECISION = (
+    "**Rating**: Overweight\n\n"
+    "**Position Rating (20d)**: Underweight\n\n"
+    "**Position Rating (60d)**: Overweight\n"
+)
+
+
+def test_parse_decision_markdown_extracts_position_horizons():
+    parsed = parse_decision_markdown(DUAL_DECISION)
+    assert parsed["position_ratings"] == {
+        "20d": "Underweight",
+        "60d": "Overweight",
+    }
+
+
+def test_dual_horizon_outcomes_settle_independently(tmp_path):
+    memory = _memory(tmp_path)
+    memory.store_decision(
+        ticker="601318",
+        trade_date="2026-08-24",
+        rating="Overweight",
+        position_ratings={"20d": "Underweight", "60d": "Overweight"},
+        recorded="2026-08-24",
+    )
+    decision_id = memory.decision_id("601318", "2026-08-24")
+    decision = memory.due_decisions(limit=5)[0]
+    assert decision["horizon_views"]["20d"]["rating"] == "Underweight"
+    assert decision["horizon_views"]["60d"]["rating"] == "Overweight"
+    assert memory.outcomes_by_horizon(decision_id) == {}
+
+    memory.record_outcome(
+        decision_id,
+        {
+            "state": "settled",
+            "raw": -0.02,
+            "alpha": -0.01,
+            "sessions": 20,
+            "resolved": "2026-09-21",
+        },
+        horizon="20d",
+    )
+    assert "20d" in memory.outcomes_by_horizon(decision_id)
+    assert "60d" not in memory.outcomes_by_horizon(decision_id)
+    # Still due because the 60d horizon has no outcome yet.
+    assert memory.due_decisions(limit=5)
+
+    memory.record_outcome(
+        decision_id,
+        {
+            "state": "settled",
+            "raw": 0.04,
+            "alpha": 0.03,
+            "sessions": 60,
+            "resolved": "2026-11-24",
+        },
+        horizon="60d",
+    )
+    assert set(memory.outcomes_by_horizon(decision_id)) == {"20d", "60d"}
+    assert memory.due_decisions(limit=5, include_lessons=False) == []
+    # The legacy `outcome_for` prefers the 60d medium-term view.
+    assert memory.outcome_for(decision_id)["horizon"] == "60d"
+
+    context = memory.get_past_context("601318", as_of="2026-12-13")
+    assert "20d Underweight / 60d Overweight" in context
+    assert "20d outcome" in context
+    assert "60d outcome" in context

@@ -241,9 +241,19 @@ alpha | holding]` 结构，且 holding 带 `d` 后缀）。
 
 ```text
 decision  id/effective/recorded/rating/horizon/thesis/observation{sessions,benchmark}
+          + horizon_views{20d,60d}/observation.horizons   # 双 horizon 决策
 outcome   decision/state/entry/exit/raw/benchmark_return/alpha/source/basis/resolved
+          + horizon{20d,60d}                              # 双 horizon 结算
 lesson    decision/text/resolved/recorded/model
 ```
+
+- 双 horizon 决策的 Markdown 日志写两条 pending：`20d: ...` / `60d: ...`；
+  `get_pending_entries()` 只返回没有 horizon 的旧条目，双 horizon 由
+  `StructuredMemoryLog` 结算，避免旧 5d 解析器误结算。
+- 结构化结算按 `horizon_views` 逐个 horizon 拉收益：20d 先到先结算，60d
+  到期后结算；`outcome_for()` 优先返回已结算的 60d，其次 20d/legacy。
+- `performance` 仍读 Markdown；新增 `by_horizon` 分组。旧记录无 horizon →
+  `legacy`，不硬拆。
 
 - `get_past_context(ticker, as_of=trade_date)` 按 `recorded <= as_of` 过滤决策，
   outcome/lesson 还要 `resolved <= as_of`；历史复盘不会读到之后才发生的结算。
@@ -258,7 +268,9 @@ lesson    decision/text/resolved/recorded/model
 - 超过 `memory_give_up_days` 仍拿不到价格 → `unsettleable`，不再无限重试；
   Markdown 同步标记为 `n/a`，`performance` 不会把它当成 0% 收益。
 - 每次结算会同步回 Markdown（`TradingMemoryLog.batch_update_with_outcomes`），
-  所以 `tradingagents performance` 仍读 Markdown，不需要改标签格式。
+  所以 `tradingagents performance` 仍读 Markdown。旧单评级条目格式不变；
+  双 horizon 条目用 `20d:` / `60d:` 前缀，`get_pending_entries()` 不返回它们，
+  避免旧 5d resolver 误结算。
 - 启动时 `_migrate_legacy_pending()` 把旧 Markdown 的 pending 条目补进 JSONL，
   升级后旧记录也能跨 ticker 结算。
 - `structured_memory_path` 可覆盖路径；不配时默认是 `memory_log_path` 的同名

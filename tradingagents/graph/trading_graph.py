@@ -732,6 +732,7 @@ class TradingAgentsGraph:
                 thesis=parsed["thesis"],
                 horizon=parsed["horizon"],
                 recorded=trade_date,
+                position_ratings=parsed.get("position_ratings"),
             )
 
     def _settle_structured_memory(self) -> None:
@@ -767,20 +768,30 @@ class TradingAgentsGraph:
             decision_id = str(decision.get("id") or "")
             ticker = str(decision.get("ticker") or "")
             effective = str(decision.get("effective") or "")[:10]
+            views = decision.get("horizon_views") or {}
+            benchmark = str(
+                (decision.get("observation") or {}).get("benchmark")
+                or "000300"
+            )
+            settled_updates: list[tuple[str, Any]] = []
             try:
-                sessions = int(
-                    (decision.get("observation") or {}).get("sessions") or 5
-                )
-                outcome = memory.outcome_for(decision_id)
-                if outcome is None:
+                for horizon in memory.horizons_for(decision):
+                    if horizon in memory.outcomes_by_horizon(decision_id):
+                        continue
+                    if horizon == "legacy":
+                        sessions = int(
+                            (decision.get("observation") or {}).get("sessions")
+                            or 5
+                        )
+                        markdown_horizon = None
+                    else:
+                        sessions = int(horizon[:-1])
+                        markdown_horizon = horizon
                     observation = self._fetch_return_observation(
                         ticker,
                         effective,
                         sessions,
-                        benchmark=str(
-                            (decision.get("observation") or {}).get("benchmark")
-                            or "000300"
-                        ),
+                        benchmark=benchmark,
                     )
                     if observation is None:
                         if memory.is_old_enough_to_give_up(decision):
@@ -796,16 +807,31 @@ class TradingAgentsGraph:
                                     "resolved": decision.get("recorded")
                                     or effective,
                                 },
+                                horizon=markdown_horizon,
                             )
                             self.memory_log.mark_unsettleable(
-                                ticker, effective, reason
+                                ticker,
+                                effective,
+                                reason,
+                                horizon=markdown_horizon,
                             )
                         continue
-                    memory.record_outcome(decision_id, observation.as_dict())
-                    outcome = memory.outcome_for(decision_id)
+                    memory.record_outcome(
+                        decision_id,
+                        observation.as_dict(),
+                        horizon=markdown_horizon,
+                    )
+                    settled_updates.append((horizon, observation))
 
+                outcome = memory.outcome_for(decision_id)
+                by_horizon = memory.outcomes_by_horizon(decision_id)
+                all_required = all(
+                    horizon in by_horizon
+                    for horizon in memory.horizons_for(decision)
+                )
                 if (
-                    outcome
+                    all_required
+                    and outcome
                     and outcome.get("state") == "settled"
                     and memory.lesson_for(decision_id) is None
                     and lessons_done < lesson_cap
@@ -830,28 +856,27 @@ class TradingAgentsGraph:
                         )
                         lessons_done += 1
 
-                if outcome and outcome.get("state") == "settled":
-                    lesson = memory.lesson_for(decision_id)
+                lesson = memory.lesson_for(decision_id)
+                for horizon, observation in settled_updates:
                     reflection = (
                         str(lesson.get("text"))
                         if lesson
                         else (
                             "Settled: "
-                            f"{float(outcome.get('raw', 0.0)):+.1%} raw, "
-                            f"{float(outcome.get('alpha', 0.0)):+.1%} alpha "
-                            f"over {outcome.get('sessions', sessions)} sessions."
+                            f"{float(observation.raw or 0.0):+.1%} raw, "
+                            f"{float(observation.alpha or 0.0):+.1%} alpha "
+                            f"over {observation.actual_days} sessions."
                         )
                     )
                     updates.append(
                         {
                             "ticker": ticker,
                             "trade_date": effective,
-                            "raw_return": float(outcome.get("raw", 0.0)),
-                            "alpha_return": float(outcome.get("alpha", 0.0)),
-                            "holding_days": int(
-                                outcome.get("sessions", sessions)
-                            ),
+                            "raw_return": float(observation.raw or 0.0),
+                            "alpha_return": float(observation.alpha or 0.0),
+                            "holding_days": int(observation.actual_days),
                             "reflection": reflection,
+                            "horizon": None if horizon == "legacy" else horizon,
                         }
                     )
             except Exception as exc:
@@ -1044,6 +1069,7 @@ class TradingAgentsGraph:
                 thesis=parsed["thesis"],
                 horizon=parsed["horizon"],
                 model=str(self.config.get("deep_think_llm") or ""),
+                position_ratings=parsed.get("position_ratings"),
             )
 
         # Clear checkpoint on successful completion to avoid stale state.

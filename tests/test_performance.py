@@ -270,3 +270,41 @@ def test_no_direction_warning_when_directional_sample_is_enough():
 
     assert s["direction_sample_is_meaningful"] is True
     assert "有方向的评级只有" not in format_report(s)
+
+
+def test_dual_horizon_entries_are_grouped_separately():
+    entries = [
+        {
+            "date": "2026-08-24",
+            "ticker": "601318",
+            "rating": "Underweight",
+            "horizon": "20d",
+            "pending": False,
+            "raw": "-2.0%",
+            "alpha": "-1.0%",
+            "holding": "20d",
+        },
+        {
+            "date": "2026-08-24",
+            "ticker": "601318",
+            "rating": "Overweight",
+            "horizon": "60d",
+            "pending": False,
+            "raw": "+4.0%",
+            "alpha": "+3.0%",
+            "holding": "60d",
+        },
+    ]
+    records = load_records(entries)
+    assert {record.horizon for record in records} == {"20d", "60d"}
+
+    summary = summarize(entries)
+    assert summary["by_horizon"]["20d"]["count"] == 1
+    assert summary["by_horizon"]["20d"]["direction_accuracy"] == pytest.approx(1.0)
+    assert summary["by_horizon"]["60d"]["count"] == 1
+    assert summary["by_horizon"]["60d"]["direction_accuracy"] == pytest.approx(1.0)
+
+    report = format_report(summary)
+    assert "按 horizon" in report
+    assert "20d" in report
+    assert "60d" in report

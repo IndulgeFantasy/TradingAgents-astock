@@ -66,6 +66,7 @@ class DecisionRecord:
     raw_return: float
     alpha_return: Optional[float]
     holding_days: Optional[int]
+    horizon: Optional[str] = None
 
 
 @dataclass
@@ -160,6 +161,7 @@ def load_records(entries: List[dict]) -> List[DecisionRecord]:
                 raw_return=raw,
                 alpha_return=_parse_pct(e.get("alpha")),
                 holding_days=holding_days,
+                horizon=e.get("horizon"),
             )
         )
     return records
@@ -204,6 +206,12 @@ def summarize(entries: List[dict]) -> Dict[str, Any]:
     for ticker in sorted({r.ticker for r in records}):
         by_ticker[ticker] = _stats([r for r in records if r.ticker == ticker])
 
+    by_horizon: Dict[str, GroupStats] = {}
+    for label in sorted({r.horizon or "legacy" for r in records}):
+        by_horizon[label] = _stats([
+            r for r in records if (r.horizon or "legacy") == label
+        ])
+
     overall = _stats(records)
     holdings = [r.holding_days for r in records if r.holding_days]
 
@@ -224,6 +232,7 @@ def summarize(entries: List[dict]) -> Dict[str, Any]:
         "overall": overall.as_dict(),
         "by_rating": {k: v.as_dict() for k, v in by_rating.items() if v.count},
         "by_ticker": {k: v.as_dict() for k, v in by_ticker.items()},
+        "by_horizon": {k: v.as_dict() for k, v in by_horizon.items() if v.count},
         "rating_monotonic": rating_monotonicity(by_rating),
         "date_range": (
             (min(r.date for r in records), max(r.date for r in records))
@@ -295,6 +304,25 @@ def format_report(summary: Dict[str, Any]) -> str:
         "「上涨占比」。Hold 不表态，不计入方向正确率。",
         "> A 股 beta 很强，跟着大盘涨不等于判断对，所以看 alpha 口径比看绝对收益更可靠。",
     ]
+
+    if any(label != "legacy" for label in summary.get("by_horizon", {})):
+        lines += [
+            "",
+            "## 按 horizon",
+            "",
+            "| horizon | 条数 | 方向正确率 | 平均alpha | 平均收益 |",
+            "|---|---|---|---|---|",
+        ]
+        for horizon, g in summary["by_horizon"].items():
+            lines.append(
+                f"| {horizon} | {g['count']} | {_rate(g['direction_accuracy'])} | "
+                f"{_pct(g['avg_alpha'])} | {_pct(g['avg_return'])} |"
+            )
+        lines += [
+            "",
+            "> 20d / 60d 是两条独立仓位观点，分别按本窗口结算；"
+            "legacy 是旧单评级记录，不参与 horizon 比较。",
+        ]
 
     if summary["by_rating"]:
         lines += ["", "## 按评级", "",
