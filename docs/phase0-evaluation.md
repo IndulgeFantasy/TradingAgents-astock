@@ -649,6 +649,21 @@ rating / position_action                                        # 60d 兼容别�
 
 记忆/绩效目前仍按旧单评级结算；双 horizon 结算留待 Phase 3。
 
+首条双 horizon smoke（2026-08-24，600519 / 601318，2/2 complete）：
+
+| 代码 | 20d 战术 | 60d 中期 | 旧 rating | Conflict | 决策字符 |
+|---|---|---|---|---:|---:|
+| 601318 | Hold | Overweight | Overweight | Yes | 3,705 |
+| 600519 | Underweight | Underweight | Underweight | Yes | 3,272 |
+
+- `position_horizons=dual` 2/2；
+- 601318 首次出现“20d 不追、60d 加仓”的显式分化；
+- 两条都低于 `decision_char_limit=4000`；
+- 评估：20d tactical n=1（601318 Hold 不计方向）raw +4.0%；
+  60d medium n=2 raw -5.1%、direction 50.0%；
+- 本批 Research Manager 有一次 structured-output 返回 `None`，已按设计回退
+  自由文本；不影响最终决策，但属于 provider 稳定性问题，需在重复 run 中观察。
+
 ## 下一步
 
 - **双观点评级 Phase 1 已落地**：`rating` 仍是仓位评级，新增
