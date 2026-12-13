@@ -179,7 +179,9 @@ F10 全量动态指标（v0.5.28）：`get_f10_metrics(code, curr_date, query, p
 当前快照指标在历史日期直接略去。查询先匹配 indicator label，再按页回退到 tab 名称。
 ⚠️ 不要退回到 `tables[i]` 或 tab 名称匹配，也不要因为 `get_financial_quarterly`
 没返回就断言指标不存在；`worth`/`holder` 等页面的结构化数据优先用
-`get_profit_forecast` / `get_stock_holder` 等专用工具。
+`get_profit_forecast` / `get_stock_holder` 等专用工具。`worth` 的目标价不存在于表格列，
+服务端会抓取研报摘要/全文并提取 `目标价...元`，查询层按**实际报告日期**截断；
+`query="目标价"` 只返回原文披露了目标价的报告，没有就明说，不得用现价/评级反推。
 
 估值倍数闸门（v0.5.27）：`set_valuation_framework` 的 `P_EV` 仅允许 `insurer`，且
 必须传 `ev_available=true` + `ev_period`（来自 `get_f10_metrics`）；未确认 EV 或 EV

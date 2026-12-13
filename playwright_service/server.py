@@ -2552,6 +2552,59 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                         : '默认';
                 }""")
                 await capture_tables(initial_label or "默认", 0)
+
+                # 研报/公告型页面（如 worth 的研报评级）把目标价、评级写在
+                # 自由文本摘要里，而不是表格列。抓取带日期的报告块，供查询层
+                # 按实际报告日期做 point-in-time 过滤；没有该结构的页面返回 []。
+                reports = await pw_page.evaluate("""() => {
+                    const out = [];
+                    const seen = new Set();
+                    const nodes = [...document.querySelectorAll(
+                        '#stockreport .profit-forecast-box dl,'
+                        + ' .profit-forecast-box dl, dl.hover'
+                    )];
+                    for (const dl of nodes) {
+                        const titleEl = dl.querySelector('.title');
+                        const dateEl = dl.querySelector('.date');
+                        const ratingEl = dl.querySelector('.subtitle');
+                        const dd = dl.querySelector('dd');
+                        const fullEl = dl.querySelector('.the_all .sub_cont');
+                        const title = titleEl
+                            ? (titleEl.innerText || '').trim() : '';
+                        const date = dateEl
+                            ? (dateEl.innerText || '').trim() : '';
+                        const rating = ratingEl
+                            ? (ratingEl.innerText || '')
+                                .trim().replace(/\\s+/g, '') : '';
+                        const abstract = dd
+                            ? (dd.innerText || '')
+                                .trim().replace(/\\s+/g, ' ') : '';
+                        const full = fullEl
+                            ? (fullEl.textContent || '')
+                                .trim().replace(/\\s+/g, ' ') : '';
+                        if (!title || !/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {
+                            continue;
+                        }
+                        const text = (abstract + ' ' + full).trim();
+                        const match = text.match(
+                            /目标价[^0-9]{0,16}([0-9]+(?:\\.[0-9]+)?)\\s*元/
+                        );
+                        const key = title + '|' + date;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        out.push({
+                            title: title,
+                            date: date,
+                            rating: rating,
+                            target_price: match ? Number(match[1]) : null,
+                            target_price_raw: match ? match[0] : '',
+                            abstract: abstract.slice(0, 1200),
+                            full_text: full.slice(0, 4000),
+                        });
+                        if (out.length >= 20) break;
+                    }
+                    return out;
+                }""")
                 visited = set()
 
                 # Click one unseen candidate at a time, re-discovering after
@@ -2634,6 +2687,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                     "page": page_name,
                     "url": pw_page.url,
                     "tabs": tabs,
+                    "reports": reports,
                     "responses": responses,
                     "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 }

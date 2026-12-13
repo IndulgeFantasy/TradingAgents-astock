@@ -2043,6 +2043,29 @@ def _f10_keyword_matches(keyword: str, text: str) -> bool:
     return any(alias in lowered for alias in _F10_QUERY_ALIASES.get(needle, ()))
 
 
+def _f10_report_excerpt(report: dict, keywords: list[str]) -> str:
+    text = str(report.get("abstract") or report.get("full_text") or "")
+    if not text:
+        return ""
+    lowered = text.lower()
+    positions = [
+        lowered.find(keyword.lower())
+        for keyword in keywords
+        if keyword and lowered.find(keyword.lower()) >= 0
+    ]
+    target_pos = text.find("目标价")
+    if target_pos >= 0:
+        positions.append(target_pos)
+    pos = min(positions) if positions else 0
+    start = max(0, pos - 60)
+    end = min(len(text), pos + 240)
+    return (
+        ("..." if start > 0 else "")
+        + text[start:end]
+        + ("..." if end < len(text) else "")
+    )
+
+
 @tool("get_f10_metrics")
 def get_f10_metrics(
     code: str,
@@ -2108,10 +2131,25 @@ def get_f10_metrics(
         for metric in _f10_snapshot_metrics(snapshot):
             metric["page"] = page_key
             metrics.append(metric)
-    if not metrics:
+
+    # Report abstracts carry fields that are not table columns (e.g. target
+    # price).  Filter by the actual report date, not the statutory deadline.
+    reports: list[dict] = []
+    for page_key, snapshot in snapshots.items():
+        if not snapshot.get("success"):
+            continue
+        for report in snapshot.get("reports") or []:
+            report_date = str(report.get("date") or "")[:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", report_date):
+                continue
+            if report_date > str(curr_date)[:10]:
+                continue
+            reports.append({**report, "page": page_key, "date": report_date})
+
+    if not metrics and not reports:
         return (
             f"[F10指标] {code}: 未从 F10 页面（{', '.join(pages)}）解析出任何"
-            "指标表格；不要编造指标值。"
+            "指标表格或研报文本；不要编造指标值。"
         )
 
     historical = str(curr_date)[:10] < date.today().isoformat()
@@ -2156,7 +2194,8 @@ def get_f10_metrics(
         f"# 数据源: 同花顺 F10 全量快照 | "
         f"{fetched_at[0] if fetched_at else ''}"
         + (f" ~ {fetched_at[-1]}" if len(fetched_at) > 1 else ""),
-        f"# 快照 tab 数: {tab_count} | 解析指标数: {len(metrics)}",
+        f"# 快照 tab 数: {tab_count} | 解析指标数: {len(metrics)}"
+        + (f" | 研报文本: {len(reports)} 条" if reports else ""),
     ]
     if failed:
         lines.append(
@@ -2166,11 +2205,12 @@ def get_f10_metrics(
     if historical:
         lines.append(
             "# 历史分析：报告期按法定披露截止日保守截断（中报 8/31、年报 4/30），"
-            "不包含分析日之后才披露的数据；无报告期/日期的当前快照指标已略去。"
+            "不包含分析日之后才披露的数据；无报告期/日期的当前快照指标已略去；"
+            "研报文本按实际报告日期截断。"
         )
         if dropped_current:
             lines.append(f"# 已略去 {dropped_current} 个无日期当前快照值")
-    if not filtered:
+    if not filtered and not reports:
         lines.append("")
         if historical:
             lines.append(
@@ -2186,6 +2226,32 @@ def get_f10_metrics(
         for item in re.split(r"[|,，\s]+", str(query or ""))
         if item.strip()
     ]
+    target_query = any(
+        keyword.lower() in {"目标价", "target", "targetprice", "目标"}
+        for keyword in keywords
+    )
+    report_query = any(
+        keyword.lower() in {"研报", "报告", "评级", "评级明细"}
+        for keyword in keywords
+    )
+    report_matches: list[dict] = []
+    for report in reports:
+        haystack = " ".join(
+            str(report.get(field) or "")
+            for field in (
+                "title",
+                "rating",
+                "abstract",
+                "full_text",
+                "target_price_raw",
+            )
+        )
+        if target_query and report.get("target_price") is None:
+            continue
+        if report_query or any(
+            _f10_keyword_matches(keyword, haystack) for keyword in keywords
+        ):
+            report_matches.append(report)
 
     by_page: dict[str, dict[str, list[str]]] = {}
     for metric in filtered:
@@ -2196,20 +2262,37 @@ def get_f10_metrics(
 
     if not keywords:
         lines.append("")
-        lines.append("## 可用页面 / tab / 指标")
-        multi = len(by_page) > 1
-        label_cap = 12 if multi else 60
-        tab_cap = 6 if multi else 12
-        for page_key, tabs in by_page.items():
-            if multi:
-                lines.append(f"### 页面: {page_key}")
-            for tab, labels in list(tabs.items())[:tab_cap]:
-                prefix = f"- {tab or '默认'}" if multi else f"### {tab or '默认'}"
-                lines.append(prefix + ": " + " | ".join(labels[:label_cap]))
-                if len(labels) > label_cap:
-                    lines.append(
-                        f"  ... 其余 {len(labels) - label_cap} 项请用 query 关键词查"
+        if by_page:
+            lines.append("## 可用页面 / tab / 指标")
+            multi = len(by_page) > 1
+            label_cap = 12 if multi else 60
+            tab_cap = 6 if multi else 12
+            for page_key, tabs in by_page.items():
+                if multi:
+                    lines.append(f"### 页面: {page_key}")
+                for tab, labels in list(tabs.items())[:tab_cap]:
+                    prefix = (
+                        f"- {tab or '默认'}" if multi else f"### {tab or '默认'}"
                     )
+                    lines.append(prefix + ": " + " | ".join(labels[:label_cap]))
+                    if len(labels) > label_cap:
+                        lines.append(
+                            f"  ... 其余 {len(labels) - label_cap} 项请用 query 关键词查"
+                        )
+        if reports:
+            lines.append("")
+            lines.append(
+                f"## 研报文本目录（{len(reports)} 条；query=\"目标价\" 可提取目标价）"
+            )
+            for report in reports[:8]:
+                title = str(report.get("title") or "")
+                institution = title.split("：", 1)[0] if "：" in title else ""
+                target = report.get("target_price")
+                target_text = f"{target:g} 元" if target is not None else "未披露"
+                lines.append(
+                    f"- {report['date']} | {institution} | "
+                    f"{report.get('rating') or '-'} | 目标价 {target_text}"
+                )
         return "\n".join(lines)
 
     label_matches = [
@@ -2242,7 +2325,7 @@ def get_f10_metrics(
         ]
         tab_matches.extend(page_hits[:8])
     matches = label_matches + tab_matches
-    if not matches:
+    if not matches and not report_matches:
         # Fallback: raw XHR bodies may contain metrics not rendered as tables.
         snippets = []
         for page_key, snapshot in snapshots.items():
@@ -2278,6 +2361,11 @@ def get_f10_metrics(
                 break
         lines.append("")
         lines.append(f"> 未在表格中找到匹配 `{query}` 的指标。")
+        if target_query:
+            lines.append(
+                f"> 已检索 {len(reports)} 条分析日之前披露的研报文本，"
+                "未发现原文目标价；不会用现价/评级反推目标价。"
+            )
         if snippets:
             lines.append("可能相关的 XHR 片段：")
             lines.extend(snippets)
@@ -2320,6 +2408,30 @@ def get_f10_metrics(
                 lines.append(f"- {label}: {raw}")
     if len(matches) > 20:
         lines.append(f"\n（仅显示前 20 条，共 {len(matches)} 条匹配）")
+
+    if report_matches:
+        lines.append("")
+        lines.append("## 研报文本（按实际报告日期截断；目标价仅摘录报告原文，不是一致预期）")
+        for report in report_matches[:5]:
+            title = str(report.get("title") or "")
+            institution = title.split("：", 1)[0] if "：" in title else ""
+            target = report.get("target_price")
+            heading = (
+                f"### {report['date']} | {institution or '机构未注明'} | "
+                f"{report.get('rating') or '评级未注明'}"
+            )
+            if target is not None:
+                heading += f" | 目标价 {target:g} 元"
+            lines.append(heading)
+            if title:
+                lines.append(f"- 标题: {title}")
+            excerpt = _f10_report_excerpt(report, keywords)
+            if excerpt:
+                lines.append(f"- 摘要: {excerpt}")
+        if len(report_matches) > 5:
+            lines.append(
+                f"\n（仅显示前 5 条研报，共 {len(report_matches)} 条匹配）"
+            )
     return "\n".join(lines)
 
 

@@ -288,6 +288,63 @@ def test_f10_metrics_caption_distinguishes_identical_headers(monkeypatch):
     assert "单位：亿元" in text
 
 
+def test_f10_metrics_extracts_target_price_from_report_text(monkeypatch):
+    snapshot = {
+        "success": True,
+        "code": "601318",
+        "page": "worth",
+        "fetched_at": "2026-12-13T16:00:00",
+        "tabs": [],
+        "reports": [
+            {
+                "title": "东方证券：2026年三季报点评",
+                "date": "2026-11-02",
+                "rating": "买入",
+                "target_price": 77.96,
+                "target_price_raw": "目标价77.96元",
+                "abstract": "估值方面，维持0.9倍P/EV，对应目标价77.96元。",
+                "full_text": "",
+            },
+            {
+                "title": "华西证券：2026年三季报点评",
+                "date": "2026-10-30",
+                "rating": "买入",
+                "target_price": None,
+                "target_price_raw": "",
+                "abstract": "下调归母净利润预测。",
+                "full_text": "",
+            },
+        ],
+        "responses": [],
+    }
+    monkeypatch.setattr(
+        playwright_tools, "_f10_snapshot", lambda code, page="finance": snapshot
+    )
+    text = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2026-12-13",
+            "query": "目标价",
+            "page": "worth",
+        }
+    )
+    assert "77.96" in text
+    assert "东方证券" in text
+    assert "华西证券" not in text
+    assert "未在表格中找到" not in text
+
+    historical = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2026-11-01",
+            "query": "目标价",
+            "page": "worth",
+        }
+    )
+    assert "77.96" not in historical
+    assert "未在表格中找到" in historical
+
+
 def test_f10_metrics_historical_omits_undated_current_snapshot(monkeypatch):
     snapshot = {
         "success": True,
