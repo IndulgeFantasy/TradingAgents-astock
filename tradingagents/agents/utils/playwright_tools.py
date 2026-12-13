@@ -1746,10 +1746,83 @@ def _f10_value_parts(value) -> tuple[float | None, str]:
     return number * multiplier.get(unit, 1.0), unit
 
 
+def _f10_pair_rows(rows: list[list[str]]) -> list[dict]:
+    """Parse rows/cells shaped like ``label：value``.
+
+    Company profile tables put several fields per row and sometimes one field
+    per single-cell row.  The generic matrix parser ignores those, so collect
+    them separately without turning long prose paragraphs into metrics.
+    """
+    skip_labels = {
+        "注", "备注", "说明", "数据来源", "更新时间", "科目", "年度",
+        "指标", "项目", "报告期", "日期",
+    }
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        for cell in row:
+            text = str(cell or "").strip()
+            if not text:
+                continue
+            separator = "：" if "：" in text else (":" if ":" in text else "")
+            if not separator:
+                continue
+            label, _, value = text.partition(separator)
+            label = label.strip()
+            value = value.strip()
+            if re.search(r"[\u4e00-\u9fff]", label):
+                label = re.sub(r"\s+", "", label)
+            if (
+                not label
+                or len(label) > 24
+                or not value
+                or label in skip_labels
+                or label in seen
+            ):
+                continue
+            seen.add(label)
+            out.append({"label": label, "values": {"": value[:500]}})
+    return out
+
+
+def _f10_merge_row_lists(primary: list[dict], extra: list[dict]) -> list[dict]:
+    def has_value(row: dict) -> bool:
+        return any(
+            str(value or "").strip() for value in row.get("values", {}).values()
+        )
+
+    out: list[dict] = []
+    index: dict[str, int] = {}
+    for row in primary + extra:
+        label = str(row.get("label") or "")
+        if not label:
+            continue
+        if label in index:
+            existing = out[index[label]]
+            if not has_value(existing) and has_value(row):
+                values = row.get("values") or {}
+                # Keep the period key from the matrix row (event dates etc.)
+                # while taking the value from the label：value cell.
+                if existing.get("values") and "" in values:
+                    value = values[""]
+                    out[index[label]] = {
+                        **row,
+                        "values": {
+                            period: value for period in existing["values"]
+                        },
+                    }
+            continue
+        index[label] = len(out)
+        out.append(row)
+    return out
+
+
 def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
     """Generic matrix parser: label column + period columns (or transpose)."""
     if not rows or len(rows) < 2:
         return []
+
+    pair_rows = _f10_pair_rows(rows)
 
     # Header orientation candidates.
     best_row = None
@@ -1785,7 +1858,7 @@ def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
             }
             if values and any(_f10_value_present(v) for v in values.values()):
                 out.append({"label": label, "values": values})
-        return out
+        return _f10_merge_row_lists(out, pair_rows)
 
     out = []
     if best_row is not None and best_periods:
@@ -1814,17 +1887,21 @@ def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
                     values[period_labels[position]] = str(row[cell_index]).strip()
             if values and any(_f10_value_present(v) for v in values.values()):
                 out.append({"label": label, "values": values})
-        return out
+        return _f10_merge_row_lists(out, pair_rows)
 
     # Fallback: label/value pairs without a period axis.
     for row in rows:
         if len(row) < 2:
             continue
+        if any(("：" in str(cell) or ":" in str(cell)) for cell in row):
+            # Handled by _f10_pair_rows; avoid using a whole
+            # "label：value" cell as the metric label.
+            continue
         label = str(row[0]).strip()
         value = str(row[1]).strip()
         if label and not _f10_period_end(label) and _f10_value_present(value):
             out.append({"label": label, "values": {"": value}})
-    return out
+    return _f10_merge_row_lists(out, pair_rows)
 
 
 def _resolve_f10_pages(page: str) -> list[str]:
@@ -1881,6 +1958,12 @@ def _f10_merge_group(tables: list[list[list[str]]]) -> list[dict]:
     这里按结构而不是表下标合并；任何一张表缺失就退回逐表解析。
     """
     if len(tables) < 2:
+        return []
+    # Frozen-column widgets have at most 5 tables (label header/labels,
+    # duplicated period headers, values).  Larger groups are page-level
+    # wrappers mixing unrelated tables (e.g. holdings + penalties); merging
+    # them pairs the wrong labels and values.
+    if len(tables) > 5:
         return []
 
     header_row: list[str] | None = None
@@ -1979,14 +2062,45 @@ def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
 
     def add_metric(tab_label: str, caption: str, row: dict) -> None:
         label = " ".join(str(row["label"]).split())
+        if re.search(r"[\u4e00-\u9fff]", label):
+            label = re.sub(r"\s+", "", label)
+        values = dict(row["values"])
+        # Long "label：value" strings sometimes arrive as the whole cell from
+        # list-oriented tables.  Split them so the label stays queryable and
+        # the value is not duplicated.
+        if len(label) > 12 and ("：" in label or ":" in label):
+            separator = "：" if "：" in label else ":"
+            prefix, _, rest = label.partition(separator)
+            if prefix.strip() and rest.strip():
+                label = prefix.strip()
+                values = {
+                    period: (
+                        str(raw)[len(row["label"]):].lstrip("：: ")
+                        if str(raw).startswith(str(row["label"]))
+                        else raw
+                    )
+                    for period, raw in values.items()
+                }
         caption = _f10_short_caption(caption)
-        dated = sum(1 for period in row["values"] if _f10_period_end(period))
+        dated = sum(1 for period in values if _f10_period_end(period))
         key = (label, caption)
         existing = by_key.get(key)
         if existing is not None:
+            current = metrics[existing]
+            if not any(
+                str(value or "").strip()
+                for value in current["values"].values()
+            ) and any(str(value or "").strip() for value in values.values()):
+                metrics[existing] = {
+                    "page": page,
+                    "tab": tab_label,
+                    "caption": caption,
+                    "label": label,
+                    "values": values,
+                }
+                return
             # Same indicator captured in both the report-period and the annual
             # view: keep the report-period (date-keyed) variant.
-            current = metrics[existing]
             current_dated = sum(
                 1 for period in current["values"] if _f10_period_end(period)
             )
@@ -1997,7 +2111,7 @@ def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
                 "tab": tab_label,
                 "caption": caption,
                 "label": label,
-                "values": row["values"],
+                "values": values,
             }
             return
         by_key[key] = len(metrics)
@@ -2007,7 +2121,7 @@ def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
                 "tab": tab_label,
                 "caption": caption,
                 "label": label,
-                "values": row["values"],
+                "values": values,
             }
         )
 
@@ -2124,6 +2238,8 @@ def get_f10_metrics(
             f"{item}: {error}" for item, error in failed.items()
         )
 
+    historical = str(curr_date)[:10] < date.today().isoformat()
+
     metrics: list[dict] = []
     for page_key, snapshot in snapshots.items():
         if not snapshot.get("success"):
@@ -2146,13 +2262,49 @@ def get_f10_metrics(
                 continue
             reports.append({**report, "page": page_key, "date": report_date})
 
-    if not metrics and not reports:
+    report_haystacks = [
+        " ".join(
+            str(report.get(field) or "")
+            for field in ("abstract", "full_text")
+        )[:2000]
+        for report in reports
+    ]
+    texts: list[dict] = []
+    for page_key, snapshot in snapshots.items():
+        if not snapshot.get("success"):
+            continue
+        for block in snapshot.get("texts") or []:
+            text = " ".join(str(block.get("text") or "").split())
+            if len(text) < 40:
+                continue
+            block_date = str(block.get("date") or "")[:10]
+            if historical:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", block_date):
+                    continue
+                if block_date > str(curr_date)[:10]:
+                    continue
+            if any(
+                text[:160] in haystack or haystack[:160] in text
+                for haystack in report_haystacks
+                if haystack
+            ):
+                continue
+            texts.append(
+                {
+                    "page": page_key,
+                    "label": str(block.get("label") or ""),
+                    "caption": str(block.get("caption") or ""),
+                    "date": block_date,
+                    "text": text,
+                }
+            )
+
+    if not metrics and not reports and not texts:
         return (
             f"[F10指标] {code}: 未从 F10 页面（{', '.join(pages)}）解析出任何"
-            "指标表格或研报文本；不要编造指标值。"
+            "指标表格、研报文本或正文段落；不要编造指标值。"
         )
 
-    historical = str(curr_date)[:10] < date.today().isoformat()
     # Point-in-time: period-keyed values use the statutory disclosure deadline
     # (F10 has no per-row announcement date).  Undated current-snapshot metrics
     # are only valid for a current-date analysis; for historical runs they are
@@ -2195,7 +2347,8 @@ def get_f10_metrics(
         f"{fetched_at[0] if fetched_at else ''}"
         + (f" ~ {fetched_at[-1]}" if len(fetched_at) > 1 else ""),
         f"# 快照 tab 数: {tab_count} | 解析指标数: {len(metrics)}"
-        + (f" | 研报文本: {len(reports)} 条" if reports else ""),
+        + (f" | 研报文本: {len(reports)} 条" if reports else "")
+        + (f" | 正文段落: {len(texts)} 段" if texts else ""),
     ]
     if failed:
         lines.append(
@@ -2210,7 +2363,7 @@ def get_f10_metrics(
         )
         if dropped_current:
             lines.append(f"# 已略去 {dropped_current} 个无日期当前快照值")
-    if not filtered and not reports:
+    if not filtered and not reports and not texts:
         lines.append("")
         if historical:
             lines.append(
@@ -2253,6 +2406,17 @@ def get_f10_metrics(
         ):
             report_matches.append(report)
 
+    text_matches = [
+        block
+        for block in texts
+        if any(
+            _f10_keyword_matches(
+                keyword, f"{block.get('caption', '')} {block.get('text', '')}"
+            )
+            for keyword in keywords
+        )
+    ]
+
     by_page: dict[str, dict[str, list[str]]] = {}
     for metric in filtered:
         tabs = by_page.setdefault(metric.get("page") or "", {})
@@ -2293,6 +2457,20 @@ def get_f10_metrics(
                     f"- {report['date']} | {institution} | "
                     f"{report.get('rating') or '-'} | 目标价 {target_text}"
                 )
+        if texts:
+            lines.append("")
+            lines.append(
+                f"## 正文段落目录（{len(texts)} 段；query 关键词可检索全文）"
+            )
+            for block in texts[:10]:
+                caption = str(
+                    block.get("caption") or block.get("label") or "正文"
+                )
+                date_text = str(block.get("date") or "")
+                prefix = f"- {date_text} | " if date_text else "- "
+                lines.append(
+                    f"{prefix}{caption} | {str(block.get('text') or '')[:60]}"
+                )
         return "\n".join(lines)
 
     label_matches = [
@@ -2325,7 +2503,7 @@ def get_f10_metrics(
         ]
         tab_matches.extend(page_hits[:8])
     matches = label_matches + tab_matches
-    if not matches and not report_matches:
+    if not matches and not report_matches and not text_matches:
         # Fallback: raw XHR bodies may contain metrics not rendered as tables.
         snippets = []
         for page_key, snapshot in snapshots.items():
@@ -2431,6 +2609,42 @@ def get_f10_metrics(
         if len(report_matches) > 5:
             lines.append(
                 f"\n（仅显示前 5 条研报，共 {len(report_matches)} 条匹配）"
+            )
+
+    if text_matches:
+        lines.append("")
+        lines.append(
+            "## 正文段落（经营评述/题材要点/公司资料等；"
+            "历史分析只保留有明确日期且不晚于分析日的段落）"
+        )
+        for block in text_matches[:5]:
+            text = str(block.get("text") or "")
+            lowered = text.lower()
+            positions = [
+                lowered.find(keyword.lower())
+                for keyword in keywords
+                if lowered.find(keyword.lower()) >= 0
+            ]
+            pos = min(positions) if positions else 0
+            excerpt = text[max(0, pos - 80):pos + 320]
+            if pos > 80:
+                excerpt = "..." + excerpt
+            if pos + 320 < len(text):
+                excerpt += "..."
+            caption = str(block.get("caption") or block.get("label") or "正文")
+            date_text = str(block.get("date") or "")
+            heading = f"### {caption}"
+            if date_text:
+                heading += f" | {date_text}"
+            if multi:
+                heading = f"### {block.get('page') or ''} | {caption}" + (
+                    f" | {date_text}" if date_text else ""
+                )
+            lines.append(heading)
+            lines.append(f"- {excerpt}")
+        if len(text_matches) > 5:
+            lines.append(
+                f"\n（仅显示前 5 段正文，共 {len(text_matches)} 段匹配）"
             )
     return "\n".join(lines)
 

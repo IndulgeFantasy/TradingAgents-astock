@@ -175,8 +175,11 @@ F10 全量动态指标（v0.5.28）：`get_f10_metrics(code, curr_date, query, p
 `news` / `concept`；`all` 由工具并发抓取全部页面。页面内部仍**动态枚举** tab/子 tab
 （**不按 tab 名称白名单**），抓取所有可见 table 与同域 XHR；冻结首列的“指标名 /
 报告期 / 数值”分表按 group 结构化合并，嵌套父表（>30 列或 >80 行）会被丢弃，避免
-把扁平布局表当成指标。历史分析按 `_statement_deadline` 保守截断；无报告期/日期的
-当前快照指标在历史日期直接略去。查询先匹配 indicator label，再按页回退到 tab 名称。
+把扁平布局表当成指标。非表格正文（经营评述、题材要点、公司资料、违规处理、杜邦分析）
+按 tab 状态抓取为 `texts`，`label：value` 单元格单独解析；正文/研报按**段落/报告日期**
+做 point-in-time，无日期的当前快照正文在历史日期略去。历史分析按
+`_statement_deadline` 保守截断；无报告期/日期的当前快照指标在历史日期直接略去。
+查询先匹配 indicator label，再按页回退到 tab 名称。
 ⚠️ 不要退回到 `tables[i]` 或 tab 名称匹配，也不要因为 `get_financial_quarterly`
 没返回就断言指标不存在；`worth`/`holder` 等页面的结构化数据优先用
 `get_profit_forecast` / `get_stock_holder` 等专用工具。`worth` 的目标价不存在于表格列，

@@ -2309,6 +2309,8 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
 
                 tabs = []
                 seen_tables = set()
+                texts = []
+                seen_texts = set()
 
                 async def capture_tables(label, depth):
                     # Capture visible tables together with a *group* key.
@@ -2451,6 +2453,114 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                         return h;
                     }""")
 
+                async def capture_texts(label):
+                    # Generic free-text capture: sections such as 经营评述、题材要点、
+                    # 公司详细情况、违规处理 live in divs, not tables.  Keep
+                    # leaf-ish blocks, drop navigation/disclaimer chrome, and
+                    # attach the nearest short heading plus an explicit date when
+                    # present.  Point-in-time filtering happens in the tool.
+                    blocks = await pw_page.evaluate("""() => {
+                        const out = [];
+                        const visible = (el) => {
+                            const style = getComputedStyle(el);
+                            if (style.display === 'none' ||
+                                style.visibility === 'hidden' ||
+                                style.opacity === '0') return false;
+                            const r = el.getBoundingClientRect();
+                            return r.width > 2 && r.height > 2;
+                        };
+                        const chrome = [
+                            '免责声明', 'i问董秘', '最新动态', '同花顺F10',
+                            '返回顶部', 'All Rights Reserved', '查看更多',
+                            '展开>>', '谢谢您的支持', '上一页', '下一页'
+                        ];
+                        const blocks = [];
+                        for (const el of document.querySelectorAll(
+                            'div,p,dd,section,article,li'
+                        )) {
+                            if (el.closest('table')) continue;
+                            if (el.closest('script,style,noscript')) continue;
+                            // Section wrappers that contain tables mix table
+                            // values into the prose; keep the inner paragraphs.
+                            if (el.querySelector('table')) continue;
+                            if (!visible(el)) continue;
+                            const text = (el.innerText || '')
+                                .trim().replace(/\\s+/g, ' ');
+                            if (text.length < 40 || text.length > 1600) continue;
+                            if (chrome.some(s => text.includes(s))) continue;
+                            if (text.includes('{') && text.includes('display'))
+                                continue;
+                            // Leaf-ish only: avoid capturing a parent wrapper
+                            // whose text is just the concatenation of children.
+                            if ([...el.children].some(child => {
+                                const childText = (child.innerText || '')
+                                    .trim().replace(/\\s+/g, ' ');
+                                return childText.length >= text.length * 0.7;
+                            })) continue;
+                            // Prefer the outer block: skip blocks whose text is
+                            // already contained in an earlier captured block.
+                            if (blocks.some(b =>
+                                b.text.includes(text) || text.includes(b.text)
+                            )) continue;
+                            let caption = '';
+                            let n = el;
+                            for (let i = 0; i < 5 && n && !caption; i++) {
+                                const heading = n.querySelector(
+                                    ':scope > h1, :scope > h2, :scope > h3,'
+                                    + ' :scope > h4, :scope > .title,'
+                                    + ' :scope > .subtitle'
+                                );
+                                if (heading) {
+                                    const t = (heading.innerText || '')
+                                        .trim().replace(/\\s+/g, ' ');
+                                    if (t && t.length <= 40) caption = t;
+                                }
+                                if (!caption) {
+                                    let prev = n.previousElementSibling;
+                                    while (prev) {
+                                        const t = (prev.innerText || '')
+                                            .trim().replace(/\\s+/g, ' ');
+                                        if (t && t.length <= 30 &&
+                                            !t.includes('{') &&
+                                            !chrome.some(s => t.includes(s))) {
+                                            caption = t;
+                                            break;
+                                        }
+                                        prev = prev.previousElementSibling;
+                                    }
+                                }
+                                n = n.parentElement;
+                            }
+                            const dateMatch = text.match(
+                                /(20\\d{2})[-/](\\d{1,2})[-/](\\d{1,2})/
+                            );
+                            const date = dateMatch
+                                ? dateMatch[1] + '-'
+                                    + String(dateMatch[2]).padStart(2, '0') + '-'
+                                    + String(dateMatch[3]).padStart(2, '0')
+                                : '';
+                            blocks.push({
+                                caption: caption,
+                                date: date,
+                                text: text.slice(0, 1600),
+                            });
+                            if (blocks.length >= 40) break;
+                        }
+                        return blocks;
+                    }""")
+                    for block in blocks or []:
+                        text = str(block.get("text") or "")
+                        key = text[:160]
+                        if key in seen_texts:
+                            continue
+                        seen_texts.add(key)
+                        texts.append({
+                            "label": str(label or ""),
+                            "caption": str(block.get("caption") or ""),
+                            "date": str(block.get("date") or ""),
+                            "text": text,
+                        })
+
                 async def discover_candidates():
                     # Restrict discovery to the financial-table widget (the
                     # largest table's 6th ancestor), not the whole page: this
@@ -2552,6 +2662,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                         : '默认';
                 }""")
                 await capture_tables(initial_label or "默认", 0)
+                await capture_texts(initial_label or "默认")
 
                 # 研报/公告型页面（如 worth 的研报评级）把目标价、评级写在
                 # 自由文本摘要里，而不是表格列。抓取带日期的报告块，供查询层
@@ -2673,6 +2784,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                         await capture_tables(
                             cand.get("text") or "", cand.get("depth") or 1
                         )
+                        await capture_texts(cand.get("text") or "")
                     except Exception:
                         continue
 
@@ -2688,6 +2800,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                     "url": pw_page.url,
                     "tabs": tabs,
                     "reports": reports,
+                    "texts": texts,
                     "responses": responses,
                     "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 }

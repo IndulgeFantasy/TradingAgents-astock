@@ -243,6 +243,32 @@ def test_f10_period_end_rejects_axis_numbers():
     assert playwright_tools._f10_period_end("2050") is None
 
 
+def test_f10_pair_rows_parse_label_value_cells():
+    rows = [
+        ["主营业务： 提供多元化的金融产品及服务。", "电话： 86-400"],
+        ["总 经 理： 谢永林"],
+    ]
+    parsed = playwright_tools._f10_pair_rows(rows)
+    values = {row["label"]: row["values"][""] for row in parsed}
+    assert values["主营业务"] == "提供多元化的金融产品及服务。"
+    assert values["电话"] == "86-400"
+    assert values["总经理"] == "谢永林"
+
+
+def test_f10_merge_group_rejects_page_level_wrapper():
+    # Six unrelated tables under one wrapper must not be merged into a fake
+    # label/header/value group.
+    tables = [
+        [["公告日期：2023-01-29", "处罚金额：--"]],
+        [["处罚对象：公司A", "违规行为："]],
+        [["处罚说明：说明A"]],
+        [["变动股东", "变动数量"], ["2026-05-27", "增持100股"]],
+        [["公告日期：2022-06-24", "处罚金额：--"]],
+        [["处罚对象：公司B", "违规行为："]],
+    ]
+    assert playwright_tools._f10_merge_group(tables) == []
+
+
 def test_f10_metrics_caption_distinguishes_identical_headers(monkeypatch):
     """盈利预测页多张表共用同一表头，靠附近标题区分 EPS / 净利润。"""
     snapshot = {
@@ -343,6 +369,73 @@ def test_f10_metrics_extracts_target_price_from_report_text(monkeypatch):
     )
     assert "77.96" not in historical
     assert "未在表格中找到" in historical
+
+
+def test_f10_metrics_includes_free_text_sections(monkeypatch):
+    snapshot = {
+        "success": True,
+        "code": "601318",
+        "page": "operate",
+        "fetched_at": "2026-12-13T16:00:00",
+        "tabs": [],
+        "reports": [],
+        "texts": [
+            {
+                "label": "董事会经营评述",
+                "caption": "3.1 经营业绩亮点",
+                "date": "",
+                "text": (
+                    "2026年前三季度，集团实现归属于母公司股东的净利润966.5亿元，"
+                    "同比增长8.3%，寿险及健康险业务保持稳健。"
+                ),
+            },
+            {
+                "label": "公司大事",
+                "caption": "违规处理",
+                "date": "2023-01-29",
+                "text": (
+                    "公告日期：2023-01-29 处罚对象：公司子公司，"
+                    "处罚说明：上述事实违反相关监管规定，采取出具警示函的监管措施。"
+                ),
+            },
+        ],
+        "responses": [],
+    }
+    monkeypatch.setattr(
+        playwright_tools, "_f10_snapshot", lambda code, page="finance": snapshot
+    )
+    current = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": date.today().isoformat(),
+            "query": "净利润",
+            "page": "operate",
+        }
+    )
+    assert "正文段落" in current
+    assert "966.5亿元" in current
+
+    # Undated free text is current-snapshot only; historical runs omit it.
+    historical = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2024-01-02",
+            "query": "净利润",
+            "page": "operate",
+        }
+    )
+    assert "966.5亿元" not in historical
+
+    # Dated text is kept when its date is on/before the analysis date.
+    dated = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2024-01-02",
+            "query": "处罚对象",
+            "page": "company",
+        }
+    )
+    assert "公司子公司" in dated
 
 
 def test_f10_metrics_historical_omits_undated_current_snapshot(monkeypatch):
