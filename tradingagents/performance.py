@@ -321,7 +321,9 @@ def format_report(summary: Dict[str, Any]) -> str:
         lines += [
             "",
             "> 20d / 60d 是两条独立仓位观点，分别按本窗口结算；"
-            "legacy 是旧单评级记录，不参与 horizon 比较。",
+            "legacy 是旧单评级记录，不参与 horizon 比较。"
+            "上面的「整体 / 按评级」把 20d 和 60d 各算一条，"
+            "判断各 horizon 准不准请以本表为准。",
         ]
 
     if summary["by_rating"]:
