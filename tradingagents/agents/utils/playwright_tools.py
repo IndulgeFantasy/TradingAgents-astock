@@ -2363,6 +2363,12 @@ def get_f10_metrics(
         )
         if dropped_current:
             lines.append(f"# 已略去 {dropped_current} 个无日期当前快照值")
+        if "company" in pages:
+            lines.append(
+                "# company 页的公司简介/主营业务/控股股东/董事长/注册资本等"
+                "是当前快照、无发布日期，历史分析已略去；"
+                "历史业务描述请用已披露年报的‘公司业务概要/经营讨论’或公告。"
+            )
     if not filtered and not reports and not texts:
         lines.append("")
         if historical:

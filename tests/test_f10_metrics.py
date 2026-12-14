@@ -438,6 +438,41 @@ def test_f10_metrics_includes_free_text_sections(monkeypatch):
     assert "公司子公司" in dated
 
 
+def test_f10_metrics_historical_company_profile_is_explained(monkeypatch):
+    snapshot = {
+        "success": True,
+        "code": "601318",
+        "page": "company",
+        "fetched_at": "2026-12-14T16:00:00",
+        "tabs": [
+            {
+                "label": "详细情况",
+                "rows": [
+                    ["主营业务： 提供多元化的金融产品及服务。", "电话： 86-400"],
+                    ["总 经 理： 谢永林"],
+                ],
+            }
+        ],
+        "reports": [],
+        "texts": [],
+        "responses": [],
+    }
+    monkeypatch.setattr(
+        playwright_tools, "_f10_snapshot", lambda code, page="finance": snapshot
+    )
+    text = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2020-01-02",
+            "query": "主营业务",
+            "page": "company",
+        }
+    )
+    assert "已略去" in text
+    assert "当前快照" in text
+    assert "公司业务概要" in text
+
+
 def test_f10_metrics_historical_omits_undated_current_snapshot(monkeypatch):
     snapshot = {
         "success": True,
