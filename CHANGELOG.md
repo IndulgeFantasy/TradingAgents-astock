@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.29] — 2026-12-14
+
+### Web：分析任务改为可终止子进程
+
+- 每次 Web 分析由 `tradingagents/web_worker.py` 在独立子进程中执行；Streamlit
+  只负责 UI、状态轮询和进程生命周期，分析崩溃不再拖死前端。
+- 新增 `web/runs.py`：运行状态文件（`~/.tradingagents/runs/<run_id>/status.json`）、
+  原子写入、PID 存活检查、Windows `taskkill /T /F` 进程树终止。
+- `run_analysis_in_thread` 保留原名称但改为启动 worker，返回 `RunHandle`；父进程
+  监控线程把 worker 状态合并回 `ProgressTracker`。
+- “停止”现在先终止进程树，再清理未完成任务和 checkpoint；不再在旧 `stream`
+  生成器仍存活时删除 SQLite 行。停止后 UI 立即退出运行态，不进入 2 秒轮询死循环。
+- 页面刷新后通过进程内运行注册表重新挂接正在运行的 worker；Streamlit 服务重启时，
+  worker 的父进程 watchdog 会自行退出，启动时 `reconcile_stale_runs()` 清理残留
+  running 状态。
+- 新增 `tests/test_web_runner_process.py`：状态快照合并、停止不被旧状态覆盖、
+  进程树终止、完整状态合并、停止清理。
+
 ## [0.5.28] — 2026-12-13
 
 ### F10 Phase 2：跨页面动态快照

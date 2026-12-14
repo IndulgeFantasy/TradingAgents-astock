@@ -387,6 +387,7 @@ streamlit run web/app.py
 - **模型自选**：侧边栏支持 13 个 LLM 供应商切换（MiniMax/DeepSeek/OpenCode Go/CommandCode/Volcengine 火山方舟/通义千问 Qwen/智谱 GLM/OpenAI/Anthropic/Google Gemini/xAI Grok/OpenRouter/Ollama），外加 **「OpenAI 兼容（自定义 base_url）」** 一档，共 14 个选项，可接任意 OpenAI 兼容网关（9Router / AI Router / 自建代理）
 - **一键分析**：输入 6 位 A 股代码 + 分析日期 +「数据起始日期」（默认本月第一天，可自定义技术分析回溯区间，支持按月/自定义时段分析），点击「开始分析」
 - **实时进度**：12 阶段 pipeline 实时显示（7 分析师 → 质量门控 → 辩论 → 风控 → 决策），所有已完成阶段的报告均可展开查看
+- **可取消分析**：每次分析跑在独立子进程；「停止」会终止进程树并清理断点，页面刷新可重新挂接正在运行的任务，分析崩溃不会拖死 Web UI（v0.5.29）
 - **完整报告**：信号卡片（Buy/Hold/Sell）、7 份分析师报告、多空辩论、风控评估
 - **报告导出**：一键下载 **Markdown**（零依赖，永远可用）或 **PDF** 完整分析报告（PDF 自动适配 Windows/macOS/Linux 中文字体）
 - **历史记录**：自动保存并展示所有历史分析
@@ -594,7 +595,7 @@ TradingAgents-Astock/
 ├── cli/                       # 交互式 CLI 入口
 ├── web/
 │   ├── app.py                 # Streamlit 主入口
-│   ├── runner.py              # 后台线程运行分析（支持暂停/恢复/停止）
+│   ├── runner.py              # 启动/监控/终止分析子进程（支持暂停/恢复/停止）
 │   └── ...
 ├── examples/run_cases.py      # 批量跑多标的 + 完整报告落盘
 ├── tests/                     # 254 项单元测试（v0.4.0 实测 214 passed / 1 skipped / 45 subtests）

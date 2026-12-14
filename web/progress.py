@@ -159,6 +159,67 @@ class ProgressTracker:
             self.tokens_in = tok_in
             self.tokens_out = tok_out
 
+    def snapshot(self) -> dict[str, Any]:
+        """Serializable snapshot for the worker status file."""
+        with self._lock:
+            return {
+                "ticker": self.ticker,
+                "trade_date": self.trade_date,
+                "session_id": self.session_id,
+                "start_time": self.start_time,
+                "is_running": self.is_running,
+                "is_complete": self.is_complete,
+                "is_paused": self.is_paused,
+                "stop_requested": self.stop_requested,
+                "error": self.error,
+                "current_stage": self.current_stage,
+                "completed_stages": list(self.completed_stages),
+                "stage_reports": dict(self.stage_reports),
+                "final_state": dict(self.final_state),
+                "signal": self.signal,
+                "llm_calls": self.llm_calls,
+                "tool_calls": self.tool_calls,
+                "tokens_in": self.tokens_in,
+                "tokens_out": self.tokens_out,
+            }
+
+    def apply_snapshot(self, data: dict[str, Any]) -> None:
+        """Merge a worker status snapshot without overriding a local stop.
+
+        The worker is authoritative for progress, but once the UI requested a
+        stop we keep ``stop_requested`` set so the UI does not bounce back to
+        "running" from a stale poll.
+        """
+        if not isinstance(data, dict):
+            return
+        with self._lock:
+            if self.stop_requested:
+                return
+            for key in (
+                "ticker",
+                "trade_date",
+                "session_id",
+                "start_time",
+                "is_running",
+                "is_complete",
+                "is_paused",
+                "error",
+                "current_stage",
+                "signal",
+                "llm_calls",
+                "tool_calls",
+                "tokens_in",
+                "tokens_out",
+            ):
+                if key in data:
+                    setattr(self, key, data[key])
+            if isinstance(data.get("completed_stages"), list):
+                self.completed_stages = list(data["completed_stages"])
+            if isinstance(data.get("stage_reports"), dict):
+                self.stage_reports = dict(data["stage_reports"])
+            if isinstance(data.get("final_state"), dict):
+                self.final_state = dict(data["final_state"])
+
     @property
     def elapsed(self) -> float:
         return time.time() - self.start_time

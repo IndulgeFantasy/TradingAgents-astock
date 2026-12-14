@@ -20,6 +20,7 @@ from web.history import (
     get_incomplete_history,
     record_incomplete_task,
 )
+from web.runner import stop_analysis_run
 
 logger = logging.getLogger(__name__)
 
@@ -258,7 +259,10 @@ def _render_analysis_controls(raw_ticker: str, trade_date_value: date) -> None:
 
         if tracker is not None and tracker.is_running:
             tracker.request_stop()
-            clear_incomplete_task(target_ticker, target_date)
+            stopped = stop_analysis_run(tracker, clean=True)
+            if not stopped:
+                clear_incomplete_task(target_ticker, target_date)
+            st.session_state["tracker"] = None
         else:
             if tracker is not None:
                 tracker.mark_stopped()

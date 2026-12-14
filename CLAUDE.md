@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.10
-- **当前版本**: 0.5.28（2026-12-13）
+- **当前版本**: 0.5.29（2026-12-14）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -74,6 +74,10 @@
 - `tradingagents/agents/` - 7 个 Analyst + Bull/Bear 辩论逻辑
 - `tradingagents/graph/trading_graph.py` - 图编排 + ToolNode 注册
 - `tradingagents/graph/propagation.py` - 初始 state 创建
+- `tradingagents/web_worker.py` - Web 分析子进程入口（状态文件 + 事件 + 父进程 watchdog）
+- `web/runner.py` - 启动/监控/终止分析子进程，刷新后重新挂接
+- `web/runs.py` - 运行状态文件、PID 检查、进程树终止、终态事件
+- `web/progress.py` - `ProgressTracker`（含 worker 状态快照合并）
 - `web/` - Streamlit Web UI
 - `cli/` - CLI 入口
 
@@ -342,6 +346,18 @@ report section 全部从 `analysis_stages` 的 7 个分析师派生；**不要�
 lockup）。交互式 CLI 也必须走 `graph.prepare_graph_run()` + `graph.finalize_graph_run()`，
 不要手写 `create_initial_state` / `attach_evidence_snapshot`；否则 missing_data 快照、
 run_metrics、memory log 和 checkpoint 清理都会与 Web/headless 不一致。
+
+### Web 分析必须跑在子进程（v0.5.29）
+`web/runner.py` 不再在 Streamlit 进程里跑分析线程。每次分析由
+`tradingagents/web_worker.py` 子进程执行，状态写
+`~/.tradingagents/runs/<run_id>/status.json`；`web/runs.py` 负责 PID 检查、原子状态
+写入和 `taskkill /T /F` 进程树终止。**不要改回 daemon thread 直接跑
+`TradingAgentsGraph`**：线程里的 `next(stream)` 无法中断，停止会退化成无限
+`st.rerun`，且 refresh 后 tracker 丢失、旧线程会和新的 checkpoint 写入并发。
+停止顺序必须是：终止 worker → 等待退出 → 清 checkpoint/未完成任务；不能在旧
+`stream` 生成器还活着时 `close_graph_run()`/删 SQLite 行。页面刷新通过
+`get_active_tracker()` 重新挂接；Streamlit 进程消失时 worker 的父进程 watchdog
+会自行退出，启动时 `reconcile_stale_runs()` 处理残留 running 状态。
 
 ### 工具注册表单一事实源（v0.5.23）
 `tradingagents/tool_catalog.py` 是分析师工具名与工具标签的唯一来源；

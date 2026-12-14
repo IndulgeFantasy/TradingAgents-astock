@@ -39,7 +39,8 @@ from web.components.sidebar import (  # noqa: E402
 )
 from web.history import clear_incomplete_task, extract_signal, load_analysis  # noqa: E402
 from web.progress import ProgressTracker  # noqa: E402
-from web.runner import run_analysis_in_thread  # noqa: E402
+from web.runner import get_active_tracker, run_analysis_in_thread  # noqa: E402
+from web.runs import reconcile_stale_runs  # noqa: E402
 
 # ── Page config ──────────────────────────────────────────────────────────────
 
@@ -211,6 +212,16 @@ def _build_config() -> dict:
 
 
 # ── Sidebar ──────────────────────────────────────────────────────────────────
+
+reconcile_stale_runs()
+
+if st.session_state.get("tracker") is None:
+    # Page refresh keeps the Streamlit process alive but loses session_state.
+    # Reattach before the sidebar renders so "开始分析" is disabled for an
+    # already-running child process.
+    active_tracker = get_active_tracker()
+    if active_tracker is not None:
+        st.session_state["tracker"] = active_tracker
 
 with st.sidebar:
     render_sidebar()

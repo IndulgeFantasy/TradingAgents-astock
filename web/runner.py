@@ -1,10 +1,22 @@
-"""Background thread runner for TradingAgentsGraph pipeline."""
+"""Subprocess runner for the TradingAgentsGraph pipeline.
+
+Each Web analysis runs in a child process so the Streamlit UI can terminate it
+immediately (including blocked LLM/tool calls), survive analysis crashes, and
+reattach after a page refresh.
+"""
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import threading
+import time
 import traceback
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from tradingagents.analysis_stages import (
@@ -15,10 +27,22 @@ from tradingagents.analysis_stages import (
 from tradingagents.events import EventEmitter, EventType
 from tradingagents.plan import build_research_plan
 from tradingagents.sessions import SessionStore
-from tradingagents.utils.redaction import redact
 from web.history import clear_incomplete_task, record_incomplete_task
 from web.progress import ProgressTracker
+from web.runs import (
+    config_path,
+    post_cancel_event,
+    post_run_event,
+    read_json,
+    status_path,
+    terminate_process_tree,
+    write_json_atomic,
+)
 from web.stock_display import normalize_report_state_mentions, normalize_stock_mentions
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_RUN_LOCK = threading.Lock()
+_ACTIVE_HANDLE: "RunHandle | None" = None
 
 
 _REPORT_KEY_TO_STAGE = {s["report_key"]: s["id"] for s in PIPELINE_STAGES}
@@ -255,18 +279,192 @@ def _run(
             pass
 
 
+@dataclass
+class RunHandle:
+    run_id: str
+    tracker: ProgressTracker
+    process: subprocess.Popen
+    status_file: Path
+    session_id: str
+    data_cache_dir: str
+    stopped: bool = False
+
+
+def _clear_checkpoint_safely(data_cache_dir: str, ticker: str, trade_date: str) -> None:
+    from tradingagents.graph.checkpointer import clear_checkpoint
+
+    if not data_cache_dir:
+        return
+    for _ in range(3):
+        try:
+            clear_checkpoint(data_cache_dir, ticker, trade_date)
+            return
+        except Exception:
+            time.sleep(0.2)
+
+
+def _monitor_run(handle: RunHandle) -> None:
+    """Mirror worker status into the parent tracker and finalize the run."""
+    global _ACTIVE_HANDLE
+
+    tracker = handle.tracker
+    try:
+        while True:
+            data = read_json(handle.status_file)
+            if data and not handle.stopped:
+                tracker.apply_snapshot(data)
+            code = handle.process.poll()
+            if code is not None:
+                break
+            time.sleep(0.4)
+
+        if not handle.stopped:
+            data = read_json(handle.status_file)
+            if data:
+                tracker.apply_snapshot(data)
+            status = str((data or {}).get("status") or "")
+            if status == "complete":
+                tracker.mark_complete(
+                    (data or {}).get("final_state") or tracker.final_state,
+                    str((data or {}).get("signal") or tracker.signal),
+                )
+                clear_incomplete_task(tracker.ticker, tracker.trade_date)
+            elif status == "error":
+                error = str((data or {}).get("error") or "分析进程异常退出")
+                tracker.mark_error(error)
+            elif status == "stopped":
+                tracker.mark_stopped()
+            elif tracker.is_running:
+                # No terminal status: the worker died hard (native crash, OOM,
+                # killed externally).  Keep the checkpoint so it can be resumed.
+                error = f"分析进程异常退出（exit={code}），请从断点继续或重新开始。"
+                record_incomplete_task(
+                    tracker.ticker,
+                    tracker.trade_date,
+                    status="error",
+                    error=error,
+                    completed_stages=tracker.completed_stages,
+                )
+                tracker.mark_error(error)
+                from tradingagents.events import EventType
+
+                post_run_event(
+                    handle.session_id or tracker.session_id,
+                    EventType.ANALYSIS_FAILED,
+                    error=error,
+                )
+    except Exception as exc:
+        traceback.print_exc()
+        if not handle.stopped:
+            tracker.mark_error(f"监控分析进程失败: {exc}")
+    finally:
+        with _RUN_LOCK:
+            if _ACTIVE_HANDLE is handle:
+                _ACTIVE_HANDLE = None
+
+
+def _handle_for(tracker: ProgressTracker | None) -> RunHandle | None:
+    with _RUN_LOCK:
+        handle = _ACTIVE_HANDLE
+    if handle is None:
+        return None
+    if tracker is None or handle.tracker is tracker:
+        return handle
+    if (
+        handle.tracker.ticker == tracker.ticker
+        and handle.tracker.trade_date == tracker.trade_date
+    ):
+        return handle
+    return None
+
+
+def stop_analysis_run(
+    tracker: ProgressTracker | None = None,
+    *,
+    clean: bool = True,
+) -> bool:
+    """Terminate the active worker tree and finalize the run.
+
+    Safe to call from the Streamlit thread: the process is killed first, then
+    checkpoint cleanup happens, so we never delete SQLite rows underneath a
+    live writer.
+    """
+    global _ACTIVE_HANDLE
+
+    handle = _handle_for(tracker)
+    if handle is None:
+        if tracker is not None:
+            tracker.mark_stopped()
+        return False
+
+    handle.stopped = True
+    terminate_process_tree(handle.process)
+    tracker_to_update = tracker or handle.tracker
+    tracker_to_update.mark_stopped()
+    try:
+        stopped_status = tracker_to_update.snapshot()
+        stopped_status.update(
+            {
+                "run_id": handle.run_id,
+                "status": "stopped",
+                "updated_at": time.time(),
+            }
+        )
+        write_json_atomic(handle.status_file, stopped_status)
+    except Exception:
+        pass
+
+    clear_incomplete_task(handle.tracker.ticker, handle.tracker.trade_date)
+    if clean:
+        _clear_checkpoint_safely(
+            handle.data_cache_dir,
+            handle.tracker.ticker,
+            handle.tracker.trade_date,
+        )
+    post_cancel_event(
+        handle.session_id or handle.tracker.session_id, reason="user stopped"
+    )
+    with _RUN_LOCK:
+        if _ACTIVE_HANDLE is handle:
+            _ACTIVE_HANDLE = None
+    return True
+
+
+def get_active_tracker() -> ProgressTracker | None:
+    """Return the in-process active run, used to reattach after a page refresh."""
+    with _RUN_LOCK:
+        handle = _ACTIVE_HANDLE
+    if handle is None or handle.stopped:
+        return None
+    return handle.tracker
+
+
 def run_analysis_in_thread(
     ticker: str,
     trade_date: str,
     config: dict,
     tracker: ProgressTracker,
     session_id: str | None = None,
-) -> threading.Thread:
-    """Launch the pipeline in a daemon thread. Returns the thread handle."""
+) -> RunHandle:
+    """Launch one analysis in a child process. Returns its run handle."""
+    global _ACTIVE_HANDLE
+
     tracker.ticker = ticker
     tracker.trade_date = trade_date
     tracker.is_running = True
     tracker.mark_stage_active("market")
+
+    # A refresh can lose the session tracker but leave the registry intact.
+    # Stop an existing run before starting another one to avoid two workers
+    # writing the same checkpoint DB.
+    with _RUN_LOCK:
+        previous = _ACTIVE_HANDLE
+    if (
+        previous is not None
+        and not previous.stopped
+        and previous.process.poll() is None
+    ):
+        stop_analysis_run(previous.tracker, clean=True)
 
     emitter: EventEmitter | None = None
     try:
@@ -303,17 +501,18 @@ def run_analysis_in_thread(
             analysts=analysts,
             config=config,
         )
-        emitter.emit(EventType.PLAN_UPDATED, plan=plan)
-        emitter.emit(
-            EventType.ANALYSIS_STARTED,
-            ticker=ticker,
-            trade_date=trade_date,
-            analysts=analysts,
-            provider=str(config.get("llm_provider", "")),
-            quick_model=str(config.get("quick_think_llm", "")),
-            deep_model=str(config.get("deep_think_llm", "")),
-            depth=int(config.get("max_debate_rounds", 1) or 1),
-        )
+        if emitter is not None:
+            emitter.emit(EventType.PLAN_UPDATED, plan=plan)
+            emitter.emit(
+                EventType.ANALYSIS_STARTED,
+                ticker=ticker,
+                trade_date=trade_date,
+                analysts=analysts,
+                provider=str(config.get("llm_provider", "")),
+                quick_model=str(config.get("quick_think_llm", "")),
+                deep_model=str(config.get("deep_think_llm", "")),
+                depth=int(config.get("max_debate_rounds", 1) or 1),
+            )
     except Exception:
         traceback.print_exc()
 
@@ -324,29 +523,85 @@ def run_analysis_in_thread(
         completed_stages=tracker.completed_stages,
     )
 
-    def _target() -> None:
-        try:
-            _run(ticker, trade_date, config, tracker, emitter)
-        except Exception as exc:
-            if tracker.stop_requested:
-                try:
-                    _discard_stopped_run(ticker, trade_date, config, tracker, emitter)
-                except Exception:
-                    traceback.print_exc()
-                return
-            traceback.print_exc()
-            message = redact(exc)
-            record_incomplete_task(
-                ticker,
-                trade_date,
-                status="error",
-                error=message,
-                completed_stages=tracker.completed_stages,
-            )
-            if emitter is not None:
-                emitter.emit(EventType.ANALYSIS_FAILED, error=message)
-            tracker.mark_error(message)
+    run_id = uuid.uuid4().hex
+    cfg_path = config_path(run_id)
+    status_file = status_path(run_id)
+    write_json_atomic(cfg_path, config)
 
-    t = threading.Thread(target=_target, daemon=True)
-    t.start()
-    return t
+    cmd = [
+        sys.executable,
+        "-m",
+        "tradingagents.web_worker",
+        "--config",
+        str(cfg_path),
+        "--ticker",
+        ticker,
+        "--trade-date",
+        trade_date,
+        "--session-id",
+        tracker.session_id,
+        "--status",
+        str(status_file),
+        "--parent-pid",
+        str(os.getpid()),
+        "--run-id",
+        run_id,
+    ]
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        str(_PROJECT_ROOT)
+        if not existing_pythonpath
+        else str(_PROJECT_ROOT) + os.pathsep + existing_pythonpath
+    )
+    kwargs: dict[str, Any] = {
+        "cwd": str(_PROJECT_ROOT),
+        "env": env,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    try:
+        process = subprocess.Popen(cmd, **kwargs)
+    except Exception as exc:
+        message = f"启动分析子进程失败: {exc}"
+        record_incomplete_task(
+            ticker,
+            trade_date,
+            status="error",
+            error=message,
+            completed_stages=tracker.completed_stages,
+        )
+        tracker.mark_error(message)
+        if emitter is not None:
+            try:
+                emitter.emit(EventType.ANALYSIS_FAILED, error=message)
+            except Exception:
+                pass
+        raise RuntimeError(message) from exc
+
+    handle = RunHandle(
+        run_id=run_id,
+        tracker=tracker,
+        process=process,
+        status_file=status_file,
+        session_id=tracker.session_id,
+        data_cache_dir=str(config.get("data_cache_dir") or ""),
+    )
+    with _RUN_LOCK:
+        _ACTIVE_HANDLE = handle
+
+    threading.Thread(
+        target=_monitor_run,
+        args=(handle,),
+        daemon=True,
+        name=f"analysis-monitor-{run_id[:8]}",
+    ).start()
+    return handle
+
+
+
