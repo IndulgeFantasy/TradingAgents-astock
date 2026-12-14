@@ -2716,6 +2716,36 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                     }
                     return out;
                 }""")
+
+                # 公告列表是带日期的记录（如 #pub_list dl），单独抓取，
+                # 用于回答“最新公告日期”并做历史日期过滤。
+                announcements = await pw_page.evaluate("""() => {
+                    const out = [];
+                    const seen = new Set();
+                    for (const dl of document.querySelectorAll('#pub_list dl')) {
+                        const dateEl = dl.querySelector('.date');
+                        const titleEl = dl.querySelector('.title');
+                        const date = dateEl
+                            ? (dateEl.innerText || '').trim() : '';
+                        const title = titleEl
+                            ? (titleEl.innerText || '')
+                                .trim().replace(/\\s+/g, ' ') : '';
+                        if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date) || !title) {
+                            continue;
+                        }
+                        const key = date + '|' + title;
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        const link = dl.querySelector('a');
+                        out.push({
+                            date: date,
+                            title: title,
+                            href: link ? link.href : '',
+                        });
+                        if (out.length >= 50) break;
+                    }
+                    return out;
+                }""")
                 visited = set()
 
                 # Click one unseen candidate at a time, re-discovering after
@@ -2800,6 +2830,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                     "url": pw_page.url,
                     "tabs": tabs,
                     "reports": reports,
+                    "announcements": announcements,
                     "texts": texts,
                     "responses": responses,
                     "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),

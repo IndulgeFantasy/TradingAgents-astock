@@ -1817,12 +1817,57 @@ def _f10_merge_row_lists(primary: list[dict], extra: list[dict]) -> list[dict]:
     return out
 
 
+def _f10_record_rows(rows: list[list[str]]) -> list[dict]:
+    """Parse record tables such as 参控股公司 / 十大股东 / 高管名单.
+
+    这些表的首行是列名（序号/名称/关系/比例...），每一行是一条记录，不是
+    “指标名 + 多期数值”矩阵。把首列序号对应的名称作为 label，其余列作为
+    字段，避免退化成“1 -> 中国长江电力股份有限公司”这种无意义指标。
+    """
+    if len(rows) < 2:
+        return []
+    header = [str(cell or "").strip() for cell in rows[0]]
+    if len(header) < 3:
+        return []
+    if any(_f10_period_end(cell) for cell in header):
+        return []
+    if any("：" in cell or ":" in cell for cell in header):
+        return []
+    if header[0] in {"序号", "编号", "排名"}:
+        key_index = 1
+    elif "姓名" in header[0]:
+        key_index = 0
+    else:
+        return []
+    out: list[dict] = []
+    for row in rows[1:]:
+        if len(row) < 2:
+            continue
+        key = str(row[key_index] if key_index < len(row) else "").strip()
+        if not key or _f10_period_end(key):
+            continue
+        fields: dict[str, str] = {}
+        for index, name in enumerate(header):
+            if index == key_index or not name:
+                continue
+            if index < len(row):
+                value = str(row[index]).strip()
+                if value and value not in {"--", "-", "未披露"}:
+                    fields[name] = value
+        if fields:
+            out.append({"label": key, "values": fields})
+    return out
+
+
 def _f10_rows_from_table(rows: list[list[str]]) -> list[dict]:
     """Generic matrix parser: label column + period columns (or transpose)."""
     if not rows or len(rows) < 2:
         return []
 
     pair_rows = _f10_pair_rows(rows)
+    record_rows = _f10_record_rows(rows)
+    if record_rows:
+        return _f10_merge_row_lists(record_rows, pair_rows)
 
     # Header orientation candidates.
     best_row = None
@@ -2299,10 +2344,34 @@ def get_f10_metrics(
                 }
             )
 
-    if not metrics and not reports and not texts:
+    announcements: list[dict] = []
+    for page_key, snapshot in snapshots.items():
+        if not snapshot.get("success"):
+            continue
+        for item in snapshot.get("announcements") or []:
+            item_date = str(item.get("date") or "")[:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item_date):
+                continue
+            if item_date > str(curr_date)[:10]:
+                continue
+            title = " ".join(str(item.get("title") or "").split())
+            if not title:
+                continue
+            announcements.append(
+                {
+                    **item,
+                    "page": page_key,
+                    "date": item_date,
+                    "title": title,
+                }
+            )
+    announcements.sort(key=lambda item: item["date"], reverse=True)
+    latest_announcement = announcements[0] if announcements else None
+
+    if not metrics and not reports and not texts and not announcements:
         return (
             f"[F10指标] {code}: 未从 F10 页面（{', '.join(pages)}）解析出任何"
-            "指标表格、研报文本或正文段落；不要编造指标值。"
+            "指标表格、研报文本、公告或正文段落；不要编造指标值。"
         )
 
     # Point-in-time: period-keyed values use the statutory disclosure deadline
@@ -2317,7 +2386,12 @@ def get_f10_metrics(
             if period:
                 if historical:
                     end = _f10_period_end(period)
-                    deadline = _statement_deadline(end) if end else None
+                    if end is None:
+                        # Record-table field names (参控关系等) are current
+                        # snapshot values, not dated periods.
+                        dropped_current += 1
+                        continue
+                    deadline = _statement_deadline(end)
                     if deadline is None or deadline >= cutoff:
                         continue
             elif historical:
@@ -2348,7 +2422,13 @@ def get_f10_metrics(
         + (f" ~ {fetched_at[-1]}" if len(fetched_at) > 1 else ""),
         f"# 快照 tab 数: {tab_count} | 解析指标数: {len(metrics)}"
         + (f" | 研报文本: {len(reports)} 条" if reports else "")
-        + (f" | 正文段落: {len(texts)} 段" if texts else ""),
+        + (f" | 正文段落: {len(texts)} 段" if texts else "")
+        + (
+            f" | 最新公告日期: {latest_announcement['date']}"
+            f"（共 {len(announcements)} 条）"
+            if latest_announcement
+            else ""
+        ),
     ]
     if failed:
         lines.append(
@@ -2359,7 +2439,7 @@ def get_f10_metrics(
         lines.append(
             "# 历史分析：报告期按法定披露截止日保守截断（中报 8/31、年报 4/30），"
             "不包含分析日之后才披露的数据；无报告期/日期的当前快照指标已略去；"
-            "研报文本按实际报告日期截断。"
+            "研报/公告按实际报告/公告日期截断。"
         )
         if dropped_current:
             lines.append(f"# 已略去 {dropped_current} 个无日期当前快照值")
@@ -2369,7 +2449,7 @@ def get_f10_metrics(
                 "是当前快照、无发布日期，历史分析已略去；"
                 "历史业务描述请用已披露年报的‘公司业务概要/经营讨论’或公告。"
             )
-    if not filtered and not reports and not texts:
+    if not filtered and not reports and not texts and not announcements:
         lines.append("")
         if historical:
             lines.append(
@@ -2422,6 +2502,27 @@ def get_f10_metrics(
             for keyword in keywords
         )
     ]
+    announcement_query = any(
+        keyword.lower() in {"公告", "最新公告", "公告日期", "最新", "announcement"}
+        for keyword in keywords
+    )
+    announcement_matches = [
+        item
+        for item in announcements
+        if announcement_query
+        or any(
+            _f10_keyword_matches(keyword, item.get("title", ""))
+            for keyword in keywords
+        )
+    ]
+    if announcement_matches:
+        # The announcement list is captured structurally; drop the duplicated
+        # free-text block with the same titles/dates.
+        text_matches = [
+            block
+            for block in text_matches
+            if "公告" not in str(block.get("caption") or "")
+        ]
 
     by_page: dict[str, dict[str, list[str]]] = {}
     for metric in filtered:
@@ -2477,6 +2578,11 @@ def get_f10_metrics(
                 lines.append(
                     f"{prefix}{caption} | {str(block.get('text') or '')[:60]}"
                 )
+        if announcements:
+            lines.append("")
+            lines.append("## 最新公告（query=\"公告\" 可查列表）")
+            for item in announcements[:5]:
+                lines.append(f"- {item['date']} | {item['title']}")
         return "\n".join(lines)
 
     label_matches = [
@@ -2485,7 +2591,8 @@ def get_f10_metrics(
         if any(
             _f10_keyword_matches(
                 keyword,
-                f"{metric.get('label', '')} {metric.get('caption', '')}",
+                f"{metric.get('label', '')} {metric.get('caption', '')} "
+                + " ".join(metric.get("values", {}).keys()),
             )
             for keyword in keywords
         )
@@ -2509,7 +2616,7 @@ def get_f10_metrics(
         ]
         tab_matches.extend(page_hits[:8])
     matches = label_matches + tab_matches
-    if not matches and not report_matches and not text_matches:
+    if not matches and not report_matches and not text_matches and not announcement_matches:
         # Fallback: raw XHR bodies may contain metrics not rendered as tables.
         snippets = []
         for page_key, snapshot in snapshots.items():
@@ -2651,6 +2758,18 @@ def get_f10_metrics(
         if len(text_matches) > 5:
             lines.append(
                 f"\n（仅显示前 5 段正文，共 {len(text_matches)} 段匹配）"
+            )
+
+    if announcement_matches:
+        lines.append("")
+        lines.append("## 公告列表（按实际公告日期截断）")
+        for item in announcement_matches[:5]:
+            lines.append(f"### {item['date']} | {item['title']}")
+            if item.get("href"):
+                lines.append(f"- 链接: {item['href']}")
+        if len(announcement_matches) > 5:
+            lines.append(
+                f"\n（仅显示前 5 条公告，共 {len(announcement_matches)} 条匹配）"
             )
     return "\n".join(lines)
 

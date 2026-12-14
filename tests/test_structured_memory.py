@@ -529,6 +529,7 @@ def test_dual_horizon_outcomes_settle_independently(tmp_path):
             "resolved": "2026-09-21",
         },
         horizon="20d",
+        recorded="2026-09-21",
     )
     assert "20d" in memory.outcomes_by_horizon(decision_id)
     assert "60d" not in memory.outcomes_by_horizon(decision_id)
@@ -545,6 +546,7 @@ def test_dual_horizon_outcomes_settle_independently(tmp_path):
             "resolved": "2026-11-24",
         },
         horizon="60d",
+        recorded="2026-11-24",
     )
     assert set(memory.outcomes_by_horizon(decision_id)) == {"20d", "60d"}
     assert memory.due_decisions(limit=5, include_lessons=False) == []

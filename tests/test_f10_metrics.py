@@ -269,6 +269,68 @@ def test_f10_merge_group_rejects_page_level_wrapper():
     assert playwright_tools._f10_merge_group(tables) == []
 
 
+def test_f10_record_table_parses_holding_company_rows():
+    rows = [
+        ["序号", "关联公司名称", "参控关系", "参控比例", "投资金额(元)"],
+        ["1", "中国长江电力股份有限公司", "联营企业", "未披露", "174.48亿"],
+        ["2", "上海怡滨置业有限公司", "联营企业", "未披露", "132.86亿"],
+    ]
+    parsed = playwright_tools._f10_rows_from_table(rows)
+    by_label = {row["label"]: row["values"] for row in parsed}
+    assert "中国长江电力股份有限公司" in by_label
+    assert by_label["中国长江电力股份有限公司"]["参控关系"] == "联营企业"
+    assert by_label["中国长江电力股份有限公司"]["投资金额(元)"] == "174.48亿"
+
+
+def test_f10_metrics_announcement_dates(monkeypatch):
+    snapshot = {
+        "success": True,
+        "code": "601318",
+        "page": "news",
+        "fetched_at": "2026-12-14T16:00:00",
+        "tabs": [],
+        "reports": [],
+        "texts": [],
+        "announcements": [
+            {
+                "date": "2026-12-04",
+                "title": "中国平安：中国平安H股公告",
+                "href": "https://example.test/a",
+            },
+            {
+                "date": "2026-11-03",
+                "title": "中国平安：中国平安H股公告2",
+                "href": "https://example.test/b",
+            },
+        ],
+        "responses": [],
+    }
+    monkeypatch.setattr(
+        playwright_tools, "_f10_snapshot", lambda code, page="finance": snapshot
+    )
+    text = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": date.today().isoformat(),
+            "query": "公告",
+            "page": "news",
+        }
+    )
+    assert "最新公告日期: 2026-12-04" in text
+    assert "2026-12-04 | 中国平安：中国平安H股公告" in text
+
+    historical = get_f10_metrics.invoke(
+        {
+            "code": "601318",
+            "curr_date": "2026-11-10",
+            "query": "公告",
+            "page": "news",
+        }
+    )
+    assert "2026-11-03" in historical
+    assert "2026-12-04" not in historical
+
+
 def test_f10_metrics_caption_distinguishes_identical_headers(monkeypatch):
     """盈利预测页多张表共用同一表头，靠附近标题区分 EPS / 净利润。"""
     snapshot = {
