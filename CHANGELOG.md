@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.31] — 2026-12-15
+
+### Web：修复 LLM 配置 selectbox 的 Session State 警告
+
+- `_load_saved_llm_config()` 现在无论配置文件是否存在，都会初始化
+  `llm_provider_idx` / `quick_model_idx` / `deep_model_idx` /
+  `subscription_scope_idx` 等 widget 键（默认 provider 为 `opencodego`）。
+- 移除 `selectbox(..., index=...)` 的显式默认值：此前同时通过
+  `st.session_state.setdefault("llm_provider_idx", ...)` 和 `index=DEFAULT`
+  赋值，Streamlit 会打印 `created with a default value but also had its value
+  set via the Session State API` 警告（不是异常，但栈很长且说明状态源冲突）。
+- 切换 provider 时重置 quick/deep 模型索引；保存的索引超出新 provider 选项范围
+  时自动夹到默认模型，避免 selectbox 索引越界。
+- 新增 LLM 配置持久化/选择回归验证。
+
 ## [0.5.30] — 2026-12-15
 
 ### Web：展示 20日/60日双周期仓位建议

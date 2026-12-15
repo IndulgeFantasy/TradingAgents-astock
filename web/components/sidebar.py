@@ -94,19 +94,36 @@ def validate_model_selection(config: dict | None = None) -> str | None:
 
 
 def _load_saved_llm_config() -> None:
-    """Restore user's last model selection into session_state defaults."""
+    """Restore user's last model selection into session_state defaults.
+
+    Always populates the widget-backed keys (even when no config file exists),
+    so the selectboxes below must not also pass ``index=``: Streamlit warns
+    when a widget gets both a default argument and a pre-set Session State key.
+    """
     try:
         cfg = json.loads(_LLM_CONFIG_PATH.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return
-    provider_key = cfg.get("llm_provider", "")
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    provider_key = str(cfg.get("llm_provider") or "")
     try:
         idx = _PROVIDER_KEYS.index(provider_key)
     except ValueError:
         idx = _PROVIDER_KEYS.index(DEFAULT_WEB_PROVIDER)
     st.session_state.setdefault("llm_provider_idx", idx)
-    st.session_state.setdefault("quick_model_idx", cfg.get("quick_model_idx", 0))
-    st.session_state.setdefault("deep_model_idx", cfg.get("deep_model_idx", 0))
+    provider_key = _PROVIDER_KEYS[idx]
+    provider_models = MODEL_OPTIONS.get(provider_key) or {}
+    quick_options = provider_models.get("quick") or []
+    deep_options = provider_models.get("deep") or []
+    quick_default = _default_model_index(quick_options) if quick_options else 0
+    deep_default = _default_model_index(deep_options) if deep_options else 0
+    st.session_state.setdefault(
+        "quick_model_idx", cfg.get("quick_model_idx", quick_default)
+    )
+    st.session_state.setdefault(
+        "deep_model_idx", cfg.get("deep_model_idx", deep_default)
+    )
     st.session_state.setdefault("llm_base_url", cfg.get("llm_base_url", ""))
     scope = cfg.get("subscription_scope", "off")
     st.session_state.setdefault("subscription_scope", scope)
@@ -176,6 +193,14 @@ def _default_model_index(options: list[tuple[str, str]]) -> int:
         if value == DEFAULT_WEB_MODEL:
             return idx
     return 0
+
+
+def _coerce_index(value, count: int, default: int) -> int:
+    try:
+        idx = int(value)
+    except (TypeError, ValueError):
+        return default
+    return idx if 0 <= idx < count else default
 
 
 def _resolve_user_input(raw: str) -> tuple[str, str | None]:
@@ -287,7 +312,6 @@ def _render_llm_config() -> None:
         "LLM 供应商",
         range(len(_PROVIDERS)),
         format_func=lambda i: _PROVIDER_DISPLAY[i],
-        index=_PROVIDER_KEYS.index(DEFAULT_WEB_PROVIDER),
         key="llm_provider_idx",
         help="选择你配置了 API Key 的供应商",
     )
@@ -303,11 +327,27 @@ def _render_llm_config() -> None:
         deep_labels = [label for label, _ in deep_options]
         deep_values = [value for _, value in deep_options]
 
+        # Switching provider changes the option lists.  Reset model indices on
+        # an explicit provider change, and clamp stale saved indices that no
+        # longer fit the current provider.
+        last_provider_idx = st.session_state.get("_llm_last_provider_idx")
+        if last_provider_idx is not None and last_provider_idx != provider_idx:
+            st.session_state["quick_model_idx"] = _default_model_index(quick_options)
+            st.session_state["deep_model_idx"] = _default_model_index(deep_options)
+        st.session_state["_llm_last_provider_idx"] = provider_idx
+
+        quick_default = _default_model_index(quick_options)
+        quick_idx = _coerce_index(
+            st.session_state.get("quick_model_idx", quick_default),
+            len(quick_options),
+            quick_default,
+        )
+        if st.session_state.get("quick_model_idx") != quick_idx:
+            st.session_state["quick_model_idx"] = quick_idx
         quick_idx = st.selectbox(
             "快速思考模型",
             range(len(quick_options)),
             format_func=lambda i: quick_labels[i],
-            index=_default_model_index(quick_options),
             key="quick_model_idx",
             help="用于常规分析任务，速度优先",
         )
@@ -315,11 +355,18 @@ def _render_llm_config() -> None:
             quick_values[quick_idx], "custom_quick_model", "快速思考模型 ID"
         )
 
+        deep_default = _default_model_index(deep_options)
+        deep_idx = _coerce_index(
+            st.session_state.get("deep_model_idx", deep_default),
+            len(deep_options),
+            deep_default,
+        )
+        if st.session_state.get("deep_model_idx") != deep_idx:
+            st.session_state["deep_model_idx"] = deep_idx
         deep_idx = st.selectbox(
             "深度思考模型",
             range(len(deep_options)),
             format_func=lambda i: deep_labels[i],
-            index=_default_model_index(deep_options),
             key="deep_model_idx",
             help="用于辩论/决策等需要深度推理的任务",
         )
