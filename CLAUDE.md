@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.10
-- **当前版本**: 0.5.29（2026-12-14）
+- **当前版本**: 0.5.30（2026-12-15）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -77,6 +77,7 @@
 - `tradingagents/web_worker.py` - Web 分析子进程入口（状态文件 + 事件 + 父进程 watchdog）
 - `web/runner.py` - 启动/监控/终止分析子进程，刷新后重新挂接
 - `web/runs.py` - 运行状态文件、PID 检查、进程树终止、终态事件
+- `web/position_views.py` - 20日/60日仓位视图解析与摘要（Web/PDF/Markdown 共用）
 - `web/progress.py` - `ProgressTracker`（含 worker 状态快照合并）
 - `web/` - Streamlit Web UI
 - `cli/` - CLI 入口
@@ -358,6 +359,16 @@ run_metrics、memory log 和 checkpoint 清理都会与 Web/headless 不一致�
 `stream` 生成器还活着时 `close_graph_run()`/删 SQLite 行。页面刷新通过
 `get_active_tracker()` 重新挂接；Streamlit 进程消失时 worker 的父进程 watchdog
 会自行退出，启动时 `reconcile_stale_runs()` 处理残留 running 状态。
+
+### Web 双周期仓位展示（v0.5.30）
+`PortfolioDecision.render_pm_decision()` 把 20日/60日仓位字段写在
+`final_trade_decision` 里，`web/position_views.extract_position_views()` 负责解析；
+`web/components/report_viewer.py` 顶部必须展示短期（20日）和中期（60日）两张卡片，
+正文必须包含「最终决策（组合经理）」区块。⚠️ 不要把 `investment_plan`（研究经理
+单评级计划）标成“最终投资建议”——它不是 PM 的最终决策，也没有 20d/60d 字段。
+旧报告没有显式 `Position Rating` 时 60d 回退 legacy `Rating`，不要把 legacy 评级
+复制成 20d 战术评级。PDF/Markdown 导出共用 `position_views_summary()`，并保留
+「最终决策」原文。
 
 ### 工具注册表单一事实源（v0.5.23）
 `tradingagents/tool_catalog.py` 是分析师工具名与工具标签的唯一来源；

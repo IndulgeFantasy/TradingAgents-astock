@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.30] — 2026-12-15
+
+### Web：展示 20日/60日双周期仓位建议
+
+- 新增 `parse_position_views()` / `extract_position_views()`：解析 PM 最终决策里的
+  `Position Rating (20d/60d)`、`Position Action` + 仓位、相对评级和 `Conflict Note`；
+  旧报告无显式 20d/60d 时，60d 回退 legacy `Rating`，不伪造 20d 评级。
+- Web 报告顶部改为双周期卡片：短期（20日，战术仓位）与中期（60日，中期仓位），
+  显示评级/动作/仓位/相对沪深300；有冲突时显示 `Conflict Note`。旧报告保留单卡片并
+  标注“旧报告兼容（60日）”。
+- Web 主页面补上 `final_trade_decision` 的「最终决策（组合经理 · 20日/60日）」区块；
+  原 `investment_plan` 标题由“最终投资建议”改为「研究经理投资计划」，避免把研究经理
+  计划误认为 PM 最终决策。
+- PDF/Markdown 导出顶部新增「双周期仓位观点」摘要，`investment_plan` 同步改为
+  「研究经理投资计划」；`最终决策` 正文继续保留。
+- 修正前端信号颜色/中文映射：Buy 买入、Overweight 增持、Hold 持有、Underweight
+  减持、Sell 卖出；不再把增持/减持落成持有黄色。
+- 新增 `tests/test_position_views.py` 及报告/导出回归测试。
+
 ## [0.5.29] — 2026-12-14
 
 ### Web：分析任务改为可终止子进程

@@ -15,20 +15,92 @@ from tradingagents.dataflows.missing_data import (
 )
 from tradingagents.dataflows.evidence import get_evidence_content, source_line
 from web.pdf_export import generate_markdown, generate_pdf
+from web.position_views import extract_position_views
 from web.stock_display import normalize_stock_mentions, stock_display_label
+
+
+_SIGNAL_STYLE = {
+    "BUY": ("#22c55e", "买入"),
+    "OVERWEIGHT": ("#86efac", "增持"),
+    "HOLD": ("#fbbf24", "持有"),
+    "UNDERWEIGHT": ("#fb923c", "减持"),
+    "SELL": ("#ef4444", "卖出"),
+}
+_ACTION_ZH = {
+    "ADD": "加仓",
+    "HOLD": "持有",
+    "TRIM": "减仓",
+    "EXIT": "退出",
+    "AVOID": "回避",
+}
+
+
+def _signal_style(signal: str) -> tuple[str, str]:
+    s = str(signal or "").strip().upper()
+    if s in _SIGNAL_STYLE:
+        return _SIGNAL_STYLE[s]
+    if "买入" in s:
+        return "#22c55e", "买入"
+    if "增持" in s:
+        return "#86efac", "增持"
+    if "减持" in s:
+        return "#fb923c", "减持"
+    if "卖出" in s or "清仓" in s:
+        return "#ef4444", "卖出"
+    return "#fbbf24", "持有"
+
+
+def _action_text(action: str, size: str = "") -> str:
+    raw = str(action or "").strip()
+    if not raw:
+        return "未注明"
+    zh = _ACTION_ZH.get(raw.upper())
+    text = f"{zh} ({raw})" if zh else raw
+    if size:
+        text += f" / {size}"
+    return text
+
+
+def _position_card_html(
+    title: str,
+    rating: str,
+    action: str,
+    size: str,
+    relative: str,
+    *,
+    compact: bool = False,
+) -> str:
+    color, cn = _signal_style(rating)
+    rating_text = f"{cn} {str(rating).upper()}" if rating else "未提供"
+    relative_line = (
+        f'<div style="font-size:0.9rem; color:#888; margin-top:0.4rem;">'
+        f"相对沪深300：{relative}</div>"
+        if relative
+        else ""
+    )
+    return f"""
+    <div style="
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+        border: 1px solid #333;
+        border-radius: 16px;
+        padding: {1.3 if compact else 1.6}rem;
+        text-align: center;
+        margin: 0.6rem 0;
+    ">
+        <div style="font-size:0.85rem; color:#888; letter-spacing:1px;">{title}</div>
+        <div style="font-size:{2.1 if compact else 2.6}rem; font-weight:900; color:{color}; margin:0.3rem 0;">
+            {rating_text}
+        </div>
+        <div style="font-size:1rem; color:#f5f1eb;">
+            动作：{_action_text(action, size)}
+        </div>
+        {relative_line}
+    </div>
+    """
 
 
 def _strip_think(text: str) -> str:
     return re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
-
-
-def _signal_style(signal: str) -> tuple[str, str]:
-    s = signal.upper()
-    if "BUY" in s:
-        return "#22c55e", "买入"
-    if "SELL" in s:
-        return "#ef4444", "卖出"
-    return "#fbbf24", "持有"
 
 
 _ANALYST_SECTIONS = [
@@ -203,36 +275,88 @@ def render_report(
 ) -> None:
     """Render the full analysis report."""
 
-    color, cn_signal = _signal_style(signal)
     ticker_label = stock_display_label(ticker, final_state)
+    views = extract_position_views(final_state)
 
     stats_html = ""
     if elapsed is not None:
         m, s = divmod(int(elapsed), 60)
         stats_html = f'<div style="font-size:0.9rem; color:#888; margin-top:0.3rem;">耗时 {m}:{s:02d}</div>'
 
-    st.markdown(
-        f"""
-        <div style="
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            border: 1px solid #333;
-            border-radius: 16px;
-            padding: 2rem;
-            text-align: center;
-            margin: 1rem 0 2rem;
-        ">
-            <div style="font-size:0.9rem; color:#888; letter-spacing:2px;">TRADING SIGNAL</div>
-            <div style="font-size:3.5rem; font-weight:900; color:{color}; margin:0.3rem 0;">
-                {signal.upper()}
+    if views.get("has_dual"):
+        st.markdown(
+            f"""
+            <div style="text-align:center; margin:1rem 0 0.4rem;">
+                <div style="font-size:0.95rem; color:#888; letter-spacing:2px;">DUAL-HORIZON POSITION VIEW</div>
+                <div style="font-size:1.2rem; color:#f5f1eb; margin-top:0.3rem;">
+                    {ticker_label} · {trade_date}
+                </div>
+                {stats_html}
             </div>
-            <div style="font-size:1.2rem; color:#f5f1eb;">
-                {ticker_label} · {trade_date}
+            """,
+            unsafe_allow_html=True,
+        )
+        col_short, col_medium = st.columns(2)
+        with col_short:
+            st.markdown(
+                _position_card_html(
+                    "短期（20日）· 战术仓位",
+                    str(views.get("position_rating_20d") or ""),
+                    str(views.get("position_action_20d") or ""),
+                    str(views.get("position_size_20d") or ""),
+                    str(views.get("relative_rating_20d") or ""),
+                    compact=True,
+                ),
+                unsafe_allow_html=True,
+            )
+        with col_medium:
+            st.markdown(
+                _position_card_html(
+                    "中期（60日）· 中期仓位",
+                    str(views.get("position_rating_60d") or ""),
+                    str(views.get("position_action_60d") or ""),
+                    str(views.get("position_size_60d") or ""),
+                    str(views.get("relative_rating_60d") or ""),
+                    compact=True,
+                ),
+                unsafe_allow_html=True,
+            )
+        if views.get("conflict") is True:
+            note = str(views.get("conflict_note") or "").strip()
+            st.warning(
+                "20日与60日仓位观点存在冲突" + (f"：{note}" if note else "。")
+            )
+        st.caption(
+            "短期=20个交易日战术仓位；中期=60个交易日中期仓位。"
+            "两者可以不同，按各自动作与仓位执行。"
+        )
+    else:
+        color, cn_signal = _signal_style(signal)
+        st.markdown(
+            f"""
+            <div style="
+                background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+                border: 1px solid #333;
+                border-radius: 16px;
+                padding: 2rem;
+                text-align: center;
+                margin: 1rem 0 2rem;
+            ">
+                <div style="font-size:0.9rem; color:#888; letter-spacing:2px;">TRADING SIGNAL</div>
+                <div style="font-size:3.5rem; font-weight:900; color:{color}; margin:0.3rem 0;">
+                    {signal.upper()}
+                </div>
+                <div style="font-size:1.2rem; color:#f5f1eb;">
+                    {ticker_label} · {trade_date}
+                </div>
+                <div style="font-size:0.95rem; color:#aaa; margin-top:0.2rem;">
+                    {cn_signal}（旧报告未提供 20日/60日拆分，以下为 60日兼容评级）
+                </div>
+                {stats_html}
             </div>
-            {stats_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+            """,
+            unsafe_allow_html=True,
+        )
 
     st.caption("⚠️ 本报告由 AI 自动生成，仅供学习研究，不构成投资建议。")
 
@@ -296,9 +420,15 @@ def render_report(
 
     st.markdown("---")
 
+    final_decision = final_state.get("final_trade_decision", "")
+    if final_decision:
+        st.markdown("### 🎯 最终决策（组合经理 · 20日/60日）")
+        st.markdown(_display_report_text(final_decision, ticker, final_state))
+        st.markdown("---")
+
     inv_plan = final_state.get("investment_plan", "")
     if inv_plan:
-        st.markdown("### 👔 最终投资建议")
+        st.markdown("### 👔 研究经理投资计划")
         st.markdown(_display_report_text(inv_plan, ticker, final_state))
         st.markdown("---")
 

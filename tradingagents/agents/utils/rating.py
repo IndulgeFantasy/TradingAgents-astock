@@ -281,3 +281,133 @@ def parse_conflict_flag(text: str) -> bool | None:
     if not match:
         return None
     return match.group(1).strip().lower() in {"yes", "true", "是"}
+
+
+_CONFLICT_NOTE_RE = re.compile(
+    r"(?:conflict\s*note|冲突说明|冲突原因)\s*\*{0,2}\s*[:\-：]\s*"
+    r"\*{0,2}\s*([^\n]+)",
+    re.IGNORECASE,
+)
+
+
+def parse_conflict_note(text: str) -> str:
+    match = _CONFLICT_NOTE_RE.search(text or "")
+    return str(match.group(1) if match else "").strip().strip("*").strip()
+
+
+def _position_action_re(horizon: str) -> re.Pattern[str]:
+    normalized = str(horizon or "").lower().replace("d", "").replace("日", "")
+    return re.compile(
+        rf"(?:position\s*action|仓位动作|操作动作)\s*"
+        rf"[\(（]\s*{normalized}\s*(?:d|日|天)?\s*[\)）]\s*"
+        rf"\*{{0,2}}\s*[:\-：]\s*\*{{0,2}}\s*([^\n]+)",
+        re.IGNORECASE,
+    )
+
+
+_LEGACY_POSITION_ACTION_RE = re.compile(
+    r"(?:position\s*action|仓位动作|操作动作)\s*"
+    r"(?!\s*[\(（])\*{0,2}\s*[:\-：]\s*\*{0,2}\s*([^\n]+)",
+    re.IGNORECASE,
+)
+
+
+def parse_position_action(
+    text: str, horizon: str | None = "20"
+) -> tuple[str, str]:
+    """Return ``(action, size)`` for ``Position Action (20d/60d)``.
+
+    ``horizon=None`` reads the legacy 60d ``Position Action`` field.  Missing
+    fields return ``("", "")``.
+    """
+    pattern = (
+        _LEGACY_POSITION_ACTION_RE
+        if horizon is None
+        else _position_action_re(horizon)
+    )
+    match = pattern.search(text or "")
+    if not match:
+        return "", ""
+    raw = str(match.group(1) or "").strip().strip("*").strip()
+    raw = re.sub(r"\s+", " ", raw)
+    if "/" in raw:
+        action, size = raw.split("/", 1)
+        return action.strip(), size.strip()
+    if "／" in raw:
+        action, size = raw.split("／", 1)
+        return action.strip(), size.strip()
+    return raw, ""
+
+
+def parse_legacy_rating(text: str) -> str:
+    """Extract only explicit top-level ``Rating`` / 最终评级 labels.
+
+    Unlike ``parse_rating`` this does not scan bare rating words, so a line
+    such as ``Position Rating (20d): Underweight`` cannot silently become the
+    legacy 60d rating.
+    """
+    raw = str(text or "")
+    for line in raw.splitlines():
+        lower = line.lower()
+        if (
+            "absolute rating" in lower
+            or "relative rating" in lower
+            or "position rating" in lower
+            or "position view" in lower
+            or "绝对评级" in line
+            or "相对评级" in line
+            or "绝对观点" in line
+            or "相对观点" in line
+            or "仓位评级" in line
+            or "持仓评级" in line
+            or "仓位观点" in line
+        ):
+            continue
+        match = _RATING_LABEL_RE.search(line)
+        if match and match.group(1).lower() in _RATING_SET:
+            return match.group(1).capitalize()
+    match = _CN_LABEL_RE.search(raw)
+    if match:
+        return _CN_RATING_MAP[match.group(1)]
+    match = _CN_LABEL_EN_RE.search(raw)
+    if match:
+        return match.group(1).capitalize()
+    return ""
+
+
+def parse_position_views(text: str) -> dict[str, object]:
+    """Extract the PM decision's dual-horizon view as a plain dictionary.
+
+    Explicit ``Position Rating (20d/60d)`` fields are authoritative.  The
+    legacy ``Rating`` / ``Position Action`` fields are the 60d medium-term
+    aliases, so older reports still render one 60d view instead of inventing a
+    tactical 20d rating.
+    """
+    raw = str(text or "")
+    explicit_20 = parse_position_rating(raw, "20")
+    explicit_60 = parse_position_rating(raw, "60")
+    legacy_rating = parse_legacy_rating(raw)
+    if not (explicit_20 or explicit_60) and not legacy_rating:
+        legacy_rating = parse_rating(raw, default="") or ""
+    action_20, size_20 = parse_position_action(raw, "20")
+    action_60, size_60 = parse_position_action(raw, "60")
+    legacy_action, legacy_size = parse_position_action(raw, None)
+    if not action_60:
+        action_60, size_60 = legacy_action, legacy_size
+    return {
+        "position_rating_20d": explicit_20 or "",
+        "position_rating_60d": explicit_60 or legacy_rating,
+        "position_action_20d": action_20,
+        "position_size_20d": size_20,
+        "position_action_60d": action_60,
+        "position_size_60d": size_60,
+        "legacy_rating": legacy_rating,
+        "legacy_action": legacy_action,
+        "legacy_size": legacy_size,
+        "absolute_rating": parse_absolute_rating(raw) or "",
+        "relative_rating_20d": parse_relative_rating(raw, "20") or "",
+        "relative_rating_60d": parse_relative_rating(raw, "60") or "",
+        "conflict": parse_conflict_flag(raw),
+        "conflict_note": parse_conflict_note(raw),
+        "has_dual": bool(explicit_20 or explicit_60),
+    }

@@ -13,6 +13,7 @@ from typing import Any
 
 from tradingagents.config.paths import resolve_paths
 from tradingagents.dataflows.config import get_data_cache_dir, get_results_dir
+from web.position_views import extract_position_views  # noqa: F401 (re-export)
 
 
 logger = logging.getLogger(__name__)

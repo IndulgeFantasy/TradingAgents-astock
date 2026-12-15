@@ -268,3 +268,38 @@ def test_reanalysis_starts_a_fresh_run(monkeypatch):
         "trade_date": "2026-06-04",
         "fresh": True,
     }
+
+
+def test_render_report_shows_dual_horizon_and_final_decision(monkeypatch):
+    fake_st = _FakeStreamlit()
+    report_viewer = _load_report_viewer(monkeypatch, fake_st)
+    pdf_calls: list[tuple[Any, ...]] = []
+    _install_report_viewer_fakes_without_missing(monkeypatch, report_viewer, pdf_calls)
+
+    state = {
+        "final_trade_decision": (
+            "**Rating**: Overweight\n\n"
+            "**Position Rating (20d)**: Underweight\n"
+            "**Position Action (20d)**: Trim / 1/3\n"
+            "**Position Rating (60d)**: Overweight\n"
+            "**Position Action (60d)**: Hold / cap at 3%\n"
+            "**Conflict**: Yes\n"
+            "**Conflict Note**: 短期技术面偏弱。\n"
+        ),
+        "investment_plan": "**Recommendation**: Overweight",
+        "market_report": "市场报告",
+    }
+
+    report_viewer.render_report(
+        state,
+        ticker="300476",
+        trade_date="2026-06-04",
+        signal="Overweight",
+    )
+
+    joined = "\n".join(fake_st.markdowns)
+    assert "短期（20日）" in joined
+    assert "中期（60日）" in joined
+    assert "最终决策（组合经理 · 20日/60日）" in joined
+    assert "研究经理投资计划" in joined
+    assert "短期技术面偏弱" in "\n".join(text for _, text in fake_st.messages)

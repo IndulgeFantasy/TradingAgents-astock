@@ -12,6 +12,7 @@ from web.pdf_export import (
     _discover_cjk_fonts,
     _find_cjk_fonts,
     _format_table_cells,
+    generate_markdown,
     generate_pdf,
 )
 
@@ -70,3 +71,27 @@ def test_wqy_discovery_reuses_same_font_for_bold(monkeypatch, tmp_path):
     monkeypatch.setattr("web.pdf_export._find_font_file", fake_find_font_file)
 
     assert _discover_cjk_fonts() == (wqy, wqy)
+
+
+def test_markdown_export_includes_dual_horizon_summary():
+    state = {
+        "final_trade_decision": (
+            "**Rating**: Overweight\n\n"
+            "**Position Rating (20d)**: Underweight\n"
+            "**Position Action (20d)**: Trim / 1/3\n"
+            "**Position Rating (60d)**: Overweight\n"
+            "**Position Action (60d)**: Hold / cap at 3%\n"
+            "**Conflict**: Yes\n"
+            "**Conflict Note**: 短期技术面偏弱。\n"
+        ),
+        "investment_plan": "**Recommendation**: Overweight",
+        "market_report": "市场报告",
+    }
+    markdown = generate_markdown(state, "601318", "2026-12-14", "Overweight")
+    assert "## 双周期仓位观点" in markdown
+    assert "短期（20日）" in markdown and "Underweight" in markdown
+    assert "中期（60日）" in markdown and "Overweight" in markdown
+    assert "## 最终决策" in markdown
+    assert "## 研究经理投资计划" in markdown
+    assert "最终投资建议" not in markdown
+

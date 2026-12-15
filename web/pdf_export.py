@@ -32,6 +32,7 @@ except ImportError as exc:
     WrapMode = None
     _FPDF_IMPORT_ERROR = exc
 
+from web.position_views import extract_position_views, position_views_summary
 from web.stock_display import normalize_stock_mentions, stock_display_label
 from tradingagents.dataflows.evidence import source_line
 
@@ -596,6 +597,10 @@ def _collect_sections(
     """
     sections: list[tuple[str, str]] = []
 
+    summary = position_views_summary(extract_position_views(final_state))
+    if summary:
+        sections.append(("双周期仓位观点", "\n".join(summary)))
+
     for key, title in _REPORT_SECTIONS:
         content = final_state.get(key, "")
         if content:
@@ -631,7 +636,7 @@ def _collect_sections(
         text = _strip_think(str(inv_plan))
         if ticker:
             text = normalize_stock_mentions(text, ticker, final_state)
-        sections.append(("最终投资建议", text))
+        sections.append(("研究经理投资计划", text))
 
     risk = final_state.get("risk_debate_state")
     if risk and isinstance(risk, dict):
