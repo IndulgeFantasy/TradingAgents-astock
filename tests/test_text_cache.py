@@ -74,3 +74,66 @@ def test_news_tool_uses_the_text_cache(monkeypatch):
 
     assert first == second == "news body"
     assert len(calls) == 1
+
+
+def test_text_cache_prunes_old_files_over_quota(monkeypatch):
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_FILES", "2")
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_BYTES", "0")
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_AGE_DAYS", "14")
+    import os
+    import time
+
+    base = time.time() - 1000
+    for index in range(4):
+        text_cache.cached_text("quota", {"i": index}, 60, lambda i=index: f"v{i}")
+        path = text_cache._path("quota", {"i": index})
+        os.utime(path, (base + index, base + index))
+    directory = (
+        text_cache._path("quota", {"i": 0}).parent
+    )
+    files = list(directory.glob("*.json"))
+    assert len(files) == 2
+    assert text_cache._path("quota", {"i": 3}).exists()
+    assert not text_cache._path("quota", {"i": 0}).exists()
+
+
+def test_text_cache_cleans_expired_entries_on_write(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "tradingagents.dataflows.text_cache.get_data_cache_dir",
+        lambda: tmp_path,
+    )
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_FILES", "100")
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_BYTES", "1000000")
+    expired = text_cache._path("expired", {"old": 1})
+    expired.parent.mkdir(parents=True, exist_ok=True)
+    expired.write_text(
+        (
+            '{"contract_version": 1, "namespace": "expired", "key": {"old": 1}, '
+            '"fetched_at": "2020-01-01T00:00:00", '
+            '"expires_at": "2020-01-02T00:00:00", "value": "old"}'
+        ),
+        encoding="utf-8",
+    )
+    fresh = text_cache.cached_text("expired", {"new": 1}, 60, lambda: "new")
+    assert fresh == "new"
+    assert not expired.exists()
+    assert text_cache._path("expired", {"new": 1}).exists()
+
+
+def test_text_cache_prunes_files_older_than_max_age(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "tradingagents.dataflows.text_cache.get_data_cache_dir",
+        lambda: tmp_path,
+    )
+    monkeypatch.setenv("TRADINGAGENTS_TEXT_CACHE_MAX_AGE_DAYS", "1")
+    legacy = text_cache._path("legacy", {"old": 1})
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(
+        (
+            '{"contract_version": 1, "namespace": "legacy", "key": {"old": 1}, '
+            '"fetched_at": "2020-01-01T00:00:00", "value": "old"}'
+        ),
+        encoding="utf-8",
+    )
+    text_cache.cached_text("legacy", {"new": 1}, 60, lambda: "new")
+    assert not legacy.exists()

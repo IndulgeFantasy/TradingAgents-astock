@@ -36,6 +36,38 @@ def test_every_route_has_policy_with_client_margin():
         assert limit["server_timeout"] > 0, path
 
 
+def test_interactive_timeout_budgets_leave_client_margin():
+    for path in (
+        "/api/stock-position",
+        "/api/stock-concept",
+        "/api/industry-board",
+        "/api/fetch-article",
+    ):
+        limit = policies.ROUTE_LIMITS[path]
+        assert limit["client_timeout"] >= limit["server_timeout"] + 10, path
+
+
+def test_cached_cache_if_skips_partial_results():
+    SERVER._cache.clear()
+    calls = {"n": 0}
+
+    @SERVER.cached(ttl=60, cache_if=lambda r: not r.get("partial"))
+    def fake_overview():
+        calls["n"] += 1
+        return {"success": True, "partial": calls["n"] == 1, "n": calls["n"]}
+
+    try:
+        first = fake_overview()
+        second = fake_overview()
+        third = fake_overview()
+    finally:
+        SERVER._cache.clear()
+    assert first["partial"] is True
+    assert second["partial"] is False
+    assert third["n"] == 2
+    assert calls["n"] == 2
+
+
 def test_pools_are_split_and_bounded():
     assert set(SERVER._POOLS) == {"interactive", "external"}
     assert policies.ROUTE_LIMITS["/api/search-quark"]["pool"] == "external"

@@ -20,7 +20,7 @@ from typing import Any
 import requests
 
 from .cache import cached_payload
-from .pdf import extract_pdf_text
+from .pdf import extract_pdf_pages, render_pdf_pages
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,8 @@ _LAST_REQUEST = 0.0
 _MIN_INTERVAL = 0.35
 _MAX_STOCK_MAP_AGE = 86_400
 _PDF_TEXT_TTL = 7 * 86_400
+_PDF_PARSE_FAILURE_TTL = 3_600
+_PDF_DOCUMENT_MAX_PAGES = 300
 _DEFAULT_FULL_TEXT_LIMIT = 3
 _MAX_FULL_TEXT_LIMIT = 10
 _CATEGORY_PRIORITY = {
@@ -363,30 +365,162 @@ def _download_pdf(url: str) -> tuple[bytes | None, str]:
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _pdf_parser_key() -> str:
+    parser = "pypdf" if importlib.util.find_spec("pypdf") is not None else "none"
+    return f"{parser}-pages-v1"
+
+
+def _pdf_document_error_result(
+    text_status: str,
+    error: str,
+) -> dict[str, Any]:
+    return {
+        "status": "ok" if text_status in ("ok", "scanned", "parse_failed") else "error",
+        "text_status": text_status,
+        "parser": "",
+        "error": error,
+        "page_count": 0,
+        "pages_scanned": 0,
+        "pages": [],
+    }
+
+
+def _load_pdf_document_cached(
+    url: str,
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Download + page-extract one PDF once; subsequent focus queries reuse it."""
+    parser_key = _pdf_parser_key()
+
+    def _loader() -> dict[str, Any]:
+        pdf, error = _download_pdf(url)
+        if pdf is None:
+            return _pdf_document_error_result("download_failed", error)
+        try:
+            document = extract_pdf_pages(
+                pdf, max_pages=_PDF_DOCUMENT_MAX_PAGES
+            )
+        except Exception as exc:
+            return _pdf_document_error_result(
+                "parse_failed",
+                f"extract_pages failed: {type(exc).__name__}: {exc}",
+            )
+        if not isinstance(document, dict):
+            return _pdf_document_error_result(
+                "parse_failed", "extract_pages returned invalid result"
+            )
+        text_status = str(document.get("text_status") or "parse_failed")
+        return {
+            "status": (
+                "ok"
+                if text_status in ("ok", "scanned", "parse_failed")
+                else "error"
+            ),
+            "text_status": text_status,
+            "parser": str(document.get("parser") or ""),
+            "error": str(document.get("error") or ""),
+            "page_count": int(document.get("page_count") or 0),
+            "pages_scanned": int(document.get("pages_scanned") or 0),
+            "pages": list(document.get("pages") or []),
+        }
+
+    def _valid(value: dict[str, Any]) -> bool:
+        return (
+            bool(value.get("text_status"))
+            and isinstance(value.get("pages"), list)
+        )
+
+    def _ttl_for_value(value: dict[str, Any]) -> int:
+        if str(value.get("text_status") or "") == "parse_failed":
+            return _PDF_PARSE_FAILURE_TTL
+        return _PDF_TEXT_TTL
+
+    try:
+        return cached_payload(
+            "cninfo_pdf_document",
+            [url, parser_key],
+            _PDF_TEXT_TTL,
+            _loader,
+            refresh=refresh,
+            validator=_valid,
+            ttl_for_value=_ttl_for_value,
+        )
+    except Exception as exc:
+        logger.warning(
+            "CNINFO PDF document cache failed for %s: %s", url, exc
+        )
+        try:
+            return _loader()
+        except Exception as inner:
+            return _pdf_document_error_result(
+                "parse_failed",
+                f"loader failed: {type(inner).__name__}: {inner}",
+            )
+
+
+def _format_extract_result(
+    rendered: dict[str, Any],
+    keyword: str,
+) -> dict[str, Any]:
+    text_status = str(rendered.get("text_status") or "parse_failed")
+    return {
+        "status": "ok" if text_status in ("ok", "scanned") else "error",
+        "text_status": text_status,
+        "text_parser": str(rendered.get("parser") or ""),
+        "text_error": str(rendered.get("error") or ""),
+        "page_count": int(rendered.get("page_count") or 0),
+        "text_truncated": bool(rendered.get("truncated", False)),
+        "body_text": str(rendered.get("text") or ""),
+        "focus_keyword": str(rendered.get("focus_keyword") or keyword),
+        "focus_hits": int(rendered.get("focus_hits") or 0),
+        "focus_pages": list(rendered.get("focus_pages") or []),
+    }
+
+
 def _extract_pdf_cached(
     url: str,
     *,
     focus_keyword: str = "",
     refresh: bool = False,
 ) -> dict[str, Any]:
-    """Download + pypdf-extract one announcement PDF, caching successful text.
-
-    URL-level cache avoids re-downloading the same immutable official PDF
-    across different limit/keyword queries; focus_keyword gets its own cache
-    key because it changes the extracted deep-page snippets.
-    """
+    """Render focus/plain text from layered document + focus caches."""
     keyword = str(focus_keyword or "").strip()
-    parser = "pypdf" if importlib.util.find_spec("pypdf") is not None else "none"
-    parser_key = f"{parser}-focus-v1"
+    parser_key = _pdf_parser_key()
+    max_chars = 20_000
 
     def _loader() -> dict[str, Any]:
-        pdf, error = _download_pdf(url)
-        if pdf is None:
+        document = _load_pdf_document_cached(url, refresh=refresh)
+        rendered = render_pdf_pages(
+            document,
+            focus_keyword=keyword,
+            max_pages=20,
+            max_chars=max_chars,
+        )
+        return _format_extract_result(rendered, keyword)
+
+    def _valid(value: dict[str, Any]) -> bool:
+        return bool(value.get("text_status"))
+
+    try:
+        return cached_payload(
+            "cninfo_pdf_focus",
+            [url, parser_key, keyword.casefold(), max_chars],
+            _PDF_TEXT_TTL,
+            _loader,
+            refresh=refresh,
+            validator=_valid,
+        )
+    except Exception as exc:
+        logger.warning("CNINFO PDF focus cache failed for %s: %s", url, exc)
+        try:
+            return _loader()
+        except Exception as inner:
             return {
                 "status": "error",
-                "text_status": "download_failed",
+                "text_status": "parse_failed",
                 "text_parser": "",
-                "text_error": error,
+                "text_error": f"loader failed: {type(inner).__name__}: {inner}",
                 "page_count": 0,
                 "text_truncated": False,
                 "body_text": "",
@@ -394,50 +528,6 @@ def _extract_pdf_cached(
                 "focus_hits": 0,
                 "focus_pages": [],
             }
-        try:
-            extracted = extract_pdf_text(pdf, focus_keyword=keyword)
-        except TypeError:
-            # Backward compatibility for tests/mock extractors accepting only
-            # the PDF bytes argument.
-            extracted = extract_pdf_text(pdf)
-        text_status = str(extracted.get("text_status") or "parse_failed")
-        return {
-            # cached_payload persists only ok/empty; scanned and ok are stable
-            # enough to cache, transient download failures are retried.
-            "status": "ok" if text_status in ("ok", "scanned") else "error",
-            "text_status": text_status,
-            "text_parser": str(extracted.get("parser") or "pypdf"),
-            "text_error": str(extracted.get("error") or ""),
-            "page_count": int(extracted.get("page_count") or 0),
-            "text_truncated": bool(extracted.get("truncated", False)),
-            "body_text": str(extracted.get("text") or ""),
-            "focus_keyword": keyword,
-            "focus_hits": int(extracted.get("focus_hits") or 0),
-            "focus_pages": list(extracted.get("focus_pages") or []),
-        }
-
-    try:
-        return cached_payload(
-            "cninfo_pdf_text",
-            [url, parser_key, keyword.casefold()],
-            _PDF_TEXT_TTL,
-            _loader,
-            refresh=refresh,
-            validator=lambda value: bool(value.get("text_status")),
-        )
-    except Exception as exc:  # cache failure must not hide the PDF result path
-        return {
-            "status": "error",
-            "text_status": "download_failed",
-            "text_parser": "",
-            "text_error": f"{type(exc).__name__}: {exc}",
-            "page_count": 0,
-            "text_truncated": False,
-            "body_text": "",
-            "focus_keyword": keyword,
-            "focus_hits": 0,
-            "focus_pages": [],
-        }
 
 
 def _with_full_text(
@@ -743,6 +833,13 @@ def fetch_company_announcements(
     result["full_text_limit"] = full_text_limit_value if full_text_enabled else 0
     result["focus_keyword"] = focus_text if full_text_enabled else ""
     result["document_id"] = wanted_doc_id
+    if wanted_doc_id and not items:
+        result["document_lookup"] = "not_in_window"
+        result["document_lookup_message"] = (
+            f"指定公告 {wanted_doc_id} 不在当前日期窗口 {start.isoformat()} ~ "
+            f"{cutoff.isoformat()} 内（可能早于回溯窗口、晚于分析日或公告 ID 不存在）；"
+            "请确认公告日期或扩大 look_back_days。"
+        )
     if full_text_enabled:
         statuses: dict[str, int] = {}
         for item in items:

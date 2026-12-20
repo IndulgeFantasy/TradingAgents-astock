@@ -513,8 +513,9 @@ def _refresh_in_background(key, func, args, kwargs, ttl):
             raw = getattr(func, "__wrapped__", func)
             result = raw(*args, **kwargs)
             ok = isinstance(result, dict) and result.get("success")
-            _store_cache(key, result, ttl, is_error=not ok,
-                         hard=getattr(func, "_cached_hard", None))
+            if _cache_result_allowed(func, result):
+                _store_cache(key, result, ttl, is_error=not ok,
+                             hard=getattr(func, "_cached_hard", None))
         except Exception as e:
             _store_cache(key, {"success": False,
                                "error": f"{type(e).__name__}: {str(e)[:200]}"},
@@ -569,8 +570,9 @@ def _single_flight_fetch(func, args, kwargs, ttl):
                 finally:
                     pool.release()
         ok = isinstance(result, dict) and result.get("success")
-        _store_cache(key, result, ttl, is_error=not ok,
-                     hard=getattr(func, "_cached_hard", None))
+        if _cache_result_allowed(func, result):
+            _store_cache(key, result, ttl, is_error=not ok,
+                         hard=getattr(func, "_cached_hard", None))
         waiter["data"] = result
     except Exception as e:
         result = {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
@@ -596,7 +598,17 @@ def _serve_cached(func, args, kwargs):
     return _single_flight_fetch(func, args, kwargs, ttl)
 
 
-def cached(ttl=None, hard=None):
+def _cache_result_allowed(func, result) -> bool:
+    predicate = getattr(func, "_cached_cache_if", None)
+    if predicate is None:
+        return True
+    try:
+        return bool(predicate(result))
+    except Exception:
+        return False
+
+
+def cached(ttl=None, hard=None, cache_if=None):
     ttl = ttl or CACHE_TTL
     def decorator(func):
         @wraps(func)
@@ -616,10 +628,13 @@ def cached(ttl=None, hard=None):
             # miss/hard-expired: 当前线程执行(调用方持锁或走 single-flight)
             result = func(*args, **kwargs)
             ok = isinstance(result, dict) and result.get("success")
-            _store_cache(key, result, ttl, is_error=not ok, hard=hard)
+            if _cache_result_allowed(func, result):
+                _store_cache(key, result, ttl, is_error=not ok, hard=hard)
             return result
         wrapper._cached_ttl = ttl
         wrapper._cached_hard = hard
+        wrapper._cached_cache_if = cache_if
+        func._cached_cache_if = cache_if
         return wrapper
     return decorator
 
@@ -1170,7 +1185,7 @@ async def _fetch_index_page(ctx, idx, code, name, extra):
     return name, entry, errors
 
 
-@cached(ttl=600)
+@cached(ttl=600, cache_if=lambda r: not r.get("partial"))
 def fetch_market_overview():
     import asyncio
     try:
@@ -1205,25 +1220,34 @@ def fetch_market_overview():
                          "top_sectors": [], "margin_balance": None,
                          "margin_date": ""}
 
-                # 并行抓取 7 个指数页（各自独立 page）。串行最坏 ~78s，
-                # 并行实测 ~20s，低于客户端默认 30s 超时。extra 仅由 idx==0
-                # 页写入（单写者），errors 由各 task 返回后合并。
+                # 并行抓取 7 个指数页（各自独立 page），限制同时打开的页面数，
+                # 避免 7 个页面争抢同一 Chrome context。extra 仅由 idx==0 页
+                # 写入（单写者），errors 由各 task 返回后合并。
+                sem = asyncio.Semaphore(3)
+
+                async def _run_index(idx, code, name):
+                    async with sem:
+                        return await _fetch_index_page(ctx, idx, code, name, extra)
+
                 tasks = [
-                    asyncio.create_task(_fetch_index_page(ctx, idx, code, name, extra))
+                    asyncio.create_task(_run_index(idx, code, name))
                     for idx, (code, name) in enumerate(indices)
                 ]
                 outcomes = await asyncio.gather(*tasks, return_exceptions=True)
-
-                for outcome in outcomes:
+                missing_indices = []
+                for (code, name), outcome in zip(indices, outcomes):
                     if isinstance(outcome, Exception):
                         errors.append(
-                            f"并行抓取异常: {type(outcome).__name__}: {str(outcome)[:80]}"
+                            f"{code}: 并行抓取异常: {type(outcome).__name__}: {str(outcome)[:80]}"
                         )
+                        missing_indices.append(f"{code}:{name}")
                         continue
-                    name, entry, page_errors = outcome
+                    _name, entry, page_errors = outcome
                     errors.extend(page_errors)
                     if entry is not None:
                         results[name] = entry
+                    else:
+                        missing_indices.append(f"{code}:{name}")
 
                 # 并行创建页面后统一让 Chrome CDP 喘息一次，避免连续开关页面过快
                 await asyncio.sleep(1.5)
@@ -1236,6 +1260,8 @@ def fetch_market_overview():
                     "success": True,
                     "data": results,
                     "source": "东财行情",
+                    "partial": bool(missing_indices),
+                    "missing_indices": missing_indices,
                 }
 
                 # 添加额外数据
@@ -2048,19 +2074,19 @@ def fetch_stock_position(code: str):
                 url = (f"https://basic.10jqka.com.cn/astockpc/astockmain/index.html"
                        f"#/position?code={code}&marketid={marketid}&code_name=")
 
-                await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                await page.goto(url, wait_until="domcontentloaded", timeout=12000)
                 # 信号等待: 机构持股汇总表出现且行数>=6（提取逻辑要求）
                 await _wait_for_ready(
                     page,
                     lambda: page.evaluate(
                         "() => { const t = document.querySelectorAll('table')[0]; return !!t && t.querySelectorAll('tr').length >= 6; }"
                     ),
-                    timeout=12.0,
+                    timeout=8.0,
                 )
 
                 result = await page.evaluate("""() => {
                     const tables = document.querySelectorAll('table');
-                    const out = { institutionSummary: [], institutionDetail: [] };
+                    const out = { institutionSummary: [], institutionDetail: [], periods: [] };
 
                     // 1. 机构持股汇总 table[0]: 主力进出\报告期 + 5期数据
                     if (tables.length >= 1) {
@@ -2069,6 +2095,7 @@ def fetch_stock_position(code: str):
                             // 表头: 报告期
                             const headers = trs[0].querySelectorAll('td, th');
                             const periods = Array.from(headers).slice(1).map(h => h.textContent.trim()).filter(Boolean);
+                            out.periods = periods;
                             // 各行数据
                             const labels = ['机构数量(家)', '累计持有数量(股)', '累计市值(元)', '持仓比例', '较上期变化(股)'];
                             for (let i = 1; i < trs.length && i-1 < labels.length; i++) {
@@ -2108,6 +2135,8 @@ def fetch_stock_position(code: str):
 
                 if not result.get("institutionSummary") and not result.get("institutionDetail"):
                     return {"success": False, "error": f"position 无 {code} 持仓数据"}
+                periods = result.get("periods") or []
+                result["institutionDetailPeriod"] = str(periods[0] or "") if periods else ""
 
                 return {"success": True, "data": result, "source": "同花顺F10"}
 
@@ -3659,14 +3688,14 @@ def fetch_stock_concept(code: str, market: str = "", name: str = ""):
                 ctx = browser.contexts[0] if browser.contexts else await browser.new_context()
                 page = await ctx.new_page()
                 await page.set_viewport_size({"width": 1280, "height": 900})
-                await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                await page.goto(url, wait_until="domcontentloaded", timeout=15000)
                 # 信号等待: 相关概念明细渲染完成
                 await _wait_for_ready(
                     page,
                     lambda: page.evaluate(
                         "() => !!document.querySelector('#concept_related .detail-item')"
                     ),
-                    timeout=15.0,
+                    timeout=10.0,
                 )
 
                 concepts = await page.evaluate(
@@ -3700,7 +3729,7 @@ def fetch_stock_concept(code: str, market: str = "", name: str = ""):
                     lambda: page.evaluate(
                         "() => !!document.querySelector('#concept_cycle .data-details')"
                     ),
-                    timeout=10.0,
+                    timeout=6.0,
                 )
                 rise_cycles = await page.evaluate(
                     """() => {
@@ -6179,7 +6208,7 @@ def fetch_article(url: str, max_chars: int = 3000):
                 try:
                     await page.set_viewport_size({"width": 1280, "height": 900})
                     try:
-                        await page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                        await page.goto(url, wait_until="domcontentloaded", timeout=15000)
                     except Exception as e:
                         return {"success": False, "error": f"页面打开失败: {str(e)[:120]}"}
 
@@ -6187,19 +6216,19 @@ def fetch_article(url: str, max_chars: int = 3000):
                     wait_sel = (preferred[0] if preferred else "article")
                     try:
                         await page.wait_for_selector(
-                            wait_sel, state="attached", timeout=8000
+                            wait_sel, state="attached", timeout=5000
                         )
                     except Exception:
                         pass
 
-                    # 信号等待: 正文文本量稳定后再提取（懒加载渐进渲染, 最长 6s 兜底）
+                    # 信号等待: 正文文本量稳定后再提取（懒加载渐进渲染, 最长 4s 兜底）
                     async def _article_text_settled():
                         n = await page.evaluate("() => (document.body ? document.body.innerText.length : 0)")
                         if n < 100:
                             return False
                         await page.wait_for_timeout(400)
                         return (await page.evaluate("() => (document.body ? document.body.innerText.length : 0)")) == n
-                    await _wait_for_ready(page, _article_text_settled, timeout=6.0, confirm_rounds=1)
+                    await _wait_for_ready(page, _article_text_settled, timeout=4.0, confirm_rounds=1)
 
                     # 正文提取: trafilatura 主路径（结构自适应，无 LLM 依赖，
                     # 无需为每个外站维护选择器；JS 选择器仅作最后保险）
@@ -6209,12 +6238,17 @@ def fetch_article(url: str, max_chars: int = 3000):
                         html = ""
                     text = _extract_with_trafilatura(html)
 
-                    # 标题/时间: meta 标签确定性提取
+                    # 标题/时间: meta 标签确定性提取（meta 日期在 content 属性）
                     meta = await page.evaluate(
                         """() => {
                         const pick = (q) => {
                             const el = document.querySelector(q);
-                            return el ? el.textContent.trim() : '';
+                            if (!el) return '';
+                            const tag = (el.tagName || '').toLowerCase();
+                            const value = tag === 'meta'
+                                ? (el.getAttribute('content') || el.textContent || '')
+                                : (el.textContent || '');
+                            return value.trim();
                         };
                         return {
                             title: pick('meta[property="og:title"]')
@@ -6222,7 +6256,9 @@ def fetch_article(url: str, max_chars: int = 3000):
                             time: pick('meta[property="article:published_time"]')
                                 || pick('meta[name="publishdate"]')
                                 || pick('meta[name="pubdate"]')
-                                || (document.querySelector('time') ? document.querySelector('time').textContent.trim() : '')
+                                || pick('meta[name="firstpublishedtime"]')
+                                || pick('meta[name="lastmodifiedtime"]')
+                                || pick('time')
                         };
                     }"""
                     )
@@ -6235,14 +6271,21 @@ def fetch_article(url: str, max_chars: int = 3000):
                             """(preferred) => {
                             const pick = (q) => {
                                 const el = document.querySelector(q);
-                                return el ? el.textContent.trim() : '';
+                                if (!el) return '';
+                                const tag = (el.tagName || '').toLowerCase();
+                                const value = tag === 'meta'
+                                    ? (el.getAttribute('content') || el.textContent || '')
+                                    : (el.textContent || '');
+                                return value.trim();
                             };
                             const title = pick('meta[property="og:title"]')
                                 || pick('meta[name="title"]') || document.title || '';
                             const time = pick('meta[property="article:published_time"]')
                                 || pick('meta[name="publishdate"]')
                                 || pick('meta[name="pubdate"]')
-                                || (document.querySelector('time') ? document.querySelector('time').textContent.trim() : '');
+                                || pick('meta[name="firstpublishedtime"]')
+                                || pick('meta[name="lastmodifiedtime"]')
+                                || pick('time');
                             const sels = [
                                 ...(preferred || []),
                                 'article', 'main', '[role="main"]',

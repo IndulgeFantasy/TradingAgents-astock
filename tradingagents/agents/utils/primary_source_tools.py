@@ -137,17 +137,33 @@ def _render_company_announcements(
             if str(item.get("text_status") or "") in ("ok", "scanned")
             and item.get("body_text")
         )
-        skipped_count = item_count - ok_count
+        skipped_limit_count = sum(
+            1
+            for item in result_items
+            if str(item.get("text_status") or "") == "skipped_limit"
+        )
+        failed_count = max(0, item_count - ok_count - skipped_limit_count)
         limit_text = result.get("full_text_limit")
         lines.append(
             f"# 正文提取: {full_text_mode}"
             + (f"（最多 {limit_text} 条）" if limit_text else "")
-            + f"；已抽取正文 {ok_count} 条，未提取/失败 {skipped_count} 条"
+            + f"；已抽取正文 {ok_count} 条，策略性跳过 {skipped_limit_count} 条，"
+            + f"失败/未抽取 {failed_count} 条"
         )
     if dropped:
         lines.append(dropped)
     if status == "empty":
-        lines.append("窗口内未检索到巨潮公告（官方源可达，并非接口失败；0 条为已核实零结果，不按数据缺失处理）。")
+        if result.get("document_lookup") == "not_in_window" or result.get("document_id"):
+            lines.append(
+                str(result.get("document_lookup_message") or "")
+                or (
+                    f"指定公告 {result.get('document_id', '')} 不在当前日期窗口内"
+                    "（可能早于回溯窗口、晚于分析日或公告 ID 不存在）；"
+                    "请确认公告日期或扩大 look_back_days。"
+                )
+            )
+        else:
+            lines.append("窗口内未检索到巨潮公告（官方源可达，并非接口失败；0 条为已核实零结果，不按数据缺失处理）。")
         return "\n".join(lines)
 
     effective_focus = str(

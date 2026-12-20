@@ -34,6 +34,22 @@ IDENTITY = {
 }
 
 
+def _pages_doc(text="", *, page_count=1, status="ok", error=""):
+    pages = (
+        [{"page": 1, "text": text}]
+        if status == "ok" and text
+        else []
+    )
+    return {
+        "parser": "pypdf",
+        "page_count": page_count,
+        "pages_scanned": page_count,
+        "pages": pages,
+        "text_status": status,
+        "error": error,
+    }
+
+
 @pytest.fixture(autouse=True)
 def _isolate_primary_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(cache, "get_data_cache_dir", lambda: tmp_path)
@@ -176,15 +192,8 @@ def test_fetch_company_announcements_full_text(monkeypatch):
     monkeypatch.setattr(cninfo, "_download_pdf", lambda url: (b"%PDF-fake", ""))
     monkeypatch.setattr(
         cninfo,
-        "extract_pdf_text",
-        lambda content: {
-            "text": "公告正文内容",
-            "parser": "pypdf",
-            "page_count": 1,
-            "truncated": False,
-            "text_status": "ok",
-            "error": "",
-        },
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("公告正文内容"),
     )
     result = cninfo.fetch_company_announcements(
         "600360", "2026-12-02", look_back_days=10, include_full_text=True, refresh=True
@@ -246,15 +255,8 @@ def test_fetch_company_announcements_auto_limits_bodies_and_reuses_pdf_cache(
     monkeypatch.setattr(cninfo, "_download_pdf", fake_download)
     monkeypatch.setattr(
         cninfo,
-        "extract_pdf_text",
-        lambda content: {
-            "text": "正文:" + content.decode("utf-8"),
-            "parser": "pypdf",
-            "page_count": 1,
-            "truncated": False,
-            "text_status": "ok",
-            "error": "",
-        },
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("正文:" + content.decode("utf-8")),
     )
 
     result = cninfo.fetch_company_announcements(
@@ -335,15 +337,8 @@ def test_fetch_company_announcements_does_not_cache_pdf_download_failure(monkeyp
     monkeypatch.setattr(cninfo, "_download_pdf", flaky_download)
     monkeypatch.setattr(
         cninfo,
-        "extract_pdf_text",
-        lambda content: {
-            "text": "恢复后的公告正文",
-            "parser": "pypdf",
-            "page_count": 1,
-            "truncated": False,
-            "text_status": "ok",
-            "error": "",
-        },
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("恢复后的公告正文"),
     )
     first = cninfo.fetch_company_announcements(
         "600360", "2026-12-02", look_back_days=10, include_full_text="auto"
@@ -431,7 +426,7 @@ def test_company_announcements_tool_forwards_document_id_and_refresh(monkeypatch
     assert captured["refresh"] is True
     assert captured["full_text_limit"] == 7
     assert artifact is not None
-    assert "窗口内未检索到巨潮公告" in text
+    assert "指定公告 a1 不在当前日期窗口内" in text
 
 
 def test_company_announcements_renders_focus_window_and_status_failures():
@@ -475,10 +470,83 @@ def test_company_announcements_renders_focus_window_and_status_failures():
         ticker="600360",
         include_full_text="auto",
     )
-    assert "# 正文提取: auto（最多 3 条）；已抽取正文 1 条，未提取/失败 1 条" in text
+    assert (
+        "# 正文提取: auto（最多 3 条）；已抽取正文 1 条，策略性跳过 0 条，"
+        "失败/未抽取 1 条"
+    ) in text
     assert "目标数量为 100 万股" in text
     assert "正文已截断" in text
     assert "正文提取: scanned（未抽取到文本" in text
+
+
+def test_company_announcements_renderer_separates_skipped_limit_from_failures():
+    result = {
+        "status": "ok",
+        "source": "巨潮资讯网",
+        "ticker": "600360",
+        "as_of": "2026-12-15",
+        "start_date": "2026-11-15",
+        "end_date": "2026-12-15",
+        "full_text_mode": "auto",
+        "full_text_limit": 1,
+        "items": [
+            {
+                "document_id": "a1",
+                "title": "业绩公告",
+                "publish_date": "2026-12-01",
+                "category": "业绩",
+                "url": "https://static.cninfo.com.cn/a1.PDF",
+                "text_status": "ok",
+                "body_text": "正文",
+                "body_chars": 2,
+            },
+            {
+                "document_id": "a2",
+                "title": "其他公告",
+                "publish_date": "2026-11-30",
+                "category": "其他",
+                "url": "https://static.cninfo.com.cn/a2.PDF",
+                "text_status": "skipped_limit",
+            },
+        ],
+    }
+    text = tools._render_company_announcements(
+        result, ticker="600360", include_full_text="auto"
+    )
+    assert "已抽取正文 1 条，策略性跳过 1 条，失败/未抽取 0 条" in text
+
+
+def test_company_announcements_document_id_out_of_window_message(monkeypatch):
+    monkeypatch.setattr(cninfo, "resolve_company_identity", lambda *a, **k: IDENTITY)
+    monkeypatch.setattr(
+        cninfo,
+        "_query_page",
+        lambda *a, **kw: {
+            "totalAnnouncement": 1,
+            "announcements": [
+                {
+                    "announcementId": "a1",
+                    "announcementTitle": "近期公告",
+                    "announcementTime": _ms("2026-12-01"),
+                    "adjunctUrl": "finalpage/2026-12-01/a1.PDF",
+                }
+            ],
+        },
+    )
+    result = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        document_id="old-id",
+    )
+    assert result["status"] == "empty"
+    assert result["document_lookup"] == "not_in_window"
+    assert "old-id" in result["document_lookup_message"]
+    text = tools._render_company_announcements(
+        result, ticker="600360", include_full_text="never"
+    )
+    assert "old-id" in text
+    assert "不在当前日期窗口" in text
 
 
 def test_pdf_extract_focus_keyword_scans_deep_pages(monkeypatch):
@@ -512,6 +580,214 @@ def test_pdf_extract_focus_keyword_scans_deep_pages(monkeypatch):
     assert 25 in result["focus_pages"]
     assert "第25页" in result["text"]
     assert "目标数量为100万股" in result["text"]
+
+
+def test_pdf_focus_counts_all_hits_and_pages_beyond_snippet_cap(monkeypatch):
+    fake = types.ModuleType("pypdf")
+
+    class _Page:
+        def __init__(self, text):
+            self.text = text
+
+        def extract_text(self):
+            return self.text
+
+    class PdfReader:
+        def __init__(self, stream):
+            self.pages = [
+                _Page(f"第{i}页 目标 命中") for i in range(1, 13)
+            ]
+            self.is_encrypted = False
+
+    fake.PdfReader = PdfReader
+    monkeypatch.setitem(sys.modules, "pypdf", fake)
+    many = pdf.extract_pdf_text(
+        b"%PDF-fake", max_pages=20, max_chars=20_000, focus_keyword="目标"
+    )
+    assert many["focus_hits"] == 12
+    assert many["focus_pages"] == list(range(1, 13))
+    lines = [
+        line for line in many["text"].splitlines() if line.startswith("[第")
+    ]
+    assert len(lines) == 8
+    assert many["truncated"] is True
+
+    class ExactEightReader(PdfReader):
+        def __init__(self, stream):
+            self.pages = [
+                _Page(f"第{i}页 目标 命中") for i in range(1, 9)
+            ]
+            self.is_encrypted = False
+
+    fake.PdfReader = ExactEightReader
+    exact = pdf.extract_pdf_text(
+        b"%PDF-fake", max_pages=20, max_chars=20_000, focus_keyword="目标"
+    )
+    assert exact["focus_hits"] == 8
+    assert exact["focus_pages"] == list(range(1, 9))
+    assert len(
+        [line for line in exact["text"].splitlines() if line.startswith("[第")]
+    ) == 8
+    assert exact["truncated"] is False
+
+
+def test_company_announcements_focus_queries_share_document_cache(monkeypatch):
+    monkeypatch.setattr(cninfo, "resolve_company_identity", lambda *a, **k: IDENTITY)
+    rows = [
+        {
+            "announcementId": "a1",
+            "announcementTitle": "关于减持计划的公告",
+            "announcementTime": _ms("2026-12-01"),
+            "adjunctUrl": "finalpage/2026-12-01/a1.PDF",
+        }
+    ]
+    monkeypatch.setattr(
+        cninfo,
+        "_query_page",
+        lambda *a, **kw: {"totalAnnouncement": 1, "announcements": rows},
+    )
+    calls = {"download": 0, "extract": 0}
+
+    def fake_download(url):
+        calls["download"] += 1
+        return b"%PDF-fake", ""
+
+    def fake_pages(content, **kwargs):
+        calls["extract"] += 1
+        return {
+            "parser": "pypdf",
+            "page_count": 2,
+            "pages_scanned": 2,
+            "pages": [
+                {"page": 1, "text": "前文 目标A 内容"},
+                {"page": 2, "text": "后文 目标B 内容"},
+            ],
+            "text_status": "ok",
+            "error": "",
+        }
+
+    monkeypatch.setattr(cninfo, "_download_pdf", fake_download)
+    monkeypatch.setattr(cninfo, "extract_pdf_pages", fake_pages)
+
+    first = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        include_full_text="auto",
+        focus_keyword="目标A",
+    )
+    item_a = first["items"][0]
+    assert item_a["text_status"] == "ok"
+    assert "目标A" in item_a["body_text"]
+    assert item_a["focus_pages"] == [1]
+
+    second = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        include_full_text="auto",
+        focus_keyword="目标B",
+    )
+    item_b = second["items"][0]
+    assert item_b["text_status"] == "ok"
+    assert "目标B" in item_b["body_text"]
+    assert item_b["focus_pages"] == [2]
+    # A different focus keyword reuses the cached page document.
+    assert calls == {"download": 1, "extract": 1}
+
+    refreshed = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        include_full_text="auto",
+        focus_keyword="目标B",
+        refresh=True,
+    )
+    assert refreshed["items"][0]["text_status"] == "ok"
+    assert calls == {"download": 2, "extract": 2}
+
+
+def test_company_announcements_parse_failure_cached_briefly_and_cache_errors_fall_back(
+    monkeypatch,
+):
+    monkeypatch.setattr(cninfo, "resolve_company_identity", lambda *a, **k: IDENTITY)
+    rows = [
+        {
+            "announcementId": "a1",
+            "announcementTitle": "关于业绩说明会的公告",
+            "announcementTime": _ms("2026-12-01"),
+            "adjunctUrl": "finalpage/2026-12-01/a1.PDF",
+        }
+    ]
+    monkeypatch.setattr(
+        cninfo,
+        "_query_page",
+        lambda *a, **kw: {"totalAnnouncement": 1, "announcements": rows},
+    )
+    calls = {"download": 0, "extract": 0}
+
+    def fake_download(url):
+        calls["download"] += 1
+        return b"%PDF-fake", ""
+
+    def parse_failed_pages(content, **kwargs):
+        calls["extract"] += 1
+        return _pages_doc(
+            "", status="parse_failed", error="encrypted PDF"
+        )
+
+    monkeypatch.setattr(cninfo, "_download_pdf", fake_download)
+    monkeypatch.setattr(cninfo, "extract_pdf_pages", parse_failed_pages)
+    first = cninfo.fetch_company_announcements(
+        "600360", "2026-12-02", look_back_days=10, include_full_text="auto"
+    )
+    second = cninfo.fetch_company_announcements(
+        "600360", "2026-12-02", look_back_days=10, include_full_text="auto"
+    )
+    assert first["items"][0]["text_status"] == "parse_failed"
+    assert second["items"][0]["text_status"] == "parse_failed"
+    # Deterministic parse failure is cached with short TTL, avoiding a second
+    # download/extraction.
+    assert calls == {"download": 1, "extract": 1}
+
+    original_cached_payload = cninfo.cached_payload
+
+    def broken_document_cache(namespace, *args, **kwargs):
+        if namespace == "cninfo_pdf_document":
+            raise OSError("cache disk failure")
+        return original_cached_payload(namespace, *args, **kwargs)
+
+    monkeypatch.setattr(cninfo, "cached_payload", broken_document_cache)
+    monkeypatch.setattr(
+        cninfo,
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("缓存故障时仍可解析的正文"),
+    )
+    fallback = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        include_full_text="auto",
+        refresh=True,
+    )
+    item = fallback["items"][0]
+    assert item["text_status"] == "ok"
+    assert "缓存故障时仍可解析的正文" in item["body_text"]
+
+    def exploding_pages(content, **kwargs):
+        raise RuntimeError("parser blew up")
+
+    monkeypatch.setattr(cninfo, "extract_pdf_pages", exploding_pages)
+    failed = cninfo.fetch_company_announcements(
+        "600360",
+        "2026-12-02",
+        look_back_days=10,
+        include_full_text="auto",
+        refresh=True,
+    )
+    failed_item = failed["items"][0]
+    assert failed_item["text_status"] == "parse_failed"
+    assert "parser blew up" in failed_item["text_error"]
 
 
 def test_company_announcements_document_id_and_category_priority(monkeypatch):
@@ -556,15 +832,8 @@ def test_company_announcements_document_id_and_category_priority(monkeypatch):
     monkeypatch.setattr(cninfo, "_download_pdf", fake_download)
     monkeypatch.setattr(
         cninfo,
-        "extract_pdf_text",
-        lambda content, **kwargs: {
-            "text": "正文内容" + str(kwargs.get("focus_keyword", "")),
-            "parser": "pypdf",
-            "page_count": 1,
-            "truncated": False,
-            "text_status": "ok",
-            "error": "",
-        },
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("正文内容"),
     )
     only = cninfo.fetch_company_announcements(
         "600360",
@@ -617,15 +886,8 @@ def test_company_announcements_refresh_bypasses_pdf_cache(monkeypatch):
     monkeypatch.setattr(cninfo, "_download_pdf", fake_download)
     monkeypatch.setattr(
         cninfo,
-        "extract_pdf_text",
-        lambda content, **kwargs: {
-            "text": "公告正文",
-            "parser": "pypdf",
-            "page_count": 1,
-            "truncated": False,
-            "text_status": "ok",
-            "error": "",
-        },
+        "extract_pdf_pages",
+        lambda content, **kwargs: _pages_doc("公告正文"),
     )
     first = cninfo.fetch_company_announcements(
         "600360", "2026-12-02", look_back_days=10, include_full_text="auto"
@@ -1114,6 +1376,71 @@ def test_official_news_fetch_failure_is_unavailable(monkeypatch):
     )
     assert result["available"] is False
     assert any("抓取失败" in warning for warning in result["warnings"])
+
+
+def test_official_news_html_to_text_handles_content_outside_body():
+    body = "中央经济工作会议12月9日至10日在北京举行，部署2027年经济工作。" * 5
+    html_text = (
+        "<html><head><meta name='firstpublishedtime' content='2026-12-14-17:41:00'>"
+        "</head><body><div>首页 | 简 | 繁 | EN | 登录 | 个人中心 | 退出 | 邮箱 | 无障碍</div>"
+        "</body></html>"
+        f"<div class='pages_content' id='UCAP-CONTENT'><div class='trs_editor_view'>"
+        f"<p>{body}</p></div></div>"
+    )
+    extracted = official_news._html_to_text(html_text)
+    assert "中央经济工作会议" in extracted
+    assert len(extracted) > 100
+    nav_only = (
+        "首页\n|\n简\n|\n繁\n|\nEN\n|\n登录\n个人中心\n退出\n|\n邮箱\n|\n无障碍\nEN\nhttps://www.gov.cn/"
+    )
+    assert official_news._looks_like_navigation_text(nav_only)
+    assert not official_news._looks_like_navigation_text(
+        "中央经济工作会议12月10日至11日在北京举行，会议部署信息通信和算力基础设施建设。"
+    )
+
+
+def test_official_news_falls_back_to_playwright_for_navigation_only_page(monkeypatch):
+    class FakeResponse:
+        content = (
+            "<html><head><title>会议通稿</title>"
+            "<meta name='firstpublishedtime' content='2026-12-14-17:41:00'>"
+            "</head><body>"
+            "<div>首页 | 简 | 繁 | EN | 登录 | 个人中心 | 退出 | 邮箱 | 无障碍</div>"
+            "</body></html>"
+        ).encode("utf-8")
+        encoding = "utf-8"
+        apparent_encoding = "utf-8"
+
+        def raise_for_status(self):
+            return None
+
+    class FakeSession:
+        def get(self, url, timeout=15, **kwargs):
+            return FakeResponse()
+
+    full_body = "中央经济工作会议12月9日至10日在北京举行，部署2027年经济工作。" * 5
+
+    class FakePlaywrightClient:
+        def fetch_article(self, url, max_chars=3000):
+            return {
+                "success": True,
+                "title": "会议通稿",
+                "publish_time": "2026-12-14",
+                "text": full_body,
+                "truncated": False,
+            }
+
+    monkeypatch.setattr(official_news, "_session", lambda: FakeSession())
+    import playwright_service.client as pw_client
+
+    monkeypatch.setattr(pw_client, "PlaywrightClient", FakePlaywrightClient)
+    result = official_news._fetch_official_article(
+        "https://www.gov.cn/zhengce/202612/content_7088743.htm"
+    )
+    assert result["success"] is True
+    assert result["publish_time"] == "2026-12-14"
+    assert "中央经济工作会议" in result["text"]
+    assert len(result["text"]) > 100
 
 
 def test_official_news_parse_helpers_reject_non_gov_domains():

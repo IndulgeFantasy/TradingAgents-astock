@@ -90,6 +90,32 @@ _BODY_SELECTORS = (
     "main",
 )
 
+# gov.cn 的 HTML 有时畸形，lxml 会把正文容器解析到 <body> 之外；CSS
+# 相对选择器会漏掉它，绝对 XPath 仍能找到节点。
+_BODY_XPATHS = (
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' trs_editor_view ')]",
+    "//div[@id='UCAP-CONTENT']",
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' pages_content ')]",
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' policyLibraryOverview_content ')]",
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-content ')]",
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' article_content ')]",
+    "//div[contains(concat(' ', normalize-space(@class), ' '), ' content ')]",
+    "//article",
+    "//main",
+)
+
+_NAV_MARKERS = (
+    "首页",
+    "个人中心",
+    "无障碍",
+    "登录",
+    "退出",
+    "邮箱",
+    "简",
+    "繁",
+    "EN",
+)
+
 
 def should_search_official_news(
     query: str,
@@ -280,27 +306,41 @@ def _html_to_text(html_text: str) -> str:
         from parsel import Selector
 
         selector = Selector(text=cleaned)
-        for css in _BODY_SELECTORS:
-            nodes = selector.css(css)
-            if not nodes:
-                continue
-            lines = []
-            for part in nodes[0].css("::text").getall():
-                line = re.sub(r"\s+", " ", html.unescape(str(part))).strip()
-                if line:
-                    lines.append(line)
-            candidate = "\n".join(lines).strip()
+        for xpath in _BODY_XPATHS:
+            for node in selector.xpath(xpath):
+                lines = []
+                for part in node.xpath(".//text()").getall():
+                    line = re.sub(
+                        r"\s+", " ", html.unescape(str(part))
+                    ).strip()
+                    if line:
+                        lines.append(line)
+                candidate = "\n".join(lines).strip()
+                if len(candidate) >= 80:
+                    return candidate
+        for fallback_xpath in ("//body//text()", "//text()"):
+            lines = [
+                re.sub(r"\s+", " ", html.unescape(str(part))).strip()
+                for part in selector.xpath(fallback_xpath).getall()
+                if str(part).strip()
+            ]
+            candidate = "\n".join(line for line in lines if line).strip()
             if len(candidate) >= 80:
                 return candidate
-        body_text = "\n".join(
-            re.sub(r"\s+", " ", html.unescape(str(part))).strip()
-            for part in selector.css("body ::text").getall()
-            if str(part).strip()
-        )
-        return body_text.strip()
+        return ""
     except Exception:
         text = re.sub(r"<[^>]+>", " ", cleaned)
         return re.sub(r"\n{2,}", "\n", re.sub(r"[ \t]+", " ", html.unescape(text))).strip()
+
+
+def _looks_like_navigation_text(text: str) -> bool:
+    compact = re.sub(r"\s+", "", str(text or ""))
+    if not compact:
+        return True
+    if len(compact) >= 300:
+        return False
+    hits = sum(1 for marker in _NAV_MARKERS if marker in compact)
+    return hits >= 3 and len(compact) < 200
 
 
 def _fetch_official_article(url: str, max_chars: int = 12_000) -> dict[str, Any]:
@@ -335,15 +375,17 @@ def _fetch_official_article(url: str, max_chars: int = 12_000) -> dict[str, Any]
     except Exception as exc:
         errors.append(f"{type(exc).__name__}: {exc}")
 
-    if not body_text or not publish_date:
-        # Browser fallback for JS-rendered / anti-bot official pages.
+    if not body_text or not publish_date or _looks_like_navigation_text(body_text):
+        # Browser fallback for JS-rendered / anti-bot / malformed official pages.
         try:
             from playwright_service.client import PlaywrightClient
 
             fetched = PlaywrightClient().fetch_article(url, max_chars)
             if isinstance(fetched, dict) and fetched.get("success"):
                 fallback_body = str(fetched.get("text") or "").strip()
-                if fallback_body:
+                if fallback_body and (
+                    not body_text or len(fallback_body) > len(body_text)
+                ):
                     body_text = fallback_body
                 if not title:
                     title = _clean_text(fetched.get("title") or "")
@@ -356,7 +398,7 @@ def _fetch_official_article(url: str, max_chars: int = 12_000) -> dict[str, Any]
         except Exception as exc:
             errors.append(f"Playwright: {type(exc).__name__}: {exc}")
 
-    if not body_text:
+    if not body_text or _looks_like_navigation_text(body_text):
         return {
             "success": False,
             "url": url,
@@ -364,7 +406,7 @@ def _fetch_official_article(url: str, max_chars: int = 12_000) -> dict[str, Any]
             "source_domain": host,
             "publish_time": publish_date or "",
             "text": "",
-            "error": "; ".join(errors) or "官方页面正文抽取失败",
+            "error": "; ".join(errors) or "官方页面正文抽取失败（仅导航文本）",
         }
     truncated = False
     limit = max(500, int(max_chars or 12_000))
