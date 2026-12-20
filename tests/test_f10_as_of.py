@@ -266,6 +266,9 @@ def test_company_events_historical_filters_dated_sections(monkeypatch):
     monkeypatch.setattr(
         "playwright_service.client.PlaywrightClient", FakePlaywrightClient
     )
+    monkeypatch.setattr(
+        a_stock, "_fetch_institution_research_em", lambda code, curr_date=None: []
+    )
     text = a_stock.get_company_events("600519", HISTORICAL)
     assert "旧事件" in text
     assert "未来事件" not in text

@@ -91,9 +91,9 @@ def create_market_analyst(llm):
                     llm, state["messages"], result, "market_analyst"
                 )
         else:
-            # LLM may return both tool_calls and content simultaneously.
-            # Keep the content as a candidate report so it's not lost.
-            report = result.content if result.content else ""
+            # Intermediate tool-call turn: do not publish partial content as
+            # the report; stage.completed and final state must wait for the
+            # no-tool-call final answer.
             tool_names = [tc.get("name", "?") for tc in result.tool_calls]
             logger.info("market_analyst: tool_calls=%s", tool_names)
 

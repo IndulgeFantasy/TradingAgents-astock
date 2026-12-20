@@ -9,7 +9,14 @@ from __future__ import annotations
 from typing import Any
 
 from .events import _parse_dragon_tiger, _parse_lockup
-from .extra import _parse_chip, _parse_levels, _parse_limit_up, _parse_quarterly
+from .extra import (
+    _parse_chip,
+    _parse_company_announcements,
+    _parse_f10_metrics,
+    _parse_levels,
+    _parse_limit_up,
+    _parse_quarterly,
+)
 from .flows import _parse_fund_flow
 from .market import _parse_kline, _parse_stock_data
 from .statements import _parse_statement, _STATEMENT_LABELS
@@ -32,6 +39,10 @@ def parse_tool_fields(
         return _parse_stock_data(content, status)
     if tool_name == "get_financial_quarterly":
         return _parse_quarterly(content, status)
+    if tool_name == "get_f10_metrics":
+        return _parse_f10_metrics(content, status)
+    if tool_name == "get_company_announcements":
+        return _parse_company_announcements(content, status)
     if tool_name == "get_chip_distribution":
         return _parse_chip(content, status)
     if tool_name == "get_limit_up_pool":

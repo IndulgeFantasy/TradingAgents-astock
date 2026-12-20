@@ -5,9 +5,13 @@ from tradingagents.utils.prompt_safety import detect_injection, safety_instructi
 from tradingagents.dataflows.data_quality import FAILURE_MARKERS
 from tradingagents.dataflows.evidence import (
     audit_report_citations,
+    audit_report_counts,
     citation_summary,
+    classify_evidence_source,
     evidence_sources,
+    evidence_tool_counts,
     get_evidence,
+    source_level_summary,
     source_line,
 )
 
@@ -68,8 +72,16 @@ def _build_review_prompt(
         report_sections.append(f"### {name} ({analyst_type})\n{content}")
 
     all_reports = "\n\n".join(report_sections)
-    sources = evidence_sources(get_evidence(ticker, trade_date, run_id))[:40]
+    evidence_records = get_evidence(ticker, trade_date, run_id)
+    sources = evidence_sources(evidence_records)[:40]
     source_text = "\n".join(source_line(source) for source in sources) or "（本次没有记录证据）"
+    count_rows = evidence_tool_counts(evidence_records)
+    count_text = "\n".join(
+        f"- [{row['id']}] {row['tool']}: 工具返回条数 "
+        + " / ".join(str(value) for value in row["counts"])
+        + " 条"
+        for row in count_rows[:40]
+    ) or "（工具未给出条数统计头）"
 
     return f"""你是数据质量审核员。以下是 7 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
 
@@ -79,6 +91,11 @@ def _build_review_prompt(
 
 可引用证据（报告中的 [eN] 应来自这里）：
 {source_text}
+
+---
+
+工具返回条数统计头（报告中的新闻/公告/政策/研报条数必须与此一致；不一致要在备注中指出）：
+{count_text}
 
 ---
 
@@ -99,6 +116,15 @@ def _build_review_prompt(
 | 解禁监控师 | ... | ... | ... | ... |
 
 **缺失项要求**：必须具体到数据点名称，禁止写"部分数据缺失"、"若干项"等模糊描述。若报告中有 `[数据缺失: xxx]` 标注，直接引用 xxx；若报告未提但必采清单要求的项也要列出。
+
+**官方源与来源口径要求（务必逐条检查）**：
+- 证据行里的 `level: primary` 表示官方一手来源（巨潮公告 / gov.cn 政策文件 / gov.cn 或部委官网原文）；`level: media_report` 表示媒体/搜索线索；`level: secondary` 表示其他数据源。
+- `status: ok`（官方源返回结果）与 `status: empty`（官方源可达但窗口内无记录）属于已核实口径。`primary_empty` 是已核实零结果：0 家机构覆盖、0 条相关公告、窗口内 0 条政策文件/新闻都属于事实性零，不是数据缺失，不得在“缺失项”中列为缺失，也不得因此降低该报告评级；不要把“官方源可达且明确返回 0 条”写成“取数失败/数据缺失”。
+- `status: unavailable/invalid/error`（`primary_unavailable`）表示官方源查询失败/接口异常，属于数据缺失；若报告没有标注 `[数据缺失: 官方源不可用]`，或把它写成“确认不存在/没有相关政策/没有公告”，必须在备注中明确指出并谨慎降级。
+- 媒体或搜索结果只能作为线索，不能替代官方公告/政策原文；搜索命中官方链接（gov.cn / miit.gov.cn 等）后未抓取原文、只引用摘要的，要在备注中指出。
+- 报告中的新闻/公告/政策/研报条数必须与“工具返回条数统计头”一致（如工具显示 20 条而报告写 26 条，应在备注中指出数量不一致）；不得因模型自行合计/估算改变评级依据。
+- 若证据或报告文本含 F10 `[数据异常]` / `[数据可疑]` 标记，请检查报告对应数值是否仍被当作确定事实、是否说明异常或核对原文；未说明时在备注中指出并谨慎降级。
+- 公告正文状态为 `scanned` / `download_failed` / `parse_failed` / `parser_unavailable` 时，报告必须标 `[数据缺失: 公告正文未抽取]`，不能只凭公告标题写具体数字；`skipped_limit` 属于策略性未提取，不按数据缺失扣分。
 
 **整体评级**: A/B/C/D/F
 **数据可信度**: 高/中/低
@@ -132,6 +158,24 @@ def create_quality_gate(llm):
 
         evidence_records = get_evidence(ticker, trade_date, run_id)
         known_ids = {str(record.get("id", "")) for record in evidence_records}
+        tool_counts = evidence_tool_counts(evidence_records)
+        empty_evidence_ids = {
+            str(record.get("id", ""))
+            for record in evidence_records
+            if classify_evidence_source(record) == "primary_empty"
+        }
+        primary_empty_misuse: list[str] = []
+        for analyst_type, field in REPORT_FIELDS.items():
+            report_text = str(reports.get(field, "") or "")
+            for line in report_text.splitlines():
+                if "[数据缺失" not in line:
+                    continue
+                if any(
+                    evidence_id and f"[{evidence_id}]" in line
+                    for evidence_id in empty_evidence_ids
+                ):
+                    primary_empty_misuse.append(ANALYST_NAMES[analyst_type])
+                    break
         injection_count = sum(
             1
             for record in evidence_records
@@ -148,6 +192,10 @@ def create_quality_gate(llm):
             )
             for analyst_type, field in REPORT_FIELDS.items()
         }
+        count_audits = {
+            analyst_type: audit_report_counts(reports[field], tool_counts)
+            for analyst_type, field in REPORT_FIELDS.items()
+        }
 
         hard_results = {}
         for analyst_type, field in REPORT_FIELDS.items():
@@ -161,6 +209,16 @@ def create_quality_gate(llm):
             ):
                 grade = "B"
                 detail = f"{detail}；数字未引用证据"
+            mismatches = count_audits.get(analyst_type) or []
+            if mismatches:
+                if grade in ("A", "B"):
+                    grade = "B"
+                mismatch_text = "；".join(
+                    f"{item['kind']} 声称 {item['claimed']} 条，"
+                    f"工具返回 {'/'.join(str(v) for v in item['known'])} 条"
+                    for item in mismatches[:3]
+                )
+                detail = f"{detail}；条数口径不一致: {mismatch_text}"
             hard_results[analyst_type] = (grade, detail)
 
         hard_summary_lines = []
@@ -174,11 +232,87 @@ def create_quality_gate(llm):
         )
 
         citations = citation_summary(ticker, trade_date, reports, run_id)
+        levels = source_level_summary(evidence_records)
         citation_lines = [
             f"- 证据记录: {citations['evidence_count']} 条",
             f"- 报告引用: {citations['cited_count']} 个 id"
             + (f"（{', '.join(citations['cited_ids'])}）" if citations["cited_ids"] else ""),
+            (
+                "- 来源口径: 官方一手已验证 "
+                f"{levels['primary_verified']} 条；官方一手空结果 "
+                f"{levels['primary_empty']} 条；官方一手不可用 "
+                f"{levels['primary_unavailable']} 条；媒体/搜索 "
+                f"{levels['media_report']} 条；其他二级 {levels['secondary']} 条；"
+                f"未分类 {levels.get('unknown', 0)} 条"
+            ),
         ]
+        if levels["primary_empty"]:
+            citation_lines.append(
+                f"- 官方空结果口径: {levels['primary_empty']} 条为官方源可达且已核实"
+                "无记录/为零（事实性零），不计入缺失数据，不因此扣分"
+            )
+        if levels["primary_unavailable"]:
+            citation_lines.append(
+                f"- ⚠️ 官方源不可用: {levels['primary_unavailable']} 条官方查询失败，"
+                "需检查报告是否误写为“确认不存在/没有相关公告或政策”并标注数据缺失"
+            )
+        if tool_counts:
+            citation_lines.append(
+                "- 工具返回条数统计头: "
+                + "；".join(
+                    f"{row['tool']}[{row['id']}]="
+                    + "/".join(str(value) for value in row["counts"])
+                    + "条"
+                    for row in tool_counts[:10]
+                )
+            )
+        f10_errors = sum(
+            int(record.get("anomaly_count") or 0) for record in evidence_records
+        )
+        f10_warnings = sum(
+            int(record.get("suspicious_count") or 0) for record in evidence_records
+        )
+        if f10_errors or f10_warnings:
+            citation_lines.append(
+                f"- ⚠️ F10 数据异常: 数据异常 {f10_errors} 项、数据可疑 "
+                f"{f10_warnings} 项（报告引用对应指标时必须保留异常提示并核对原文）"
+            )
+        body_status_totals: dict[str, int] = {}
+        for record in evidence_records:
+            statuses = record.get("body_statuses") or {}
+            if isinstance(statuses, dict):
+                for code, count in statuses.items():
+                    try:
+                        body_status_totals[str(code)] = (
+                            body_status_totals.get(str(code), 0) + int(count)
+                        )
+                    except (TypeError, ValueError):
+                        continue
+        if body_status_totals:
+            citation_lines.append(
+                "- 公告正文提取状态: "
+                + "，".join(
+                    f"{code}={count}"
+                    for code, count in sorted(body_status_totals.items())
+                )
+            )
+        for analyst_type, mismatches in count_audits.items():
+            if mismatches:
+                citation_lines.append(
+                    f"- ⚠️ {ANALYST_NAMES[analyst_type]} 条数口径不一致: "
+                    + "；".join(
+                        f"{item['kind']} 声称 {item['claimed']} 条，"
+                        f"工具返回 {'/'.join(str(v) for v in item['known'])} 条"
+                        for item in mismatches[:3]
+                    )
+                )
+        if primary_empty_misuse:
+            citation_lines.append(
+                "- ⚠️ 官方空结果误标: "
+                + "、".join(dict.fromkeys(primary_empty_misuse))
+                + " 在引用官方空结果（primary_empty）证据的同一行标注了数据缺失；"
+                "官方源可达的 0 条为已核实事实，不应按缺失处理"
+            )
         if citations["unknown_ids"]:
             citation_lines.append(
                 f"- ⚠️ 未知引用: {', '.join(citations['unknown_ids'])}"

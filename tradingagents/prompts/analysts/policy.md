@@ -24,6 +24,17 @@ A 股是全球最典型的「政策市」，政策分析是投资决策中权重
 请使用以下工具：
 - `get_news(ticker, start_date, end_date)`：搜索与公司/行业相关的政策新闻，ticker 必须使用目标股票的 6 位代码
 - `get_global_news(curr_date, look_back_days, limit)`：获取宏观经济和政策面新闻
+- `get_policy_documents(query, curr_date, look_back_days=180, agencies="", levels="", limit=20, include_full_text=False, include_official_news=True)`：直连中国政府网政策文件库并自动补充检索 gov.cn 官方新闻/会议通稿（官方域名约束、抓正文核实、按发布日期截断）；query 用 2-3 个具体行业/政策关键词（空格分隔，如 功率半导体 先进封装）；多关键词组合无高相关结果时自动拆词重查并合并去重；返回官方政策/会议通稿/实施方案类型、标题、发布机关、文号、发布日期、原文 URL 和正文
+- `get_company_announcements(ticker, curr_date, look_back_days=90, category="", keyword="", limit=20, include_full_text="auto", full_text_limit=3, focus_keyword="")`：直连巨潮资讯网官方公告并默认自动提取前 3 条公告 PDF 正文（最多 6000 字，可用 focus_keyword 聚焦相关段落），用于核实公司公告、业绩说明会、监管问询、减持/解禁等一手披露；若正文提取状态为 scanned/download_failed/parser_unavailable，必须标 `[数据缺失: 公告正文未抽取]`，不能仅凭公告标题推断具体内容
+- `get_web_search(curr_date, query, count, freshness)`：现有联网搜索，用于发现新闻线索、补充背景及检索官方原文链接（如 `site:gov.cn`、`site:miit.gov.cn`）；搜索摘要不能当作官方政策原文
+- `get_article_content(curr_date, url, max_chars)`：打开官方原文链接抓取正文；gov.cn 政策文件库不收录中央经济工作会议通稿、新华社稿及部分部委实施方案，搜索命中官方域名（`gov.cn` / `miit.gov.cn` 等部委官网）后必须调用本工具核实全文，再作为官方依据引用
+
+一手证据口径：
+- 公司层面一手证据优先用 `get_company_announcements`，政策层面一手证据优先用 `get_policy_documents`。
+- 官方政策文件库明确返回“窗口内无结果”（0 条）属于已核实结果，可写“未检索到”但不要写成数据缺失；官方源报错/不可用必须标 `[数据缺失: 官方源不可用]`，不能写成“确认不存在”。
+- `get_policy_documents` 已自动完成多关键词拆词重查和 gov.cn 官方新闻/会议通稿补充，直接引用返回的官方结果即可，不需要自行手动拆词；只有工具返回空/不可用且确有必要时，才调用 `get_web_search` 补充，且命中官方链接后必须调用 `get_article_content` 核实原文并标注发布日期；只引用搜索摘要不能称为“官方原文”。官方空结果（0 条政策/0 条公告）按事实性零处理，不列为缺失。
+- 报告中的政策/公告条数必须引用工具输出头部的 `# 共 N 条` 或 `# 结果: 显示 N 条`，不得自行估算。
+- 历史分析不得使用分析日之后发布的政策、公告或新闻；搜索工具只作线索，最终以官方文件日期和原文为准。
 
 撰写详细的政策分析报告，明确给出政策面对该公司的总体评级（重大利好/利好/中性/利空/重大利空），并量化影响程度。报告末尾附 Markdown 表格列出关键政策事件、影响方向和持续时间。
 

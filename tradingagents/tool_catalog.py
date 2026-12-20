@@ -35,6 +35,8 @@ ANALYST_TOOL_NAMES: dict[str, tuple[str, ...]] = {
         "get_article_content",
         "get_stock_news",
         "get_f10_news",
+        "get_company_announcements",
+        "get_policy_documents",
     ),
     "fundamentals": (
         "get_fundamentals",
@@ -59,6 +61,10 @@ ANALYST_TOOL_NAMES: dict[str, tuple[str, ...]] = {
     "policy": (
         "get_news",
         "get_global_news",
+        "get_web_search",
+        "get_article_content",
+        "get_company_announcements",
+        "get_policy_documents",
     ),
     "hot_money": (
         "get_stock_kline_full",
@@ -78,10 +84,14 @@ ANALYST_TOOL_NAMES: dict[str, tuple[str, ...]] = {
     "lockup": (
         "get_company_events",
         "get_news",
+        "get_company_announcements",
         "get_lockup_expiry",
         "get_stock_basic",
         "get_stock_holder",
         "get_stock_equity_history",
+        "get_historical_valuation",
+        "get_stock_dividend",
+        "get_income_statement",
     ),
 }
 
@@ -140,6 +150,8 @@ TOOL_LABELS: dict[str, str] = {
     "get_article_content": "文章正文",
     "get_stock_news": "个股新闻（东财）",
     "get_f10_news": "F10新闻",
+    "get_company_announcements": "巨潮公告",
+    "get_policy_documents": "政策文件",
     "analyze_pattern": "K线形态",
     "verify_stock_valuation": "估值验算",
 }

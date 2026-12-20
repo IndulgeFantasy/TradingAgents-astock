@@ -24,7 +24,11 @@ from tradingagents.analysis_stages import (
     ANALYST_STAGE_IDS,
     PIPELINE_STAGES,
 )
-from tradingagents.events import EventEmitter, EventType
+from tradingagents.events import (
+    EventEmitter,
+    EventType,
+    has_pending_tool_calls,
+)
 from tradingagents.plan import build_research_plan
 from tradingagents.sessions import SessionStore
 from web.history import clear_incomplete_task, record_incomplete_task
@@ -76,12 +80,18 @@ def _strip_think_tags(text: str) -> str:
 def _detect_completed_stages(
     chunk: dict[str, Any],
     tracker: ProgressTracker,
+    *,
+    final: bool = False,
 ) -> list[tuple[str, str]]:
     """Check the streamed chunk for newly completed stages.
 
     Returns ``(stage_id, report)`` pairs so the caller can archive them as
-    events without re-parsing the chunk.
+    events without re-parsing the chunk.  Intermediate assistant turns that
+    still carry ``tool_calls`` are skipped unless ``final=True`` drains the
+    complete final state.
     """
+    if not final and has_pending_tool_calls(chunk):
+        return []
     completed: list[tuple[str, str]] = []
     for report_key in _ANALYST_REPORT_KEYS:
         stage_id = _REPORT_KEY_TO_STAGE[report_key]
@@ -182,6 +192,20 @@ def _run(
             _close_and_discard()
             return
 
+        def _emit_completed(completed: list[tuple[str, str]]) -> None:
+            for stage_id, report in completed:
+                if emitter is not None:
+                    stage = _STAGE_BY_ID.get(stage_id, {})
+                    emitter.emit(
+                        EventType.STAGE_COMPLETED,
+                        id=stage_id,
+                        name=stage.get("name", stage_id),
+                        icon=stage.get("icon", ""),
+                        report_key=stage.get("report_key", ""),
+                        report=report,
+                        chars=len(report),
+                    )
+
         stream = graph.graph.stream(init_state, **args)
         while True:
             tracker.wait_if_paused()
@@ -203,18 +227,7 @@ def _run(
                 return
 
             last_chunk = chunk
-            for stage_id, report in _detect_completed_stages(chunk, tracker):
-                if emitter is not None:
-                    stage = _STAGE_BY_ID.get(stage_id, {})
-                    emitter.emit(
-                        EventType.STAGE_COMPLETED,
-                        id=stage_id,
-                        name=stage.get("name", stage_id),
-                        icon=stage.get("icon", ""),
-                        report_key=stage.get("report_key", ""),
-                        report=report,
-                        chars=len(report),
-                    )
+            _emit_completed(_detect_completed_stages(chunk, tracker))
             _infer_active_stage(tracker)
             record_incomplete_task(
                 ticker,
@@ -232,6 +245,11 @@ def _run(
 
         if not last_chunk:
             raise RuntimeError("分析没有返回任何结果，请清理断点后重试。")
+
+        # Drain stages that only became complete in the final state snapshot
+        # (e.g. a stage whose last intermediate chunk still had tool_calls).
+        _emit_completed(_detect_completed_stages(last_chunk, tracker, final=True))
+        _infer_active_stage(tracker)
 
         # #55: 报告标的统一显示为「代码+名称」，须在 finalize 落盘前归一化 last_chunk
         normalize_report_state_mentions(last_chunk, ticker)

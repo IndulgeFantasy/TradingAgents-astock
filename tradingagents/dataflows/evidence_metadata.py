@@ -16,6 +16,15 @@ _AS_OF_RE = re.compile(
     re.IGNORECASE,
 )
 _REVISION_RE = re.compile(r"(最终|final|预估|preliminary|provisional)", re.IGNORECASE)
+_SOURCE_LEVEL_RE = re.compile(
+    r"(?:来源层级|source_level)\s*[:：]\s*(primary|media_report|secondary)",
+    re.IGNORECASE,
+)
+_SOURCE_STATUS_RE = re.compile(
+    r"(?:来源状态|source_status|状态|status)\s*[:：]\s*"
+    r"(ok|empty|unavailable|invalid|error|partial|scrape_failed)",
+    re.IGNORECASE,
+)
 
 _MISSING_VALUES = {
     "",
@@ -123,6 +132,8 @@ def parse_metadata(
     source_match = _SOURCE_RE.search(text)
     as_of_match = _AS_OF_RE.search(text)
     revision_match = _REVISION_RE.search(text[:2000])
+    source_level_match = _SOURCE_LEVEL_RE.search(text)
+    source_status_match = _SOURCE_STATUS_RE.search(text)
     dedicated = parse_tool_fields(tool_name, text, status=status)
     # A dedicated parser owns field-level diagnosis for its tool.  The generic
     # table scanner is only a fallback: it treats a blank second cell as the
@@ -150,7 +161,7 @@ def parse_metadata(
             )
             else "final"
         )
-    return {
+    result = {
         "source": dedicated.get("source") or (
             source_match.group(1).strip() if source_match else ""
         ),
@@ -159,9 +170,28 @@ def parse_metadata(
         ),
         "revision": revision,
         "fallback": dedicated.get("fallback", ""),
+        "source_level": (
+            source_level_match.group(1).lower() if source_level_match else ""
+        ),
+        "source_status": (
+            source_status_match.group(1).lower() if source_status_match else ""
+        ),
         "missing_items": missing,
         "field_states": field_states,
     }
+    for key in (
+        "anomalies",
+        "anomaly_count",
+        "suspicious_count",
+        "body_statuses",
+        "announcement_count",
+        "body_extracted_count",
+        "body_missing_count",
+        "full_text_mode",
+    ):
+        if key in dedicated:
+            result[key] = dedicated[key]
+    return result
 
 
 def tool_result_from_text(

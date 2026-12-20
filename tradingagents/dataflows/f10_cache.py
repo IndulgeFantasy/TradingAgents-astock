@@ -30,6 +30,21 @@ logger = logging.getLogger(__name__)
 F10_CACHE_VERSION = 1
 F10_CACHE_TTL_SECONDS = 3_600
 
+# Endpoint payloads whose shape must be complete before we cache/trust them.
+# A partial success dict (e.g. company_events with only ``events`` and
+# ``research_visits``) would otherwise silently hide entire sections for an
+# hour and poison every analyst in the same run.
+_REQUIRED_LIST_FIELDS = {
+    "company_events": (
+        "events",
+        "executive_changes",
+        "shareholder_changes",
+        "guarantees",
+        "violations",
+        "research_visits",
+    ),
+}
+
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.RLock()
 
@@ -80,6 +95,31 @@ def _fresh(payload: dict[str, Any]) -> bool:
     return (datetime.now() - fetched).total_seconds() < F10_CACHE_TTL_SECONDS
 
 
+def _validate_result(endpoint: str, result: Any) -> str | None:
+    """Return an error reason for a malformed success payload, else None.
+
+    Failures (``success=False``) are handled by callers and are never cached.
+    Valid success payloads must carry a non-empty dict ``data``; endpoints
+    with list sections must include every section key with list values.
+    """
+    if not isinstance(result, dict):
+        return "响应不是 JSON 对象"
+    if not result.get("success"):
+        return None
+    data = result.get("data")
+    if not isinstance(data, dict) or not data:
+        return "data 缺失或为空"
+    required = _REQUIRED_LIST_FIELDS.get(str(endpoint or ""))
+    if required:
+        missing = [key for key in required if key not in data]
+        if missing:
+            return f"缺少字段: {', '.join(missing)}"
+        bad_types = [key for key in required if not isinstance(data.get(key), list)]
+        if bad_types:
+            return f"字段类型异常: {', '.join(bad_types)}"
+    return None
+
+
 def cached_f10(
     endpoint: str,
     code: str,
@@ -97,15 +137,31 @@ def cached_f10(
         payload = None if refresh else _read(path)
         if payload and _fresh(payload):
             result = payload.get("payload")
-            if isinstance(result, dict):
+            reason = _validate_result(str(endpoint), result)
+            if reason is None and isinstance(result, dict):
                 cached = json.loads(json.dumps(result, default=str))
                 cached["cache_hit"] = True
                 cached["fetched_at"] = payload.get("fetched_at")
                 return cached
+            logger.warning(
+                "Ignoring invalid F10 cache %s: %s", path, reason or "无效 payload"
+            )
+            # Remove the poisoned cache file so the next request refetches
+            # and overwrites it with a validated payload.
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to remove invalid F10 cache %s: %s", path, exc)
 
         result = loader()
         if not isinstance(result, dict) or not result.get("success"):
             return result if isinstance(result, dict) else {"success": False}
+        reason = _validate_result(str(endpoint), result)
+        if reason:
+            logger.warning(
+                "Refusing to cache invalid F10 result for %s: %s", key, reason
+            )
+            return {"success": False, "error": f"F10 数据校验失败: {reason}"}
         _write(
             path,
             {

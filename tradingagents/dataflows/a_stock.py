@@ -665,10 +665,22 @@ def _eastmoney_datacenter(
 # ---------------------------------------------------------------------------
 
 
+def _has_forecast_year_rows(df) -> bool:
+    if df is None or df.empty or df.shape[1] < 1:
+        return False
+    return any(
+        _re.match(r"^\s*\d{4}", str(value))
+        for value in df.iloc[:, 0].tolist()
+    )
+
+
 def _ths_eps_forecast(code: str) -> pd.DataFrame:
     """Fetch consensus EPS forecast from 同花顺 (direct HTTP).
 
     Returns DataFrame with columns roughly: 年度, 预测机构数, 最小值, 均值, 最大值.
+    The page also contains a rating-distribution table; only return a table
+    whose first column actually has forecast years (e.g. 2026), otherwise the
+    rating labels would be mis-rendered as "FY公司评级: EPS=0".
     """
     url = f"https://basic.10jqka.com.cn/new/{code}/worth.html"
     headers = {
@@ -678,21 +690,25 @@ def _ths_eps_forecast(code: str) -> pd.DataFrame:
     r = _requests.get(url, headers=headers, timeout=15)
     r.encoding = "gbk"
     dfs = pd.read_html(io.StringIO(r.text))
-    # Find the table containing EPS data
+    # Prefer a table with EPS/均值 columns and year-like first column
     for df in dfs:
         cols = [str(c) for c in df.columns]
-        if any("每股收益" in c or "均值" in c for c in cols):
+        has_eps_col = any("每股收益" in c or "均值" in c for c in cols)
+        if has_eps_col and _has_forecast_year_rows(df):
             return df
-    # Fallback: return first table if exists
-    return dfs[0] if dfs else pd.DataFrame()
+    # Fallback: any table with a year-like first column
+    for df in dfs:
+        if _has_forecast_year_rows(df):
+            return df
+    return pd.DataFrame()
 
 
 def _eps_forecast_playwright(code: str):
     """Fetch consensus EPS forecast via playwright_service (同花顺F10 CDP).
 
-    Returns (eps_by_year, display_lines) or (None, None) on failure.
-    eps_by_year: {year_str: mean_eps_float}
-    display_lines: list[str] for get_fundamentals output.
+    Returns (eps_by_year, display_lines) where a successful response with no
+    analyst coverage returns ({}, [...]) so callers can distinguish "no
+    coverage" from a transport failure (None, None).
     """
     try:
         from playwright_service.client import PlaywrightClient
@@ -707,9 +723,6 @@ def _eps_forecast_playwright(code: str):
 
     data = result.get("data", {}) or {}
     eps_summary = data.get("eps_summary", []) or []
-    if not eps_summary:
-        return None, None
-
     eps_by_year = {}
     display_lines = ["\n--- Consensus EPS Forecast (同花顺F10 playwright) ---"]
     ic = data.get("institution_count")
@@ -717,7 +730,11 @@ def _eps_forecast_playwright(code: str):
         display_lines.append(f"覆盖机构数: {ic} 家")
 
     for r in eps_summary:
-        year = str(r.get("year", ""))
+        raw_year = str(r.get("year", "")).strip()
+        year_match = _re.match(r"^(\d{4})", raw_year)
+        if not year_match:
+            continue
+        year = year_match.group(1)
         avg_val = r.get("avg")
         min_val = r.get("min", "N/A")
         max_val = r.get("max", "N/A")
@@ -725,7 +742,7 @@ def _eps_forecast_playwright(code: str):
         try:
             mean_eps = float(avg_val)
         except (ValueError, TypeError):
-            mean_eps = 0
+            continue
         try:
             count = int(count_val)
         except (ValueError, TypeError):
@@ -735,11 +752,11 @@ def _eps_forecast_playwright(code: str):
         )
         if count < 3:
             display_lines.append("  Warning: low coverage (<3 analysts)")
-        if year:
-            eps_by_year[year] = mean_eps
+        eps_by_year[year] = mean_eps
 
     if not eps_by_year:
-        return None, None
+        display_lines.append("  无有效机构一致预期覆盖数据（eps_summary 为空或无有效年度）")
+        return {}, display_lines
     return eps_by_year, display_lines
 
 
@@ -1415,7 +1432,12 @@ def get_fundamentals(
                 eps_lines = ["\n--- Consensus EPS Forecast (同花顺) ---"]
                 if forecast_df is not None and not forecast_df.empty:
                     for _, row in forecast_df.iterrows():
-                        year = str(row.iloc[0]) if len(row) > 0 else ""
+                        raw_year = str(row.iloc[0]) if len(row) > 0 else ""
+                        year_match = _re.match(r"^\s*(\d{4})", raw_year)
+                        if not year_match:
+                            # Skip rating-distribution rows (公司评级/买入...)
+                            continue
+                        year = year_match.group(1)
                         mean_eps_val = row.iloc[3] if len(row) > 3 else 0
                         count_val = row.iloc[1] if len(row) > 1 else 0
                         min_eps_val = row.iloc[2] if len(row) > 2 else "N/A"
@@ -1423,7 +1445,7 @@ def get_fundamentals(
                         try:
                             mean_eps = float(mean_eps_val)
                         except (ValueError, TypeError):
-                            mean_eps = 0
+                            continue
                         try:
                             count = int(count_val)
                         except (ValueError, TypeError):
@@ -1435,6 +1457,8 @@ def get_fundamentals(
                         if count < 3:
                             eps_lines.append("  Warning: low coverage (<3 analysts)")
                         eps_by_year[year] = mean_eps
+                if not eps_by_year:
+                    eps_lines.append("  无有效机构一致预期覆盖数据")
 
             if eps_by_year:
                 lines.append("\n=== 预期估值（前瞻，基于机构一致预测EPS） ===")
@@ -2020,6 +2044,8 @@ def get_news(
     )
     return (
         f"## {code} (A-stock) News, from {start_date} to {end_date}:\n"
+        + f"# 共 {count} 条（工具返回条数；报告中的个股新闻条数必须引用此数字，"
+        "不得自行估算或改写）\n"
         + notice
         + "\n"
         + news_str
@@ -2161,6 +2187,8 @@ def get_global_news(
     notice = as_of_notice(dropped, start_date, curr_date)
     return (
         f"## China & Global Market News, from {start_date} to {curr_date}:\n"
+        + f"# 共 {len(interleaved)} 条（工具返回条数；报告中的宏观新闻条数必须引用此数字，"
+        "不得自行估算或改写）\n"
         + notice
         + "\n"
         + news_str
@@ -2169,86 +2197,232 @@ def get_global_news(
 
 # ---- 9. get_company_events ----
 
-
-def get_company_events(
-    ticker: Annotated[str, "A-stock code"],
-    curr_date: Annotated[str, "analysis date yyyy-mm-dd"],
-) -> str:
-    """Get company events (重要事件+高管持股变动+股东持股变动+担保+违规) via 同花顺F10 event.html."""
-    code = _normalize_ticker(ticker)
-    try:
-        datetime.strptime(str(curr_date)[:10], "%Y-%m-%d")
-    except (TypeError, ValueError):
-        return f"[公司大事] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
-
-    try:
-        result = _company_events_playwright(code, curr_date)
-        if result is not None:
-            return result
-    except Exception as e:
-        logger.warning("playwright company_events failed for %s: %s", code, str(e)[:200])
-
-    return f"[公司大事] {code}: playwright_service 不可用，无法获取公司大事数据。请确保 playwright_service 已启动。"
+_RESEARCH_MAX_ITEMS = 6
+_RESEARCH_CONTENT_CHARS = 2500
+_RESEARCH_INSTITUTIONS_CHARS = 400
+_ORG_SURVEY_COLUMNS = (
+    "SECURITY_CODE,SECURITY_NAME_ABBR,NOTICE_DATE,RECEIVE_START_DATE,"
+    "RECEIVE_TIME_EXPLAIN,RECEIVE_OBJECT,RECEIVE_PLACE,RECEIVE_WAY_EXPLAIN,"
+    "INVESTIGATORS,RECEPTIONIST,CONTENT,URL,FILE_EXTENSION,IS_SOURCE"
+)
 
 
-def _company_events_playwright(code: str, curr_date: str = None):
-    """Fetch company events via playwright_service (同花顺F10 event.html).
+def _valid_date_text(value) -> bool:
+    text = str(value or "")[:10]
+    return bool(_re.fullmatch(r"\d{4}-\d{2}-\d{2}", text))
 
-    Returns rendered string, or None on failure.  For a historical date the
-    dated sections are cut at that day; sections without a date (guarantees,
-    research visits) are current snapshots and are omitted.
+
+def _clean_research_content(value) -> str:
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = []
+    for raw in text.split("\n"):
+        line = _re.sub(r"[ \t\u3000]+", " ", raw).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _fetch_institution_research_em(code: str, curr_date: str = None):
+    """Fetch 机构调研 records + Q&A from Eastmoney RPT_ORG_SURVEY.
+
+    Returns a list of normalized visits on success (possibly empty), or None
+    when the request fails.  Filtering is always point-in-time by NOTICE_DATE
+    (公告日期), never by the later-visible 调研日期 alone.
     """
+    cutoff = str(curr_date or "")[:10]
+    filter_parts = [f'(SECURITY_CODE="{code}")(IS_SOURCE="1")']
+    if _valid_date_text(cutoff):
+        filter_parts.append(f"(NOTICE_DATE<='{cutoff} 23:59:59')")
     try:
-        from playwright_service.client import PlaywrightClient
-        client = PlaywrightClient()
-        result = cached_f10(
-            "company_events", code, lambda: client.company_events(code)
+        rows = _eastmoney_datacenter(
+            "RPT_ORG_SURVEY",
+            columns=_ORG_SURVEY_COLUMNS,
+            filter_str="".join(filter_parts),
+            page_size=50,
+            sort_columns="NOTICE_DATE,RECEIVE_START_DATE",
+            sort_types="-1,-1",
         )
     except Exception as e:
-        logger.warning("playwright company_events transport failed for %s: %s", code, str(e)[:200])
+        logger.warning(
+            "Eastmoney institution research failed for %s: %s", code, str(e)[:200]
+        )
         return None
 
-    if not result or not result.get("success"):
-        return None
+    groups = {}
+    for row in rows or []:
+        notice_date = str(row.get("NOTICE_DATE") or "")[:10]
+        receive_date = str(row.get("RECEIVE_START_DATE") or "")[:10]
+        if _valid_date_text(cutoff):
+            if not _valid_date_text(notice_date) or notice_date > cutoff:
+                continue
+        content = _clean_research_content(row.get("CONTENT"))
+        key = (
+            notice_date,
+            receive_date,
+            str(row.get("URL") or "").strip(),
+            content[:160],
+        )
+        group = groups.get(key)
+        if group is None:
+            group = {
+                "notice_date": notice_date,
+                "receive_date": receive_date,
+                "receive_time": str(row.get("RECEIVE_TIME_EXPLAIN") or "").strip(),
+                "receive_way": str(row.get("RECEIVE_WAY_EXPLAIN") or "").strip(),
+                "receive_place": str(row.get("RECEIVE_PLACE") or "").strip(),
+                "receptionist": str(row.get("RECEPTIONIST") or "").strip(),
+                "institution_names": [],
+                "content": content,
+                "url": str(row.get("URL") or "").strip(),
+                "file_extension": str(row.get("FILE_EXTENSION") or "").strip(),
+            }
+            groups[key] = group
+        obj = str(row.get("RECEIVE_OBJECT") or "").strip()
+        if obj and obj not in group["institution_names"]:
+            group["institution_names"].append(obj)
 
-    data = result.get("data", {}) or {}
+    visits = []
+    for group in groups.values():
+        names = group.pop("institution_names")
+        visits.append(
+            {
+                **group,
+                "date": group["notice_date"],
+                "institution_count": len(names),
+                "institutions": "、".join(names),
+            }
+        )
+    visits.sort(
+        key=lambda item: (item.get("notice_date", ""), item.get("receive_date", "")),
+        reverse=True,
+    )
+    return visits
+
+
+def _render_research_visits(lines: list[str], research: list[dict], source: str, note: str):
+    lines.append(f"\n## 机构调研 ({len(research)} 组，来源: {source})")
+    if source.startswith("东方财富"):
+        lines.append("  （按公告日期 NOTICE_DATE 截断；问答正文来自公告原文 CONTENT 字段）")
+    if note:
+        lines.append(f"  （{note}）")
+    shown = research[:_RESEARCH_MAX_ITEMS]
+    for idx, r in enumerate(shown, 1):
+        is_legacy = (
+            "category" in r
+            and not r.get("content")
+            and not r.get("date")
+            and not r.get("notice_date")
+            and not r.get("receive_date")
+        )
+        if is_legacy:
+            lines.append(
+                f"  [{idx}] {r.get('category', '')}: {str(r.get('institutions', ''))[:200]}"
+            )
+            continue
+        header_parts = [f"[{idx}]"]
+        notice = str(r.get("notice_date") or "")[:10]
+        receive = str(r.get("receive_date") or "")[:10]
+        if not notice and not receive:
+            # 同花顺 event.html 的日期 tab 是调研日期，没有公告日期
+            legacy_date = str(r.get("date") or "")[:10]
+            if legacy_date:
+                receive = legacy_date
+        if notice:
+            header_parts.append(f"公告日 {notice}")
+        if receive:
+            header_parts.append(f"调研日 {receive}")
+        if r.get("receive_time"):
+            header_parts.append(f"时间 {r['receive_time']}")
+        if r.get("receive_way"):
+            header_parts.append(f"方式 {r['receive_way']}")
+        lines.append("  " + " | ".join(header_parts))
+        meta = []
+        if r.get("receptionist"):
+            meta.append(f"接待: {str(r['receptionist'])[:150]}")
+        if r.get("receive_place"):
+            meta.append(f"地点: {str(r['receive_place'])[:150]}")
+        if meta:
+            lines.append("    " + " | ".join(meta))
+        institutions = r.get("institutions") or ""
+        if isinstance(institutions, list):
+            institutions = "、".join(str(item) for item in institutions)
+        institutions = str(institutions)
+        count = r.get("institution_count")
+        if institutions:
+            if len(institutions) > _RESEARCH_INSTITUTIONS_CHARS:
+                suffix = f"...（共{count}家）" if count else "..."
+                institutions = institutions[:_RESEARCH_INSTITUTIONS_CHARS] + suffix
+            elif count and not institutions.endswith("）"):
+                institutions = f"{institutions}（共{count}家）"
+            lines.append(f"    参与机构: {institutions}")
+        content = _clean_research_content(r.get("content"))
+        if content:
+            full_len = len(content)
+            if full_len > _RESEARCH_CONTENT_CHARS:
+                content = (
+                    content[:_RESEARCH_CONTENT_CHARS].rstrip()
+                    + f"\n...（正文截断，原文共 {full_len} 字）"
+                )
+            lines.append("    调研内容:")
+            for content_line in content.split("\n"):
+                lines.append(f"      {content_line}")
+        else:
+            lines.append("    调研内容: （公告原文未披露问答正文）")
+    if len(research) > len(shown):
+        lines.append(f"  ... (共 {len(research)} 组，仅显示最近 {len(shown)} 组)")
+
+
+def _render_company_events(
+    code: str,
+    curr_date: str,
+    data: dict,
+    research: list[dict],
+    research_source: str,
+    research_note: str = "",
+    snapshot_ok: bool = True,
+):
     events = data.get("events", []) or []
     exec_changes = data.get("executive_changes", []) or []
     shareholder_changes = data.get("shareholder_changes", []) or []
     guarantees = data.get("guarantees", []) or []
     violations = data.get("violations", []) or []
-    research_visits = data.get("research_visits", []) or []
 
     historical = _is_historical(curr_date)
     cutoff = str(curr_date or "")[:10]
-    if historical:
-        def _le(value) -> bool:
-            text = str(value or "")[:10]
-            return (
-                len(text) == 10
-                and text[4] == "-"
-                and text[7] == "-"
-                and text <= cutoff
-            )
 
+    def _le(value) -> bool:
+        text = str(value or "")[:10]
+        return (
+            len(text) == 10
+            and text[4] == "-"
+            and text[7] == "-"
+            and text <= cutoff
+        )
+
+    if historical:
         events = [e for e in events if _le(e.get("date"))]
         exec_changes = [c for c in exec_changes if _le(c.get("date"))]
         shareholder_changes = [
-            c for c in shareholder_changes
-            if _le(c.get("announcement_date"))
+            c for c in shareholder_changes if _le(c.get("announcement_date"))
         ]
         violations = [v for v in violations if _le(v.get("date"))]
         # No as-of date in the payload: current snapshots, omitted.
         guarantees = []
-        research_visits = []
 
     asof_notice = ""
     if historical:
         asof_notice = (
             f"# 历史分析：公司大事仅保留 {cutoff} 及之前的记录；"
-            "担保/机构调研等无日期快照已略去。\n"
+            "担保等无日期快照已略去；机构调研按公告日期截断。\n"
         )
-    if not events and not exec_changes and not shareholder_changes and not guarantees and not violations and not research_visits:
+    if (
+        not events
+        and not exec_changes
+        and not shareholder_changes
+        and not guarantees
+        and not violations
+        and not research
+    ):
         if historical:
             return (
                 f"# 公司大事: {code}\n"
@@ -2257,9 +2431,18 @@ def _company_events_playwright(code: str, curr_date: str = None):
             )
         return None
 
+    sources = []
+    if snapshot_ok:
+        sources.append("同花顺F10 (event.html)")
+    if research_source.startswith("东方财富"):
+        sources.append("东方财富 RPT_ORG_SURVEY")
+    elif research_source.startswith("同花顺") and not snapshot_ok:
+        sources.append("同花顺F10 event.html（备用）")
+    if not sources:
+        sources.append("同花顺F10 (event.html)")
     lines = [
         f"# 公司大事: {code}",
-        f"# 数据源: 同花顺F10 (event.html)",
+        f"# 数据源: {' + '.join(sources)}",
         f"# 获取时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
     ]
     if asof_notice:
@@ -2272,7 +2455,9 @@ def _company_events_playwright(code: str, curr_date: str = None):
         lines.append(f"  {'日期':<12} {'事件描述'}")
         lines.append("  " + "-" * 100)
         for e in events[:20]:
-            lines.append(f"  {e.get('date','')[:10]:<12} {e.get('description','')[:100]}")
+            lines.append(
+                f"  {e.get('date','')[:10]:<12} {e.get('description','')[:100]}"
+            )
         if len(events) > 20:
             lines.append(f"  ... (共 {len(events)} 条，仅显示前 20 条)")
 
@@ -2330,13 +2515,105 @@ def _company_events_playwright(code: str, curr_date: str = None):
             if v.get("description"): parts.append(v["description"])
             lines.append(f"  {' | '.join(parts)}")
 
-    # 6. 机构调研
-    if research_visits:
-        lines.append(f"\n## 机构调研 ({len(research_visits)} 组)")
-        for r in research_visits:
-            lines.append(f"  {r.get('category','')}: {r.get('institutions','')[:100]}")
+    # 6. 机构调研（优先东财含问答正文；同花顺 event.html 仅作备用）
+    if research:
+        _render_research_visits(lines, research, research_source, research_note)
+    elif research_note:
+        lines.append(f"\n## 机构调研\n  （{research_note}）")
 
     return "\n".join(lines)
+
+
+def get_company_events(
+    ticker: Annotated[str, "A-stock code"],
+    curr_date: Annotated[str, "analysis date yyyy-mm-dd"],
+) -> str:
+    """Get company events (重要事件+高管变动+股东变动+担保+违规+机构调研问答)."""
+    code = _normalize_ticker(ticker)
+    try:
+        datetime.strptime(str(curr_date)[:10], "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return f"[公司大事] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
+
+    data = {}
+    snapshot_ok = False
+    snapshot_error = ""
+    try:
+        from playwright_service.client import PlaywrightClient
+        client = PlaywrightClient()
+        result = cached_f10(
+            "company_events", code, lambda: client.company_events(code)
+        )
+        if result and result.get("success"):
+            data = result.get("data", {}) or {}
+            snapshot_ok = True
+        elif result:
+            snapshot_error = str(result.get("error") or "")
+            if snapshot_error:
+                logger.warning(
+                    "company_events unavailable for %s: %s",
+                    code,
+                    snapshot_error[:200],
+                )
+    except Exception as e:
+        snapshot_error = f"{type(e).__name__}: {str(e)[:200]}"
+        logger.warning(
+            "playwright company_events transport failed for %s: %s",
+            code,
+            str(e)[:200],
+        )
+
+    historical = _is_historical(curr_date)
+    em_research = _fetch_institution_research_em(code, curr_date or "")
+    research = []
+    research_source = ""
+    research_note = ""
+    if em_research:
+        research = em_research
+        research_source = "东方财富 RPT_ORG_SURVEY（含问答原文）"
+    else:
+        if em_research is None:
+            research_note = "东方财富机构调研接口不可用，已回退同花顺 F10 机构调研"
+        else:
+            research_note = "东方财富机构调研接口无记录，已回退同花顺 F10 机构调研"
+        ths_research = data.get("research_visits", []) or []
+        if historical:
+            # 同花顺 event.html 仅给调研日期、没有公告日期；历史分析回退时
+            # 一律略去，避免用调研日期冒充公告日期造成前视。
+            ths_research = []
+            if research_note:
+                research_note = (
+                    "东方财富机构调研接口不可用或无记录；"
+                    "同花顺调研缺少公告日期，历史分析已略去机构调研"
+                )
+        research = ths_research
+        if research:
+            research_source = "同花顺F10 event.html（备用）"
+
+    if not snapshot_ok and snapshot_error:
+        msg = f"同花顺F10公司大事不可用（{snapshot_error}）"
+        research_note = f"{msg}；{research_note}" if research_note else msg
+
+    if not snapshot_ok and not research:
+        if snapshot_error:
+            return f"[公司大事] {code}: {snapshot_error}"
+        return (
+            f"[公司大事] {code}: playwright_service 不可用，无法获取公司大事数据。"
+            "请确保 playwright_service 已启动。"
+        )
+
+    rendered = _render_company_events(
+        code,
+        curr_date,
+        data,
+        research,
+        research_source,
+        research_note,
+        snapshot_ok=snapshot_ok,
+    )
+    if rendered is None:
+        return f"[公司大事] {code}: 暂无公司大事数据"
+    return rendered
 
 
 # ---- 10. get_profit_forecast ----
@@ -2370,7 +2647,11 @@ def get_profit_forecast(
         ]
         eps_by_year = {}
         for _, row in df.iterrows():
-            year = str(row.iloc[0]) if len(row) > 0 else ""
+            raw_year = str(row.iloc[0]) if len(row) > 0 else ""
+            year_match = _re.match(r"^\s*(\d{4})", raw_year)
+            if not year_match:
+                continue
+            year = year_match.group(1)
             count_val = row.iloc[1] if len(row) > 1 else 0
             mean_eps_val = row.iloc[3] if len(row) > 3 else 0
             min_eps_val = row.iloc[2] if len(row) > 2 else "N/A"
@@ -2382,7 +2663,7 @@ def get_profit_forecast(
             try:
                 mean_eps = float(mean_eps_val)
             except (ValueError, TypeError):
-                mean_eps = 0
+                continue
             lines.append(
                 f"FY{year}: EPS={mean_eps} (range {min_eps_val}~{max_eps_val}), "
                 f"analysts={count}"
@@ -2390,6 +2671,8 @@ def get_profit_forecast(
             if count < 3:
                 lines.append("  Warning: low coverage (<3 analysts)")
             eps_by_year[year] = mean_eps
+        if not eps_by_year:
+            return f"No analyst coverage found for A-stock '{code}'"
 
         # Forward valuation
         try:
@@ -2493,16 +2776,26 @@ def get_hot_stocks(
             code = row.get("code", "")
             name = row.get("name", "")
             reason = row.get("reason", "")
-            zhangfu = row.get("zhangfu", "")
-            huanshou = row.get("huanshou", "")
-            chengjiaoe = row.get("chengjiaoe", "")
-            dde = row.get("ddejingliang", "")
+            zhangfu = row.get("zhangfu")
+            huanshou = row.get("huanshou")
+            chengjiaoe = row.get("chengjiaoe")
+            dde = row.get("ddejingliang")
 
-            lines.append(
-                f"{code} {name}: +{zhangfu}% "
-                f"换手{huanshou}% 成交额{chengjiaoe} "
-                f"大单净量{dde} | {reason}"
-            )
+            # The 2026 API only returns id/name/code/reason/date/market.
+            # Do not render placeholders like "+% 换手%" for missing fields.
+            metrics_parts = []
+            if zhangfu not in (None, ""):
+                metrics_parts.append(f"+{zhangfu}%")
+            if huanshou not in (None, ""):
+                metrics_parts.append(f"换手{huanshou}%")
+            if chengjiaoe not in (None, ""):
+                metrics_parts.append(f"成交额{chengjiaoe}")
+            if dde not in (None, ""):
+                metrics_parts.append(f"大单净量{dde}")
+            if metrics_parts:
+                lines.append(f"{code} {name}: {' '.join(metrics_parts)} | {reason}")
+            else:
+                lines.append(f"{code} {name} | {reason}")
 
             if reason:
                 tags = [t.strip() for t in str(reason).split("+") if t.strip()]
@@ -3150,15 +3443,42 @@ def get_lockup_expiry(
             sort_columns="FREE_DATE",
             sort_types="-1",
         )
+        def _lockup_type(row):
+            return row.get("FREE_SHARES_TYPE") or row.get("LIMITED_STOCK_TYPE") or ""
+
+        def _lockup_shares(row):
+            raw = (
+                row.get("CURRENT_FREE_SHARES")
+                if row.get("CURRENT_FREE_SHARES") is not None
+                else row.get("ABLE_FREE_SHARES")
+            )
+            if raw is None:
+                raw = row.get("FREE_SHARES_NUM")
+            try:
+                return f"{float(raw):,.2f}万股" if raw not in (None, "") else ""
+            except (ValueError, TypeError):
+                return str(raw or "")
+
+        def _lockup_ratio(row):
+            raw = row.get("FREE_RATIO")
+            if raw is None:
+                raw = row.get("TOTALSHARES_RATIO")
+            try:
+                value = float(raw)
+            except (ValueError, TypeError):
+                return str(raw or "")
+            # Eastmoney returns ratios as fractions (0.0054 -> 0.54%)
+            return f"{value * 100:.2f}%" if abs(value) <= 1 else f"{value:.2f}%"
+
         if history_data:
             lines.append(f"\n## 个股解禁记录 (共 {len(history_data)} 批)")
             lines.append("解禁时间 | 类型 | 解禁数量 | 占比")
             for row in history_data:
                 lines.append(
                     f"  {str(row.get('FREE_DATE', ''))[:10]} "
-                    f"| {row.get('LIMITED_STOCK_TYPE', '')} "
-                    f"| {row.get('FREE_SHARES_NUM', '')} "
-                    f"| {row.get('FREE_RATIO', '')}"
+                    f"| {_lockup_type(row)} "
+                    f"| {_lockup_shares(row)} "
+                    f"| {_lockup_ratio(row)}"
                 )
         else:
             lines.append("\n无历史解禁记录。")
@@ -3187,9 +3507,9 @@ def get_lockup_expiry(
             for row in upcoming_data:
                 lines.append(
                     f"  {str(row.get('FREE_DATE', ''))[:10]} "
-                    f"| {row.get('LIMITED_STOCK_TYPE', '')} "
-                    f"| 数量 {row.get('FREE_SHARES_NUM', '')} "
-                    f"| 占比 {row.get('FREE_RATIO', '')}"
+                    f"| {_lockup_type(row)} "
+                    f"| 数量 {_lockup_shares(row)} "
+                    f"| 占比 {_lockup_ratio(row)}"
                 )
         else:
             lines.append(f"\n未来 {forward_days} 天无待解禁。")

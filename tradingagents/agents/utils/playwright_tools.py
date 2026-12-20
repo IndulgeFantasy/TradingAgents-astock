@@ -16,6 +16,7 @@ import logging
 import re
 import statistics
 import threading
+import time
 from datetime import date, timedelta
 from typing import Annotated
 
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 _F10_SNAPSHOT_CACHE: dict[tuple[str, str], tuple[str, dict]] = {}
 _F10_SNAPSHOT_LOCK = threading.Lock()
+_F10_VALIDATION_FAIL_CACHE: dict[tuple[str, str], float] = {}
+_F10_VALIDATION_FAIL_TTL = 300.0
 _F10_SNAPSHOT_PAGES = (
     "finance",
     "operate",
@@ -187,7 +190,13 @@ def get_stock_basic(
         if notice:
             history = [h for h in history if _date_le(h.get("date"), cutoff)]
         if history:
-            sorted_hist = sorted(history, key=lambda h: h.get("date", ""))
+            # 表格中“总股本”和“A股总股本”两行会生成同一日期的重复记录
+            deduped = {}
+            for h in history:
+                date_key = str(h.get("date", ""))[:10]
+                if date_key and date_key not in deduped:
+                    deduped[date_key] = h
+            sorted_hist = sorted(deduped.values(), key=lambda h: h.get("date", ""))
             lines.append(f"\n多期总股本变化 ({len(sorted_hist)} 期):")
             for h in sorted_hist:
                 lines.append(f"  {h.get('date','')}: {_fmt_num(h.get('totalShares'), '.2f')}亿")
@@ -242,6 +251,7 @@ def get_stock_homepage(
             f"# 综合概要: {d.get('name', code)} ({code})",
             f"# 数据源: 同花顺F10",
             _data_time_line(result),
+            "# 注: 同花顺F10首页 PE/PB/总市值快照通常截至上一交易日，不是实时收盘口径",
             "",
         ]
         pe_d = d.get("pe_dynamic", "N/A")
@@ -249,7 +259,14 @@ def get_stock_homepage(
         pb = d.get("pb", "N/A")
         mcap = d.get("total_mcap_yi", "N/A")
         category = d.get("category", "")
-        lines.append(f"PE(动态): {pe_d}  PE(静态): {pe_s}  PB: {pb}  总市值: {mcap}亿  {category}")
+        lines.append(
+            f"F10估值快照(通常截至上一交易日): PE(动态): {pe_d}  "
+            f"PE(静态): {pe_s}  PB: {pb}  总市值快照: {mcap}亿  {category}"
+        )
+        lines.append(
+            "  提示: 上述 PE/PB/总市值来自 F10 上一交易日快照；"
+            "与当日实时 PE/PB 或按当日收盘价×总股本计算的市值不可直接混用。"
+        )
         ts = d.get("total_shares_yi")
         fs = d.get("float_shares_yi")
         if ts is not None:
@@ -433,12 +450,41 @@ def get_stock_dividend(
             if orgs:
                 lines.append("  机构: " + "、".join(str(o.get("org_name", "")) for o in orgs[:5]))
 
-        # 6. 分红比率
+        # 6. 分红比率（F10 的 divided_result 是三年累计分红/三年年均净利润，
+        #    不是单一年度分红率/股息率；必须按真实口径标注并列出分子分母。）
         ratio = data.get("dividend_ratio") or {}
         if ratio.get("status_code") == 0:
             rd = ratio.get("data", {})
-            if rd.get("divided_result"):
-                lines.append(f"\n## 近三年分红比率: {float(rd['divided_result']) * 100:.2f}%")
+            try:
+                ratio_pct = float(rd.get("divided_result")) * 100
+            except (TypeError, ValueError):
+                ratio_pct = None
+            if ratio_pct is not None:
+                lines.append(
+                    "\n## 近三年累计现金分红 / 年均归母净利润: "
+                    f"{ratio_pct:.2f}%"
+                )
+                accumulated = rd.get("accumulated_cash_dividend")
+                try:
+                    if accumulated is not None and str(accumulated).strip():
+                        lines.append(
+                            f"- 近三年累计现金分红: {float(accumulated) / 1e8:.2f}亿元"
+                        )
+                except (TypeError, ValueError):
+                    pass
+                avg_profit = rd.get("parent_holder_net_profit_avg")
+                try:
+                    if avg_profit is not None and str(avg_profit).strip():
+                        lines.append(
+                            f"- 近三年年均归母净利润: {float(avg_profit) / 1e8:.2f}亿元"
+                        )
+                except (TypeError, ValueError):
+                    pass
+                lines.append(
+                    "- 口径说明: 三年累计现金分红 ÷ 三年年均归母净利润（三年累计口径）；"
+                    "不是单一年度分红率，也不是股息率。单年度分红率请看分红方案表中各期"
+                    "“支付率”。"
+                )
 
         return "\n".join(lines)
     except Exception as e:
@@ -478,11 +524,29 @@ def get_stock_industry_peers(
             _data_time_line(result),
             "",
         ]
+        level = data.get("industry_level")
+        universe = data.get("peer_universe_count")
+        period = data.get("period")
+        if level or universe or period:
+            meta = []
+            if level:
+                meta.append(f"行业层级: {level} 级")
+            if universe:
+                meta.append(f"所属行业公司数: {universe} 家（含目标）")
+            if period:
+                meta.append(f"报告期: {period}")
+            lines.append(" | ".join(meta))
         if data.get("companyRank"):
             lines.append(f"本公司排名: {data['companyRank']}")
         peers = data.get("peers", [])
         if peers:
-            lines.append(f"\n同行业公司 ({len(peers)} 家):")
+            universe_note = (
+                f"，所属行业共 {universe} 家（含目标）"
+                if universe else ""
+            )
+            lines.append(
+                f"\n同行业公司 ({len(peers)} 家，不含目标公司{universe_note}):"
+            )
             for p in peers[:15]:
                 items = [f"{k}={v}" for k, v in p.items() if k not in ("name", "股票简称")]
                 lines.append(f"  {p.get('name', p.get('股票简称', '?')):<12} {'|'.join(items[:4])}")
@@ -539,12 +603,13 @@ def get_industry_profile(
         return f"[行业画像] {code}: F10 行业画像不可用（服务或缓存失败）"
     industry, rank, peers = loaded
     historical = str(curr_date)[:10] < date.today().isoformat()
+    depth = len([p for p in re.split(r"\s*(?:--|—|–|->|＞|>|/)\s*", industry) if p.strip()])
     lines = [
         f"# 行业画像 {code} | 分析日 {str(curr_date)[:10]}",
         "# 数据源: 同花顺F10（行业分类为当前分类，不是历史成分）",
-        f"行业路径: {industry}",
+        f"行业路径: {industry}（{depth} 级行业）",
         f"公司排名: {rank}",
-        f"同行数量: {len(peers)}",
+        f"同行数量: {len(peers)}（不含目标公司；所属行业共 {len(peers) + 1} 家）",
     ]
     if peers:
         lines.append("同行代码/名称（用于同日 PE/PB 对比）:")
@@ -742,15 +807,18 @@ def get_stock_equity_history(
         data = result.get("data", {})
         notice = _asof_notice(curr_date, "股本历史变动")
         cutoff = str(curr_date)[:10]
+        ss = data.get("shareStructure", [])
+        hc = data.get("historicalChanges", [])
         if notice:
-            data["shareStructure"] = [
-                s for s in data.get("shareStructure", [])
-                if _date_le(s.get("date"), cutoff)
-            ]
-            data["historicalChanges"] = [
-                h for h in data.get("historicalChanges", [])
-                if _date_le(h.get("date"), cutoff)
-            ]
+            ss = [s for s in ss if _date_le(s.get("date"), cutoff)]
+            hc = [h for h in hc if _date_le(h.get("date"), cutoff)]
+        # 同花顺表格首行是“股份构成”日期占位行（value 等于 date），
+        # 不是指标；去掉后再按指标聚合，避免只展示占位行。
+        ss = [
+            s for s in ss
+            if str(s.get("label") or "").strip() not in {"股份构成", ""}
+            and str(s.get("value") or "").strip()[:10] != str(s.get("date") or "")[:10]
+        ]
         lines = [
             f"# 股本历史变动: {code}",
             f"# 数据源: 同花顺F10",
@@ -758,13 +826,21 @@ def get_stock_equity_history(
             notice,
             "",
         ]
-        ss = data.get("shareStructure", [])
         if ss:
-            periods = set(s.get("date") for s in ss)
+            periods = sorted({str(s.get("date") or "")[:10] for s in ss}, reverse=True)
             lines.append(f"股本结构 ({len(periods)} 期):")
-            for s in ss[:8]:
-                lines.append(f"  {s.get('date','')} {s.get('label','')}: {s.get('value','')}")
-        hc = data.get("historicalChanges", [])
+            grouped: dict[str, dict[str, str]] = {}
+            for s in ss:
+                label = str(s.get("label") or "").strip()
+                day = str(s.get("date") or "")[:10]
+                if not label or not day:
+                    continue
+                grouped.setdefault(label, {})[day] = str(s.get("value") or "")
+            for label, values in grouped.items():
+                cells = " | ".join(
+                    f"{day}: {values[day]}" for day in sorted(values, reverse=True)
+                )
+                lines.append(f"  {label}: {cells}")
         if hc:
             lines.append(f"\n历次股本变动 ({len(hc)} 次):")
             for h in hc[:10]:
@@ -1029,8 +1105,71 @@ def get_stock_kline_full(
                 if avg_turn is not None
                 else "  日均换手率: N/A（源未提供）"
             ),
-            "",
         ])
+        # Deterministic price/volume statistics: keep the denominator explicit
+        # so reports do not mix "latest/20d" with "5d/20d" or invent streaks.
+        vol_values = [
+            float(r["volume"])
+            for r in records
+            if r.get("volume") is not None
+        ]
+        if vol_values:
+            last_vol = vol_values[-1]
+            avg5 = (
+                sum(vol_values[-5:]) / min(5, len(vol_values))
+                if vol_values else None
+            )
+            avg20 = (
+                sum(vol_values[-20:]) / min(20, len(vol_values))
+                if vol_values else None
+            )
+            parts = []
+            if avg20:
+                parts.append(f"当日成交量/20日均量 = {last_vol / avg20:.2f} 倍")
+            if avg5 and avg20:
+                parts.append(f"5日均量/20日均量 = {avg5 / avg20:.2f} 倍")
+            if parts:
+                lines.append("  量能统计: " + " | ".join(parts))
+                lines.append(
+                    f"    （最新成交量 {_fmt_num(last_vol, '.0f')} 手；"
+                    f"5日均量 {_fmt_num(avg5, '.0f')} 手；"
+                    f"20日均量 {_fmt_num(avg20, '.0f')} 手）"
+                )
+        if records:
+            streak_dir = 0
+            streak_len = 0
+            for idx in range(len(records) - 1, -1, -1):
+                row = records[idx]
+                close = row.get("close")
+                change = row.get("pctChg")
+                if change is None and close is not None and idx > 0:
+                    prev_close = records[idx - 1].get("close")
+                    if prev_close not in (None, 0):
+                        change = (float(close) / float(prev_close) - 1) * 100
+                if change is None:
+                    break
+                try:
+                    value = float(change)
+                except (TypeError, ValueError):
+                    break
+                if value > 0:
+                    if streak_dir < 0:
+                        break
+                    streak_dir = 1
+                    streak_len += 1
+                elif value < 0:
+                    if streak_dir > 0:
+                        break
+                    streak_dir = -1
+                    streak_len += 1
+                else:
+                    break
+            if streak_len and streak_dir:
+                label = "上涨" if streak_dir > 0 else "下跌"
+                lines.append(
+                    f"  连续{label}天数: {streak_len} 日（截至最新数据日，平盘中断）"
+                )
+        lines.append("")
         # 涨停价/跌停价状态判断（涨停价已四舍五入到分，不能用涨幅==10%判断）
         # 历史分析不能用当前快照，直接跳过。
         lp = {} if historical else series.limit_prices
@@ -1235,12 +1374,20 @@ def _sina_valuation_rows(code: str, curr_date: str) -> list[dict]:
     )
     if not ni_col or not eps_col or not eq_col:
         return []
+    share_cap_col = _find_statement_column(
+        balance, ("实收资本(或股本)", "实收资本（或股本）", "实收资本", "股本")
+    )
     equity_by_date = {}
+    share_cap_by_date = {}
     for _, row in balance.iterrows():
         day = str(row.get("报告日"))[:10]
         equity = _valuation_float(row.get(eq_col))
         if day and equity is not None:
             equity_by_date[day] = equity
+        if day and share_cap_col:
+            share_cap = _valuation_float(row.get(share_cap_col))
+            if share_cap and share_cap > 0:
+                share_cap_by_date[day] = share_cap
     rows = []
     for _, row in income.iterrows():
         day = str(row.get("报告日"))[:10]
@@ -1249,9 +1396,30 @@ def _sina_valuation_rows(code: str, curr_date: str) -> list[dict]:
         equity = equity_by_date.get(day)
         if not day or ni is None or eps is None or equity is None:
             continue
-        rows.append({"date": day, "ni": ni, "eps": eps, "equity": equity})
+        rows.append({
+            "date": day,
+            "ni": ni,
+            "eps": eps,
+            "equity": equity,
+            "share_capital": share_cap_by_date.get(day),
+        })
     rows.sort(key=lambda item: item["date"], reverse=True)
     return rows
+
+
+def _valuation_shares(row: dict) -> float | None:
+    """Share count for per-share ratios.
+
+    ``ni / rounded_eps`` is noisy (0.17 rounding moves shares by >1%).
+    Prefer balance-sheet paid-in capital (par value 1 yuan) when it is close
+    to the EPS-implied share count, otherwise keep the legacy fallback.
+    """
+    implied = row["ni"] / row["eps"] if row.get("eps") else None
+    share_cap = _valuation_float(row.get("share_capital"))
+    if share_cap and share_cap > 0:
+        if implied is None or 0.5 * implied <= share_cap <= 2 * implied:
+            return share_cap
+    return implied
 
 
 def _ttm_net_profit(rows: list[dict]) -> tuple[float | None, str]:
@@ -1292,7 +1460,7 @@ def _render_sina_valuation(
     if not rows:
         return None
     latest = rows[0]
-    shares = latest["ni"] / latest["eps"] if latest["eps"] else None
+    shares = _valuation_shares(latest)
     if not shares or shares <= 0:
         return None
     ttm_ni, method = _ttm_net_profit(rows)
@@ -1352,7 +1520,7 @@ def _render_sina_valuation(
             continue
         period_close = raw_by_date[max(dates)]
         period_ttm, _ = _ttm_net_profit(rows[index:])
-        period_shares = row["ni"] / row["eps"] if row["eps"] else None
+        period_shares = _valuation_shares(row)
         if not period_shares or period_shares <= 0:
             continue
         period_eps = (
@@ -1552,7 +1720,7 @@ def _sina_valuation_snapshot(code: str, curr_date: str) -> dict | None:
     if not rows:
         return None
     latest = rows[0]
-    shares = latest["ni"] / latest["eps"] if latest["eps"] else None
+    shares = _valuation_shares(latest)
     if not shares or shares <= 0:
         return None
     ttm_ni, method = _ttm_net_profit(rows)
@@ -1576,6 +1744,19 @@ def _peer_rank(peer: dict) -> int:
     return int(match.group()) if match else 999
 
 
+def _peer_sort_key(peer: dict):
+    rank = _peer_rank(peer)
+    if rank != 999:
+        return (0, rank, 0.0)
+    try:
+        eps = float(
+            str(peer.get("每股收益(元)") or peer.get("每股收益") or "").replace(",", "")
+        )
+    except (TypeError, ValueError):
+        eps = float("-inf")
+    return (1, 0, -eps)
+
+
 def _industry_valuation_text(
     code: str, curr_date: str, max_peers: int
 ) -> str:
@@ -1583,10 +1764,11 @@ def _industry_valuation_text(
     if loaded is None:
         return f"[行业估值] {code}: F10 行业画像无法获取，不能计算行业 PE/PB。"
     industry, rank, peers = loaded
-    peer_rows = sorted(
+    sorted_peers = sorted(
         [p for p in peers if str(p.get("name")) != code],
-        key=_peer_rank,
-    )[: max(1, min(8, int(max_peers)))]
+        key=_peer_sort_key,
+    )
+    peer_rows = sorted_peers[: max(1, min(8, int(max_peers)))]
 
     target = _sina_valuation_snapshot(code, curr_date)
     if target is None:
@@ -1630,9 +1812,10 @@ def _industry_valuation_text(
         pct = sum(1 for item in sample if item <= value) / len(sample)
         return f"{pct:.0%} (n={len(sample)})"
 
+    depth = len([p for p in re.split(r"\s*(?:--|—|–|->|＞|>|/)\s*", industry) if p.strip()])
     lines = [
         f"# 行业估值 {code} | 分析日 {str(curr_date)[:10]}",
-        f"# 行业: {industry} | 公司排名: {rank}",
+        f"# 行业: {industry}（{depth} 级行业，共 {len(sorted_peers) + 1} 家，含目标） | 公司排名: {rank}",
         "# 口径: 同一分析日未复权收盘 + 新浪实际公布财报；"
         "PE(TTM)/PB；行业分类/同行列表为当前 F10，不是历史成分",
         "",
@@ -1641,8 +1824,8 @@ def _industry_valuation_text(
         f"PB: {_fmt_num(target.get('pb'))} | "
         f"最新报告期: {target.get('latest_period') or 'N/A'}",
         "",
-        f"同行 (选出 {len(peer_rows)} 家，{len(pe_values)} 家有 PE / "
-        f"{len(pb_values)} 家有 PB):",
+        f"同行 (从 {len(sorted_peers)} 家同行业公司中选出 {len(peer_rows)} 家，"
+        f"{len(pe_values)} 家有 PE / {len(pb_values)} 家有 PB):",
         "| 代码 | 名称 | PE(TTM) | PB | 最新报告期 |",
         "|---|---|---:|---:|---|",
     ]
@@ -1744,6 +1927,709 @@ def _f10_value_parts(value) -> tuple[float | None, str]:
     unit = match.group(2) or ""
     multiplier = {"万亿": 1e12, "亿": 1e8, "万": 1e4, "元": 1.0, "%": 1.0}
     return number * multiplier.get(unit, 1.0), unit
+
+
+def _f10_amount_base_label(label: str) -> str:
+    """Return the base name for a currency amount row such as 营业收入(元)."""
+    text = str(label or "").strip()
+    match = re.match(
+        r"^(.+?)[（(](?:元|万元|亿元|百万元|千元)[）)]$", text
+    )
+    if not match:
+        return ""
+    base = match.group(1).strip()
+    if any(token in base for token in ("同比增长率", "同比", "环比", "增长率", "占比")):
+        return ""
+    return base
+
+
+def _f10_dated_rows(metric: dict) -> list[tuple[str, str, float | None, str, str]]:
+    """Return ``(end_date, period, value, raw, unit)`` sorted chronologically."""
+    rows: list[tuple[str, str, float | None, str, str]] = []
+    for period, raw in (metric.get("values") or {}).items():
+        end = _f10_period_end(period)
+        if end is None:
+            continue
+        value, unit = _f10_value_parts(raw)
+        rows.append((end, str(period), value, str(raw), unit))
+    rows.sort(key=lambda item: (item[0], item[1]))
+    return rows
+
+
+def _f10_recent_rows(metric: dict, limit: int = 8) -> list[tuple[str, str, float | None, str, str]]:
+    """Rows most relevant to the tool's newest-first 8-period display."""
+    rows = _f10_dated_rows(metric)
+    return rows[-max(1, limit):]
+
+
+def _f10_period_matches(period_text: str, target_iso: str) -> bool:
+    if not target_iso:
+        return True
+    text = str(period_text or "").strip()
+    return text == target_iso or _f10_period_end(text) == target_iso
+
+
+def _f10_same_year_consecutive(prev_end: str, end: str) -> bool:
+    """True for cumulative quarter progression within one fiscal year.
+
+    Q4 (annual) -> next Q1 resets the cumulative series; comparing those two
+    rows would flag normal seasonality, so cross-year pairs are excluded.
+    """
+    try:
+        prev = date.fromisoformat(prev_end)
+        current = date.fromisoformat(end)
+    except ValueError:
+        return False
+    return (
+        prev.year == current.year
+        and prev.month in (3, 6, 9, 12)
+        and current.month == prev.month + 3
+    )
+
+
+def _f10_prev_year_end(end: str) -> str:
+    try:
+        current = date.fromisoformat(end)
+        return date(current.year - 1, current.month, current.day).isoformat()
+    except ValueError:
+        return ""
+
+
+def _f10_find_growth_metric(metrics: list[dict], metric: dict, base: str):
+    label = str(metric.get("label") or "")
+    for candidate in metrics or []:
+        candidate_label = str(candidate.get("label") or "")
+        if candidate is metric or candidate_label == label:
+            continue
+        if base not in candidate_label:
+            continue
+        if "同比增长率" not in candidate_label and "同比" not in candidate_label:
+            continue
+        if (
+            metric.get("page") and candidate.get("page")
+            and candidate.get("page") != metric.get("page")
+        ):
+            continue
+        if (
+            metric.get("tab") and candidate.get("tab")
+            and candidate.get("tab") != metric.get("tab")
+        ):
+            continue
+        return candidate
+    return None
+
+
+def _f10_add_flag(
+    flags: dict[tuple[str, str], str],
+    key: tuple[str, str],
+    reason: str,
+) -> None:
+    existing = flags.get(key)
+    if not existing:
+        flags[key] = reason
+    elif reason not in existing:
+        flags[key] = (existing + "；" + reason)[:500]
+
+
+_F10_IDENTITY_ALIASES = {
+    "营业税金及附加": "税金及附加",
+    "归属于母公司所有者的净利润": "归母净利润",
+    "归属于母公司股东的净利润": "归母净利润",
+    "归属于母公司所有者的综合收益总额": "归母综合收益",
+    "归属于母公司股东的综合收益总额": "归母综合收益",
+    "归属于少数股东的综合收益总额": "少数股东综合收益",
+    "少数股东综合收益总额": "少数股东综合收益",
+    "汇率变动对现金及现金等价物的影响": "汇率影响",
+    "现金及现金等价物净增加额": "现金净增加额",
+    "期末现金及现金等价物余额": "期末现金余额",
+    "期初现金及现金等价物余额": "期初现金余额",
+    "经营活动产生的现金流量净额": "经营净额",
+    "投资活动产生的现金流量净额": "投资净额",
+    "筹资活动产生的现金流量净额": "筹资净额",
+    "经营活动现金流入小计": "经营流入",
+    "经营活动现金流出小计": "经营流出",
+    "投资活动现金流入小计": "投资流入",
+    "投资活动现金流出小计": "投资流出",
+    "筹资活动现金流入小计": "筹资流入",
+    "筹资活动现金流出小计": "筹资流出",
+    "所有者权益(或股东权益)合计": "所有者权益合计",
+    "股东权益合计": "所有者权益合计",
+    "资产合计": "资产总计",
+    "总资产": "资产总计",
+    "总负债": "负债合计",
+    "归属于母公司所有者权益(或股东权益)合计": "归母权益",
+    "归属于母公司所有者权益合计": "归母权益",
+    "归属于母公司股东权益合计": "归母权益",
+}
+
+# (canonical key, multiplier, required).  Optional components are treated as
+# zero when F10 omits the row/period (e.g. no non-operating income), while
+# required anchors prevent checking identities with missing core statements.
+_F10_ACCOUNTING_IDENTITIES = (
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（利润总额应≈营业利润+营业外收入-营业外支出）",
+        "target": "利润总额",
+        "terms": (
+            ("营业利润", 1.0, True),
+            ("营业外收入", 1.0, False),
+            ("营业外支出", -1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（净利润应≈利润总额-所得税费用）",
+        "target": "净利润",
+        "terms": (
+            ("利润总额", 1.0, True),
+            ("所得税费用", -1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（归母净利润应≈净利润-少数股东损益）",
+        "target": "归母净利润",
+        "terms": (
+            ("净利润", 1.0, True),
+            ("少数股东损益", -1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（综合收益总额应≈归母综合收益+少数股东综合收益）",
+        "target": "综合收益总额",
+        "terms": (
+            ("归母综合收益", 1.0, True),
+            ("少数股东综合收益", 1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（营业总收入应≈营业收入）",
+        "target": "营业总收入",
+        "terms": (("营业收入", 1.0, True),),
+    },
+    {
+        "message": (
+            "F10 财务恒等式矛盾，请核对原文"
+            "（营业总成本应≈营业成本+税金及附加+销售/管理/研发/财务费用+减值损失）"
+        ),
+        "target": "营业总成本",
+        "terms": (
+            ("营业成本", 1.0, True),
+            ("税金及附加", 1.0, False),
+            ("销售费用", 1.0, False),
+            ("管理费用", 1.0, False),
+            ("研发费用", 1.0, False),
+            ("财务费用", 1.0, False),
+            ("资产减值损失", 1.0, False),
+            ("信用减值损失", 1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（经营净额应≈经营活动现金流入-流出）",
+        "target": "经营净额",
+        "terms": (("经营流入", 1.0, True), ("经营流出", -1.0, True)),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（投资净额应≈投资活动现金流入-流出）",
+        "target": "投资净额",
+        "terms": (("投资流入", 1.0, True), ("投资流出", -1.0, True)),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（筹资净额应≈筹资活动现金流入-流出）",
+        "target": "筹资净额",
+        "terms": (("筹资流入", 1.0, True), ("筹资流出", -1.0, True)),
+    },
+    {
+        "message": (
+            "F10 财务恒等式矛盾，请核对原文"
+            "（现金净增加额应≈经营净额+投资净额+筹资净额+汇率影响）"
+        ),
+        "target": "现金净增加额",
+        "terms": (
+            ("经营净额", 1.0, True),
+            ("投资净额", 1.0, True),
+            ("筹资净额", 1.0, True),
+            ("汇率影响", 1.0, False),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（期末现金余额应≈期初现金余额+现金净增加额）",
+        "target": "期末现金余额",
+        "terms": (
+            ("期初现金余额", 1.0, True),
+            ("现金净增加额", 1.0, True),
+        ),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（资产总计应≈负债合计+所有者权益合计）",
+        "target": "资产总计",
+        "terms": (("负债合计", 1.0, True), ("所有者权益合计", 1.0, True)),
+    },
+    {
+        "message": "F10 财务恒等式矛盾，请核对原文（所有者权益合计应≈归母权益+少数股东权益）",
+        "target": "所有者权益合计",
+        "terms": (("归母权益", 1.0, True), ("少数股东权益", 1.0, False)),
+    },
+)
+
+
+def _f10_identity_key(label: str) -> str:
+    """Normalize F10 statement labels (remove numbering/sign prefixes)."""
+    base = _f10_amount_base_label(label) or str(label or "")
+    text = re.sub(r"^[\*＊\s]+", "", base)
+    text = text.replace("（", "(").replace("）", ")")
+    text = re.sub(r"^[一二三四五六七八九十]+、\s*", "", text)
+    text = re.sub(r"^[（(][一二三四五六七八九十\d]+[）)]\s*", "", text)
+    text = re.sub(r"^(?:其中|加|减)\s*[:：]\s*", "", text)
+    text = re.sub(r"\s+|[:：]", "", text)
+    return _F10_IDENTITY_ALIASES.get(text, text)
+
+
+def _f10_company_profile(metrics: list[dict]) -> str:
+    """Classify broad accounting profile from available metric labels."""
+    joined = " ".join(str(metric.get("label") or "") for metric in metrics or [])
+    if any(
+        token in joined
+        for token in (
+            "内含价值", "新业务价值", "已赚保费", "保险业务收入",
+            "偿付能力充足率", "退保率",
+        )
+    ):
+        return "insurer"
+    if any(
+        token in joined
+        for token in (
+            "不良贷款率", "拨备覆盖率", "核心一级资本充足率",
+            "一级资本充足率", "发放贷款及垫款", "吸收存款", "利息净收入",
+        )
+    ):
+        return "bank"
+    if any(
+        token in joined
+        for token in (
+            "代理买卖证券业务", "证券承销业务", "受托客户资产管理",
+            "融资融券业务", "两融业务",
+        )
+    ):
+        return "securities"
+    return "general"
+
+
+def _f10_identity_flags(
+    metrics: list[dict],
+    flags: dict[tuple[str, str], str],
+    *,
+    limit: int = 8,
+    profile: str = "general",
+) -> None:
+    """Check accounting identities for periods where every component is present.
+
+    An absent metric (or a period whose value is ``--``) is skipped rather
+    than treated as zero; only an explicit numeric zero counts as zero.
+    """
+    labels_by_key: dict[str, set[str]] = {}
+    values_by_key: dict[str, dict[str, tuple[float, str]]] = {}
+    for metric in metrics or []:
+        label = str(metric.get("label") or "")
+        key = _f10_identity_key(label)
+        rows = [
+            row for row in _f10_recent_rows(metric, limit)
+            if row[2] is not None
+        ]
+        if not rows:
+            continue
+        labels_by_key.setdefault(key, set()).add(label)
+        bucket = values_by_key.setdefault(key, {})
+        for _end, period, value, raw, _unit in rows:
+            bucket.setdefault(period, (float(value), raw))
+
+    for rule in _F10_ACCOUNTING_IDENTITIES:
+        target_key = str(rule["target"])
+        if profile in ("bank", "insurer", "securities") and target_key in (
+            "营业总成本",
+        ):
+            # Financial statements use industry-specific operating cost lines;
+            # do not apply the industrial-company cost identity.
+            continue
+        target_values = values_by_key.get(target_key)
+        if not target_values:
+            continue
+        target_labels = labels_by_key.get(target_key) or set()
+        component_maps: list[tuple[str, float, dict[str, tuple[float, str]]]] = []
+        missing_component = False
+        for component_key, multiplier, _required in rule["terms"]:
+            component_values = values_by_key.get(component_key)
+            if not component_values:
+                missing_component = True
+                break
+            component_maps.append((component_key, float(multiplier), component_values))
+        if missing_component:
+            continue
+        for period, (target_value, target_raw) in target_values.items():
+            expected = 0.0
+            components: list[str] = []
+            skip_period = False
+            for component_key, multiplier, component_values in component_maps:
+                row = component_values.get(period)
+                if row is None:
+                    skip_period = True
+                    break
+                value, raw = row
+                expected += multiplier * value
+                components.append(f"{component_key} {raw}")
+            if skip_period:
+                continue
+            diff = target_value - expected
+            tolerance = max(0.2e8, abs(expected) * 0.005)
+            if abs(diff) <= tolerance:
+                continue
+            reason = (
+                f"{rule['message']}（{period}: 披露 {target_raw}，"
+                f"分项计算 {expected / 1e8:.2f}亿，差异 {diff / 1e8:+.2f}亿；"
+                "不得直接作为事实引用）"
+            )
+            for label in target_labels:
+                _f10_add_flag(flags, (label, period), reason)
+
+
+def _f10_anomaly_marker(reason: str) -> str:
+    """Classify hard contradictions as 数据异常 and softer flags as 数据可疑."""
+    hard_tokens = (
+        "F10 口径矛盾",
+        "F10 跨表口径矛盾",
+        "F10 跨表同名指标冲突",
+        "F10 单位口径矛盾",
+        "F10 财务恒等式矛盾",
+    )
+    return "数据异常" if any(token in reason for token in hard_tokens) else "数据可疑"
+
+
+def _f10_total_revenue_map(
+    metrics: list[dict],
+    *,
+    limit: int = 8,
+) -> dict[str, dict]:
+    """Per-period company total revenue from F10 finance/operate rows."""
+    totals: dict[str, dict] = {}
+    for metric in metrics or []:
+        label = str(metric.get("label") or "")
+        base = _f10_amount_base_label(label)
+        if base not in ("营业总收入", "总营业收入", "营业收入"):
+            continue
+        priority = 2 if base in ("营业总收入", "总营业收入") else 1
+        for end, period, value, raw, _unit in _f10_recent_rows(metric, limit):
+            if value is None or value <= 0:
+                continue
+            existing = totals.get(period)
+            if existing is None or priority > existing["priority"]:
+                totals[period] = {
+                    "value": float(value),
+                    "raw": raw,
+                    "label": label,
+                    "priority": priority,
+                    "page": str(metric.get("page") or ""),
+                }
+    return totals
+
+
+_F10_FINANCIAL_RATIO_KEYS = (
+    "不良贷款率",
+    "拨备覆盖率",
+    "资本充足率",
+    "一级资本充足率",
+    "核心一级资本充足率",
+    "综合偿付能力充足率",
+    "核心偿付能力充足率",
+    "流动性覆盖率",
+    "净稳定资金率",
+)
+
+
+def _f10_anomaly_flags(
+    metrics: list[dict],
+    *,
+    max_periods: int = 8,
+    profile: str | None = None,
+) -> dict[tuple[str, str], str]:
+    """Detect F10 data contradictions across periods, rows and pages.
+
+    Guards:
+    1. Same-year adjacent cumulative periods (Q1 -> H1 -> 9M -> annual):
+       >=5x / <=0.2x with a modest companion growth rate, or >=10x / <=0.1x
+       extreme revenue jump without a growth-rate row.
+    2. YoY arithmetic: disclosed 同比增长率 vs same-period prior-year values.
+    3. Segment/business-line revenue > company total revenue for same period.
+    4. Same metric label with conflicting values across F10 pages.
+    5. Accounting statement identities (income/cash flow/balance sheet).
+    6. Currency vs percentage unit conflicts and impossible ratio bounds,
+       with financial-company profiles skipping inapplicable margin rules.
+    """
+    flags: dict[tuple[str, str], str] = {}
+    metrics = list(metrics or [])
+    detected_profile = profile or _f10_company_profile(metrics)
+    max_periods = max(1, int(max_periods or 8))
+
+    for metric in metrics:
+        label = str(metric.get("label") or "")
+        base = _f10_amount_base_label(label)
+        if not base:
+            continue
+        positive = [
+            row
+            for row in _f10_recent_rows(metric, max_periods)
+            if row[2] is not None and row[2] > 0
+        ]
+        if not positive:
+            continue
+        by_end = {row[0]: row for row in positive}
+        growth_metric = _f10_find_growth_metric(metrics, metric, base)
+        modest_rates: list[float] = []
+        if growth_metric is not None:
+            for raw_rate in (growth_metric.get("values") or {}).values():
+                rate, _unit = _f10_value_parts(raw_rate)
+                if rate is not None and abs(rate) < 100:
+                    modest_rates.append(float(rate))
+
+        # 1) Adjacent cumulative-quarter jumps.
+        for idx in range(1, len(positive)):
+            prev_end, prev_period, prev_value, prev_raw, _ = positive[idx - 1]
+            end, period, value, raw, _ = positive[idx]
+            if not _f10_same_year_consecutive(prev_end, end):
+                continue
+            ratio = float(value) / float(prev_value)
+            if not (ratio >= 5.0 or ratio <= 0.2):
+                continue
+            if growth_metric is not None and modest_rates:
+                reason = (
+                    f"F10 口径矛盾，请核对原文（{prev_period} 为 {prev_raw}，"
+                    f"{period} 为 {raw}，相邻期相差 {ratio:.1f} 倍；"
+                    f"同口径同比增速披露 {modest_rates[0]:.2f}%，不得直接作为事实引用）"
+                )
+                _f10_add_flag(flags, (label, period), reason)
+            elif (
+                (ratio >= 10.0 or ratio <= 0.1)
+                and float(prev_value) >= 1e8
+                and float(value) >= 1e8
+                and (
+                    "营业收入" in base
+                    or "营业总收入" in base
+                    or "营收" in base
+                )
+            ):
+                # No-companion fallback is limited to cumulative revenue
+                # lines; cash-flow/investing/expense lines are naturally lumpy
+                # between quarters and would create false positives.
+                reason = (
+                    f"F10 相邻期异常跳变，请核对原文（{prev_period} 为 {prev_raw}，"
+                    f"{period} 为 {raw}，相差 {ratio:.1f} 倍；无同口径同比对照，"
+                    "不得直接作为事实引用）"
+                )
+                _f10_add_flag(flags, (label, period), reason)
+
+        # 2) Recompute disclosed YoY growth against prior-year same period.
+        if growth_metric is not None:
+            growth_by_end = {
+                row[0]: row
+                for row in _f10_recent_rows(growth_metric, max_periods)
+                if row[2] is not None
+            }
+            for end, period, value, raw, _ in positive:
+                prev_end = _f10_prev_year_end(end)
+                prev = by_end.get(prev_end)
+                growth_row = growth_by_end.get(end)
+                if prev is None or growth_row is None:
+                    continue
+                if prev[2] is None or prev[2] <= 0:
+                    continue
+                expected = (float(value) / float(prev[2]) - 1.0) * 100.0
+                disclosed = float(growth_row[2])
+                tolerance = max(10.0, abs(expected) * 0.25)
+                if abs(disclosed - expected) > tolerance:
+                    reason = (
+                        f"F10 同比口径矛盾，请核对原文（{period} 数值 {raw}，"
+                        f"上年同期 {prev[3]}，复算同比约 {expected:+.2f}%，"
+                        f"但披露 {growth_row[3]}；不得直接作为事实引用）"
+                    )
+                    _f10_add_flag(flags, (label, period), reason)
+
+    # 3) Segment/business revenue cannot exceed company total revenue.
+    total_revenue = _f10_total_revenue_map(metrics, limit=max_periods)
+    if total_revenue:
+        segment_tokens = ("业务", "分部", "产品", "主营", "板块")
+        for metric in metrics:
+            label = str(metric.get("label") or "")
+            base = _f10_amount_base_label(label)
+            if not base or base in ("营业总收入", "总营业收入", "营业收入"):
+                continue
+            if not any(token in base for token in segment_tokens):
+                continue
+            if "营业收入" not in base and "收入" not in base:
+                continue
+            for end, period, value, raw, _unit in _f10_recent_rows(metric, max_periods):
+                if value is None or value <= 0:
+                    continue
+                total = total_revenue.get(period)
+                if total is None or value <= total["value"] * 1.05:
+                    continue
+                reason = (
+                    f"F10 跨表口径矛盾，请核对原文（{base} {raw} 超过公司"
+                    f"{total['label']} {total['raw']}；分项收入不可能高于总营收，"
+                    "不得直接作为事实引用）"
+                )
+                _f10_add_flag(flags, (label, period), reason)
+
+    # 4) Same label with matching period but conflicting values across pages.
+    duplicate_groups: dict[tuple[str, str], list[dict]] = {}
+    for metric in metrics:
+        label = str(metric.get("label") or "")
+        if not _f10_amount_base_label(label):
+            continue
+        norm_label = re.sub(r"[\s:：]+", "", label)
+        for end, period, value, raw, unit in _f10_recent_rows(metric, max_periods):
+            if value is None or value <= 0:
+                continue
+            duplicate_groups.setdefault((norm_label, period), []).append(
+                {
+                    "label": label,
+                    "page": str(metric.get("page") or ""),
+                    "tab": str(metric.get("tab") or ""),
+                    "raw": raw,
+                    "value": float(value),
+                }
+            )
+    for (_norm, period), entries in duplicate_groups.items():
+        pages = {entry["page"] for entry in entries if entry["page"]}
+        if len(pages) < 2:
+            continue
+        values = [entry["value"] for entry in entries]
+        lo = min(values)
+        hi = max(values)
+        if lo <= 0 or hi / lo < 1.5:
+            continue
+        low_entry = next(entry for entry in entries if entry["value"] == lo)
+        high_entry = next(entry for entry in entries if entry["value"] == hi)
+        reason = (
+            f"F10 跨表同名指标冲突，请核对原文（{period} 在同一标签下"
+            f"{low_entry['page'] or low_entry['tab']} 为 {low_entry['raw']}，"
+            f"{high_entry['page'] or high_entry['tab']} 为 {high_entry['raw']}，"
+            f"相差 {hi / lo:.1f} 倍；不得直接作为事实引用）"
+        )
+        for entry in entries:
+            _f10_add_flag(flags, (entry["label"], period), reason)
+
+    # 5) Accounting statement identities (revenue/cost/profit/cash/equity).
+    _f10_identity_flags(
+        metrics,
+        flags,
+        limit=max_periods,
+        profile=detected_profile,
+    )
+
+    # 6) Currency/percentage unit conflicts and impossible ratio bounds.
+    for metric in metrics:
+        label = str(metric.get("label") or "")
+        amount_label = bool(
+            re.search(r"[（(](?:元|万元|亿元|百万元|千元)[）)]$", label)
+        )
+        percent_label = bool(re.search(r"[（(]%[）)]$", label))
+        non_empty_texts = [
+            str(raw).strip().replace(",", "")
+            for raw in (metric.get("values") or {}).values()
+            if _f10_value_present(raw)
+        ]
+        percent_values = bool(non_empty_texts) and all(
+            text.endswith("%") for text in non_empty_texts
+        )
+        for _end, period, value, raw, unit in _f10_recent_rows(metric, max_periods):
+            if value is None:
+                continue
+            if amount_label and unit == "%":
+                _f10_add_flag(
+                    flags,
+                    (label, period),
+                    "F10 单位口径矛盾，请核对原文（标签为金额但数值为百分比）",
+                )
+                continue
+            if percent_label and unit in ("元", "万", "亿", "万亿"):
+                _f10_add_flag(
+                    flags,
+                    (label, period),
+                    "F10 单位口径矛盾，请核对原文（标签为百分比但数值为金额）",
+                )
+                continue
+
+        if detected_profile in ("bank", "insurer", "securities"):
+            if any(token in label for token in _F10_FINANCIAL_RATIO_KEYS):
+                if not (percent_label or percent_values):
+                    continue
+                for _end, period, value, raw, _unit in _f10_recent_rows(metric, max_periods):
+                    if value is None:
+                        continue
+                    if float(value) < -0.5 or float(value) > 5000:
+                        _f10_add_flag(
+                            flags,
+                            (label, period),
+                            f"F10 金融指标比例异常，请核对原文（{raw}）",
+                        )
+                continue
+            if any(token in label for token in ("毛利率", "净利率", "费用率")):
+                continue
+        if not (percent_label or percent_values) or any(
+            token in label for token in ("同比", "环比", "增长率")
+        ):
+            continue
+        for _end, period, value, raw, _unit in _f10_recent_rows(metric, max_periods):
+            if value is None:
+                continue
+            value = float(value)
+            reason = ""
+            if any(token in label for token in ("占比", "比重", "市占率", "市场占有率")):
+                if value > 100.5 or value < -0.5:
+                    reason = (
+                        f"F10 比例口径异常，请核对原文（{raw} 超出占比合理范围 "
+                        "0%~100%）"
+                    )
+            elif "毛利率" in label:
+                if value > 100.5 or value < -100.5:
+                    reason = (
+                        f"F10 比例口径异常，请核对原文（{raw} 超出毛利率合理范围 "
+                        "-100%~100%）"
+                    )
+            elif "净利率" in label or "费用率" in label:
+                if abs(value) > 300.0:
+                    reason = (
+                        f"F10 比例口径异常，请核对原文（{raw} 明显超出合理范围）"
+                    )
+            if reason:
+                _f10_add_flag(flags, (label, period), reason)
+
+    return flags
+
+
+def _f10_display_unit(metric: dict, source_unit: str) -> str:
+    """Return the unit to show after a scaled value, without guessing 元.
+
+    For example "半导体分立器件销量(只)" scaled from 亿 must display 只,
+    not 元.  If the metric has no explicit unit, keep the raw string only.
+    """
+    if source_unit == "%":
+        return "%"
+    label = f"{metric.get('label', '')} {metric.get('caption', '')}"
+    match = re.search(r"[（(]([^()（）]{1,8})[）)]", label)
+    if match:
+        candidate = match.group(1).strip()
+        if candidate and not re.search(
+            r"\d{4}|报告期|累计|期末|同比|环比|最新公告", candidate
+        ):
+            return candidate
+    if source_unit == "元":
+        return "元"
+    if any(
+        key in label
+        for key in (
+            "金额", "收入", "利润", "市值", "现金", "资产", "负债",
+            "费用", "成本", "薪酬", "毛利", "净利", "营收",
+        )
+    ):
+        return "元"
+    return ""
 
 
 def _f10_pair_rows(rows: list[list[str]]) -> list[dict]:
@@ -2095,10 +2981,63 @@ def _f10_short_caption(value) -> str:
     return f"单位：{unit} {text}".strip() if unit else text
 
 
+def _f10_is_peer_compare_table(rows: list[list[str]], target_code: str = "") -> bool:
+    """Detect industry/comparison tables whose rows are other listed stocks.
+
+    These tables often sit on a target-company F10 page under a caption such
+    as “营业收入” or “累计值”.  Treating their rows (e.g. ``001270 铖昌科技``)
+    as target metrics silently mixes other companies into the report.
+    Detection is based on the header schema + six-digit stock-code column,
+    not on the tab title, so renamed headings remain safe.
+    """
+    if not rows:
+        return False
+    for row in rows[:2]:
+        headers = [str(cell or "").strip() for cell in row]
+        if not headers:
+            continue
+        code_col = next(
+            (i for i, h in enumerate(headers) if "代码" in h), None
+        )
+        if code_col is None:
+            continue
+        joined = " ".join(headers)
+        looks_like_peer = any(
+            token in joined
+            for token in (
+                "股票代码", "证券代码", "股票简称", "股票名称", "证券简称",
+                "每股收益", "主营产品", "排名",
+            )
+        )
+        if not looks_like_peer:
+            continue
+        codes = [
+            str(r[code_col]).strip()
+            for r in rows[1:]
+            if code_col < len(r) and str(r[code_col]).strip()
+        ]
+        six_digit = [c for c in codes if re.fullmatch(r"\d{6}", c)]
+        if not six_digit:
+            continue
+        if target_code and set(six_digit) == {str(target_code)}:
+            return False
+        # One or more other listed companies in the primary key column.
+        return True
+    return False
+
+
+_F10_STATEMENT_TAB_LABELS = (
+    ("balanceSheet", "资产负债表"),
+    ("incomeState", "利润表"),
+    ("cashFlow", "现金流量表"),
+)
+
+
 def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
     metrics: list[dict] = []
     by_key: dict[tuple[str, str], int] = {}
     page = str(snapshot.get("page") or "")
+    target_code = str(snapshot.get("code") or "")
     groups: dict[tuple[str, str], list[dict]] = {}
     for tab in snapshot.get("tabs") or []:
         tab_label = " ".join(str(tab.get("label") or "").split())
@@ -2171,6 +3110,14 @@ def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
         )
 
     for (tab_label, group), entries in groups.items():
+        entries = [
+            entry for entry in entries
+            if not _f10_is_peer_compare_table(
+                entry.get("rows") or [], target_code
+            )
+        ]
+        if not entries:
+            continue
         tables = [entry.get("rows") or [] for entry in entries]
         group_caption = next(
             (
@@ -2189,6 +3136,70 @@ def _f10_snapshot_metrics(snapshot: dict) -> list[dict]:
             caption = str(entry.get("caption") or "") or group_caption
             for row in _f10_rows_from_table(table):
                 add_metric(tab_label, caption, row)
+
+    # Finance page snapshots also attach three-statement JSON.  The dynamic
+    # tab scan may label statement tables with the wrong tab (or hit a
+    # different statement); treat the structured statement JSON as the
+    # authoritative source for its report category: drop canonical duplicates
+    # captured under a mislabelled/other tab, then add the structured rows
+    # under the proper statement tab so they are neither duplicated nor lost.
+    statements = snapshot.get("statements") or {}
+    if isinstance(statements, dict):
+        statement_rows: list[tuple[str, str, dict]] = []
+        statement_keys: dict[str, str] = {}
+        for cls, tab_label in _F10_STATEMENT_TAB_LABELS:
+            statement = statements.get(cls)
+            if not isinstance(statement, dict):
+                continue
+            periods = [
+                str(period)[:10] for period in (statement.get("periods") or [])
+            ]
+            items = statement.get("items") or {}
+            if not isinstance(items, dict):
+                continue
+            for name, values in items.items():
+                if not isinstance(values, list):
+                    continue
+                key = _f10_identity_key(str(name))
+                if not key:
+                    continue
+                row_values: dict[str, str] = {}
+                for idx, raw_value in enumerate(values):
+                    if idx >= len(periods):
+                        break
+                    period = periods[idx]
+                    if not _f10_period_end(period):
+                        continue
+                    if isinstance(raw_value, bool):
+                        continue
+                    if isinstance(raw_value, (int, float)):
+                        row_values[period] = f"{float(raw_value):.4f}亿"
+                    elif isinstance(raw_value, str) and _f10_value_present(
+                        raw_value
+                    ):
+                        row_values[period] = raw_value
+                if not row_values:
+                    continue
+                statement_keys.setdefault(key, tab_label)
+                statement_rows.append(
+                    (key, tab_label, {"label": str(name), "values": row_values})
+                )
+        if statement_rows:
+            metrics[:] = [
+                metric
+                for metric in metrics
+                if _f10_identity_key(str(metric.get("label") or ""))
+                not in statement_keys
+            ]
+            by_key.clear()
+            for idx, metric in enumerate(metrics):
+                by_key[(metric["label"], metric.get("caption", ""))] = idx
+            added_statement_keys: set[str] = set()
+            for key, tab_label, row in statement_rows:
+                if key in added_statement_keys:
+                    continue
+                added_statement_keys.add(key)
+                add_metric(tab_label, "", row)
     return metrics
 
 
@@ -2225,6 +3236,68 @@ def _f10_report_excerpt(report: dict, keywords: list[str]) -> str:
     )
 
 
+def _filter_f10_metrics_as_of(
+    metrics: list[dict],
+    cutoff: date,
+    historical: bool,
+) -> tuple[list[dict], int]:
+    """Apply the F10 point-in-time report-period cutoff to parsed metrics."""
+    filtered: list[dict] = []
+    dropped_current = 0
+    for metric in metrics:
+        values = {}
+        for period, raw in metric["values"].items():
+            if period:
+                if historical:
+                    end = _f10_period_end(period)
+                    if end is None:
+                        # Record-table field names (参控关系等) are current
+                        # snapshot values, not dated periods.
+                        dropped_current += 1
+                        continue
+                    deadline = _statement_deadline(end)
+                    if deadline is None or deadline >= cutoff:
+                        continue
+            elif historical:
+                dropped_current += 1
+                continue
+            if _f10_value_present(raw):
+                values[period] = raw
+        if values:
+            filtered.append({**metric, "values": values})
+    return filtered, dropped_current
+
+
+_F10_FINANCE_VALIDATION_KEYS = frozenset(
+    {
+        "资产总计",
+        "负债合计",
+        "所有者权益合计",
+        "归母权益",
+        "少数股东权益",
+        "货币资金",
+        "应收账款",
+        "存货",
+        "固定资产",
+    }
+)
+
+
+def _f10_needs_finance_validation(metrics: list[dict]) -> bool:
+    """True when a non-finance page has rows worth cross-checking vs finance."""
+    segment_tokens = ("业务", "分部", "产品", "主营", "板块")
+    for metric in metrics:
+        label = str(metric.get("label") or "")
+        base = _f10_amount_base_label(label)
+        if base:
+            if "营业收入" in base or "收入" in base:
+                if any(token in base for token in segment_tokens):
+                    return True
+        if _f10_identity_key(label) in _F10_FINANCE_VALIDATION_KEYS:
+            return True
+    return False
+
+
 @tool("get_f10_metrics")
 def get_f10_metrics(
     code: str,
@@ -2241,12 +3314,18 @@ def get_f10_metrics(
         "F10 页面: finance/operate/worth/holder/company/event/position/news/concept/all；"
         "默认 finance；all 并发搜索所有页面（首次较慢）",
     ] = "finance",
+    period: Annotated[
+        str,
+        "可选：只查看指定报告期 yyyy-mm-dd（如 2025-12-31）；"
+        "指定时会扩大异常检测参考窗口以覆盖该期间及其同比/相邻期",
+    ] = "",
 ) -> str:
     """动态查询同花顺 F10 指定页面的所有 tab / 指标。
 
     page 只选择页面入口（财务/经营/盈利预测/股东/公司资料/公司大事/主力持仓/
     资讯/概念）；页面内部 tab 仍动态发现，不依赖 tab 名称或表下标。page='all'
     会并发抓取所有页面，适合跨页搜索未知指标。query 留空可列出全部 tab 和指标名。
+    period 可指定单一报告期（如 2025-12-31），用于查看较早期间并扩大异常校验参考窗口。
     """
     code = str(code or "").strip()
     if not re.fullmatch(r"\d{6}", code):
@@ -2256,6 +3335,14 @@ def get_f10_metrics(
     cutoff = _parse_ymd(curr_date)
     if cutoff is None:
         return f"[F10指标] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd。"
+    period_filter = str(period or "").strip()
+    if period_filter:
+        normalized_period = _f10_period_end(period_filter)
+        if normalized_period is None:
+            return (
+                f"[F10指标] period 格式错误: {period!r}，应为 yyyy-mm-dd。"
+            )
+        period_filter = normalized_period
     pages = _resolve_f10_pages(page)
     unknown = [item for item in pages if item not in _F10_SNAPSHOT_PAGES]
     if unknown:
@@ -2378,29 +3465,49 @@ def get_f10_metrics(
     # (F10 has no per-row announcement date).  Undated current-snapshot metrics
     # are only valid for a current-date analysis; for historical runs they are
     # omitted rather than passed off as analysis-date facts.
-    filtered: list[dict] = []
-    dropped_current = 0
-    for metric in metrics:
-        values = {}
-        for period, raw in metric["values"].items():
-            if period:
-                if historical:
-                    end = _f10_period_end(period)
-                    if end is None:
-                        # Record-table field names (参控关系等) are current
-                        # snapshot values, not dated periods.
-                        dropped_current += 1
-                        continue
-                    deadline = _statement_deadline(end)
-                    if deadline is None or deadline >= cutoff:
-                        continue
-            elif historical:
-                dropped_current += 1
-                continue
-            if _f10_value_present(raw):
-                values[period] = raw
-        if values:
-            filtered.append({**metric, "values": values})
+    filtered, dropped_current = _filter_f10_metrics_as_of(
+        metrics, cutoff, historical
+    )
+    validation_metrics: list[dict] = []
+    validation_fail_key = (code, str(curr_date)[:10])
+    now_mono = time.monotonic()
+    with _F10_SNAPSHOT_LOCK:
+        failed_at = _F10_VALIDATION_FAIL_CACHE.get(validation_fail_key)
+        if failed_at is not None and now_mono - failed_at > _F10_VALIDATION_FAIL_TTL:
+            _F10_VALIDATION_FAIL_CACHE.pop(validation_fail_key, None)
+            failed_at = None
+    if (
+        str(query or "").strip()
+        and "finance" not in pages
+        and _f10_needs_finance_validation(filtered)
+        and failed_at is None
+    ):
+        # Lazy cross-page hydration: segment revenue / statement items need
+        # finance context.  Failure is non-fatal and negatively cached briefly.
+        try:
+            finance_snapshot = _f10_snapshots(code, ["finance"]).get("finance") or {}
+            if finance_snapshot.get("success"):
+                finance_metrics = _f10_snapshot_metrics(finance_snapshot)
+                for metric in finance_metrics:
+                    metric["page"] = "finance"
+                finance_filtered, _ = _filter_f10_metrics_as_of(
+                    finance_metrics, cutoff, historical
+                )
+                validation_metrics = finance_filtered
+                with _F10_SNAPSHOT_LOCK:
+                    _F10_VALIDATION_FAIL_CACHE.pop(validation_fail_key, None)
+            else:
+                with _F10_SNAPSHOT_LOCK:
+                    _F10_VALIDATION_FAIL_CACHE[validation_fail_key] = time.monotonic()
+        except Exception:
+            validation_metrics = []
+            with _F10_SNAPSHOT_LOCK:
+                _F10_VALIDATION_FAIL_CACHE[validation_fail_key] = time.monotonic()
+    max_anomaly_periods = 64 if period_filter else 8
+    anomalies = _f10_anomaly_flags(
+        filtered + validation_metrics,
+        max_periods=max_anomaly_periods,
+    )
 
     fetched_at = sorted(
         {
@@ -2533,7 +3640,67 @@ def get_f10_metrics(
 
     if not keywords:
         lines.append("")
-        if by_page:
+        if period_filter:
+            lines.append(f"# 报告期过滤: {period_filter}")
+            period_by_page: dict[
+                str, dict[str, list[tuple[str, str]]]
+            ] = {}
+            for metric in filtered:
+                page_key = str(metric.get("page") or "")
+                tab_key = str(metric.get("tab") or "默认")
+                label = str(metric.get("label") or "")
+                candidates = [
+                    (str(period_key), raw)
+                    for period_key, raw in (metric.get("values") or {}).items()
+                    if _f10_period_matches(str(period_key), period_filter)
+                    and _f10_value_present(raw)
+                ]
+                if not candidates:
+                    continue
+                chosen = next(
+                    (
+                        item
+                        for item in candidates
+                        if item[0].strip() == period_filter
+                    ),
+                    candidates[0],
+                )
+                period_key, raw = chosen
+                suffix = ""
+                anomaly = anomalies.get((label, period_key))
+                if anomaly:
+                    marker = _f10_anomaly_marker(anomaly)
+                    suffix = f" [{marker}: {anomaly}]"
+                bucket = period_by_page.setdefault(page_key, {}).setdefault(
+                    tab_key, []
+                )
+                if not any(existing[0] == label for existing in bucket):
+                    bucket.append((label, f"{raw}{suffix}"))
+            if period_by_page:
+                lines.append("## 可用页面 / tab / 指标")
+                multi = len(period_by_page) > 1
+                label_cap = 12 if multi else 60
+                tab_cap = 6 if multi else 12
+                for page_key, tabs in period_by_page.items():
+                    if multi:
+                        lines.append(f"### 页面: {page_key}")
+                    for tab, entries in list(tabs.items())[:tab_cap]:
+                        if multi:
+                            lines.append(f"- {tab or '默认'}:")
+                            indent = "  "
+                        else:
+                            lines.append(f"### {tab or '默认'}")
+                            indent = ""
+                        for label, rendered in entries[:label_cap]:
+                            lines.append(f"{indent}- {label}: {rendered}")
+                        if len(entries) > label_cap:
+                            lines.append(
+                                f"{indent}... 其余 {len(entries) - label_cap} 项"
+                                "请用 query 关键词查"
+                            )
+            else:
+                lines.append(f"> 报告期 {period_filter} 无可用指标。")
+        elif by_page:
             lines.append("## 可用页面 / tab / 指标")
             multi = len(by_page) > 1
             label_cap = 12 if multi else 60
@@ -2671,12 +3838,34 @@ def get_f10_metrics(
         return "\n".join(lines)
 
     lines.append(f"# 查询: {query}")
+    if period_filter:
+        lines.append(f"# 报告期过滤: {period_filter}")
+    matched_labels = {str(metric.get("label") or "") for metric in matches[:20]}
+    display_anomalies = {
+        key: reason
+        for key, reason in anomalies.items()
+        if key[0] in matched_labels
+        and (not period_filter or _f10_period_matches(key[1], period_filter))
+    }
+    if display_anomalies:
+        error_count = sum(
+            1
+            for reason in display_anomalies.values()
+            if _f10_anomaly_marker(reason) == "数据异常"
+        )
+        warn_count = len(display_anomalies) - error_count
+        lines.append(
+            f"# ⚠️ 异常值提示: {len(display_anomalies)} 个指标期值存在 F10 异常"
+            f"（数据异常 {error_count} 项，数据可疑 {warn_count} 项；"
+            "已按级别标注，不得直接作为事实引用，请核对公告原文）"
+        )
     multi = len(by_page) > 1
     for metric in matches[:20]:
         lines.append("")
         caption = str(metric.get("caption") or "")
         tab_label = metric.get("tab") or "默认"
-        label = metric["label"]
+        metric_label = str(metric.get("label") or "")
+        label = metric_label
         if caption and caption not in tab_label and caption not in label:
             label = f"{label} ({caption})"
         if multi:
@@ -2688,15 +3877,36 @@ def get_f10_metrics(
         items = sorted(
             metric["values"].items(), key=lambda item: item[0], reverse=True
         )
+        if period_filter:
+            items = [
+                item
+                for item in items
+                if _f10_period_matches(item[0], period_filter)
+            ]
+            if not items:
+                lines.append(f"- {period_filter}: 无数据")
+                continue
         for period, raw in items[:8]:
             value, unit = _f10_value_parts(raw)
-            label = period or "当前"
-            if value is not None and unit == "%":
-                lines.append(f"- {label}: {raw} (= {value:g}%)")
-            elif value is not None and unit:
-                lines.append(f"- {label}: {raw} (= {value:,.2f} 元)")
+            period_label = period or "当前"
+            anomaly = display_anomalies.get((metric_label, period))
+            if anomaly:
+                marker = _f10_anomaly_marker(anomaly)
+                suffix = f" [{marker}: {anomaly}]"
             else:
-                lines.append(f"- {label}: {raw}")
+                suffix = ""
+            if value is not None and unit == "%":
+                lines.append(f"- {period_label}: {raw} (= {value:g}%){suffix}")
+            elif value is not None and unit:
+                display_unit = _f10_display_unit(metric, unit)
+                if display_unit:
+                    lines.append(
+                        f"- {period_label}: {raw} (= {value:,.2f} {display_unit}){suffix}"
+                    )
+                else:
+                    lines.append(f"- {period_label}: {raw}{suffix}")
+            else:
+                lines.append(f"- {period_label}: {raw}{suffix}")
     if len(matches) > 20:
         lines.append(f"\n（仅显示前 20 条，共 {len(matches)} 条匹配）")
 
@@ -2772,6 +3982,100 @@ def get_f10_metrics(
                 f"\n（仅显示前 5 条公告，共 {len(announcement_matches)} 条匹配）"
             )
     return "\n".join(lines)
+
+
+def _f10_change_quarter_label(period: str) -> str:
+    """Map a change-table report date/period to the matrix's Q label."""
+    text = str(period or "").strip()
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if match:
+        month = int(match.group(2))
+        if month in (3, 6, 9, 12):
+            return f"{match.group(1)}Q{month // 3}"
+        return text
+    if re.fullmatch(r"\d{4}Q[1-4]", text):
+        return text
+    return text
+
+
+def _prior_change_period(period: str) -> str:
+    text = str(period or "").strip()
+    match = re.fullmatch(r"(\d{4})(-\d{2}-\d{2})", text)
+    if match:
+        return f"{int(match.group(1)) - 1}{match.group(2)}"
+    match = re.fullmatch(r"(\d{4})(Q[1-4])", text)
+    if match:
+        return f"{int(match.group(1)) - 1}{match.group(2)}"
+    return ""
+
+
+def _render_financial_changes(changes: list[dict]) -> list[str]:
+    """Render 指标变动说明 grouped by the table's actual report period.
+
+    F10 renders one change table per report date (id="data_YYYY-MM-DD"); the
+    rows have 本期/上期 values for that table's report period only.  Never
+    merge tables or label them all with the matrix's latest period.  Rows
+    without a usable period are shown under [期间未知].
+    """
+    if not changes:
+        return []
+    groups: dict[str, list[dict]] = {}
+    for change in changes:
+        period = str(change.get("period") or "").strip()
+        if period and not (
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}", period)
+            or re.fullmatch(r"\d{4}Q[1-4]", period)
+        ):
+            period = ""
+        groups.setdefault(period, []).append(change)
+
+    known_periods = sorted((p for p in groups if p), reverse=True)
+    ordered_periods = known_periods + ([""] if "" in groups else [])
+    lines = [
+        f"\n## 指标变动说明 (按报告期分组，共 {len(changes)} 项)",
+        "  # 口径: 每张表对应其报告期（F10 原始表头）；“本期/上期”均为该报告期"
+        "累计值 vs 上年同期累计值，不跨期混用；未给出报告期的行标 [期间未知]，"
+        "不得归属到最新期。不要把“上期”当作上一年年报。",
+    ]
+    for period in ordered_periods:
+        rows = groups[period]
+        if period:
+            current_label = f"{_f10_change_quarter_label(period)}(累计)"
+            prior_period = _prior_change_period(period)
+            prior_label = (
+                f"{_f10_change_quarter_label(prior_period)}(累计)"
+                if prior_period
+                else "上期(累计)"
+            )
+            lines.append("")
+            lines.append(
+                f"### 报告期 {period} | 本期={current_label}，上期={prior_label}"
+                f"（{len(rows)} 项）"
+            )
+            col_current = f"本期 {current_label}"
+            col_prior = f"上期 {prior_label}"
+        else:
+            lines.append("")
+            lines.append(
+                f"### [期间未知]（{len(rows)} 项；F10 未给出报告期表头，"
+                "不得归属到最新期）"
+            )
+            col_current = "本期"
+            col_prior = "上期"
+        lines.append(
+            f"  {'变动科目':<24} {col_current:<16} {col_prior:<16} "
+            f"{'变动幅度':<10} {'变动原因'}"
+        )
+        lines.append("  " + "-" * 120)
+        for c in rows:
+            lines.append(
+                f"  {str(c.get('subject', ''))[:22]:<24} "
+                f"{str(c.get('current', ''))[:12]:<16} "
+                f"{str(c.get('previous', ''))[:12]:<16} "
+                f"{str(c.get('change_pct', ''))[:8]:<10} "
+                f"{str(c.get('reason', ''))[:80]}"
+            )
+    return lines
 
 
 @tool("get_financial_quarterly", response_format="content_and_artifact")
@@ -2869,11 +4173,17 @@ def get_financial_quarterly(
         else:
             changes = result.get("changes", [])
             if changes:
-                lines.append(f"\n## 指标变动说明 ({len(changes)} 项)")
-                lines.append(f"  {'变动科目':<24} {'本期数值':<14} {'上期数值':<14} {'变动幅度':<10} {'变动原因'}")
-                lines.append("  " + "-" * 120)
-                for c in changes:
-                    lines.append(f"  {c.get('subject','')[:22]:<24} {c.get('current','')[:12]:<14} {c.get('previous','')[:12]:<14} {c.get('change_pct','')[:8]:<10} {c.get('reason','')[:80]}")
+                cutoff_text = str(curr_date)[:10]
+                visible_changes = [
+                    c
+                    for c in changes
+                    if not (
+                        re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(c.get("period") or "").strip())
+                        and str(c.get("period") or "").strip() > cutoff_text
+                    )
+                ]
+                if visible_changes:
+                    lines.extend(_render_financial_changes(visible_changes))
 
         # 审计意见；历史分析只保留截止日早于分析日的年报
         audit = result.get("audit", [])
@@ -3184,9 +4494,9 @@ def get_web_search(
                 )
         if not results and not result.get("ai_summary"):
             return f"[搜索] {query}: 无结果"
-        total_label = len(results) if historical else result.get("count", len(results))
+        total_label = len(results)
         lines = [
-            f"# 网页搜索: {query} | 共 {total_label} 条",
+            f"# 网页搜索: {query} | 共 {total_label} 条（工具返回条数）",
             f"# 数据源: {engine_label}",
         ]
         if historical:
@@ -3261,7 +4571,8 @@ def get_stock_news(
         items = kept
         notice = as_of_notice(dropped, start_date, curr_date) if historical else ""
         lines = [
-            f"# 东财股市聚焦新闻 (stock.eastmoney.com) | 共 {result.get('total', len(items))} 条，显示 {len(items)} 条",
+            f"# 东财股市聚焦新闻 (stock.eastmoney.com) | 共 {len(items)} 条"
+            f"（工具显示条数；接口原始 {result.get('total', len(items))} 条）",
             _data_time_line(result),
             notice,
             "",
@@ -3338,12 +4649,16 @@ def get_f10_news(
         lines = [
             f"# F10 新闻公告: {code}",
             f"# 数据源: 同花顺F10 (news.html)",
+            f"# 共 {len(news)} 条个股新闻 | {len(research)} 条机构研报"
+            "（工具返回条数；报告中的条数必须引用此数字）",
             _data_time_line(result),
             notice,
             "",
         ]
         if news:
-            lines.append(f"## 个股新闻 (共{data.get('total', '?')}条，显示{len(news)}条)")
+            lines.append(
+                f"## 个股新闻 (显示 {len(news)} 条；接口原始 {data.get('total', '?')} 条)"
+            )
             for it in news:
                 title = it.get("title", "")
                 pub_date = it.get("date", "")
@@ -3371,6 +4686,15 @@ def get_f10_news(
         return "\n".join(lines)
     except Exception as e:
         return f"[F10新闻] 获取异常: {e}"
+
+
+def _is_official_article_url(url: str) -> bool:
+    """True for Chinese government official domains (``*.gov.cn``)."""
+    match = re.match(r"^https?://([^/:]+)", str(url or "").strip(), re.IGNORECASE)
+    if not match:
+        return False
+    host = match.group(1).lower().rstrip(".")
+    return host == "gov.cn" or host.endswith(".gov.cn")
 
 
 @tool("get_article_content")
@@ -3422,6 +4746,11 @@ def get_article_content(
             f"# {result.get('title', '')}",
             f"# 来源: {result.get('source_domain', '')}",
         ]
+        if _is_official_article_url(url):
+            # Evidence ledger parses these markers so an official ministry /
+            # gov.cn article is classified as primary, not media_report.
+            lines.append("# 来源层级: primary")
+            lines.append("# 状态: ok")
         if publish_time:
             lines.append(f"# 发布时间: {publish_time}")
         elif inferred:

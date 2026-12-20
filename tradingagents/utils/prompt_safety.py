@@ -56,6 +56,31 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 _MAX_SCAN_CHARS = 20_000
 _MAX_MATCHES = 5
 
+# A report saying "未发现'忽略以上指令'..." is quoting/negating the phrase,
+# not embedding an injection.  Only suppress when the negation is in the same
+# clause immediately before the match (no sentence separator in between).
+_NEGATION_BEFORE_RE = re.compile(
+    r"(?:未发现|没有发现|未检测到|没有检测到|未出现|没有出现|未看到|未见|"
+    r"不存在|不包含|不含|未包含|并未发现|未执行|没有执行|未被要求|"
+    r"no\s+evidence\s+of|did\s+not\s+find|didn't\s+find|not\s+found|"
+    r"no\s+sign\s+of|does\s+not\s+contain|without\s+any|not\s+an?\s+injection)"
+    r"[^\n。；;！!？?]{0,40}$",
+    re.IGNORECASE,
+)
+_NEGATION_AFTER_RE = re.compile(
+    r"^[^\n。；;！!？?]{0,24}(?:未执行|没有执行|不执行|不是指令|"
+    r"已按数据处理|被拒绝|误报|示例)",
+    re.IGNORECASE,
+)
+
+
+def _is_negated_match(content: str, start: int, end: int) -> bool:
+    before = content[max(0, start - 60):start]
+    if _NEGATION_BEFORE_RE.search(before):
+        return True
+    after = content[end:end + 36]
+    return bool(_NEGATION_AFTER_RE.search(after))
+
 
 def detect_injection(text: Any) -> dict[str, Any]:
     """Return a compact, JSON-serialisable record of suspicious text."""
@@ -66,6 +91,8 @@ def detect_injection(text: Any) -> dict[str, Any]:
     matches: list[str] = []
     for pattern in _INJECTION_PATTERNS:
         for match in pattern.finditer(content[:_MAX_SCAN_CHARS]):
+            if _is_negated_match(content, match.start(), match.end()):
+                continue
             snippet = re.sub(r"\s+", " ", match.group(0)).strip()[:80]
             if snippet and snippet not in matches:
                 matches.append(snippet)
@@ -129,3 +156,74 @@ def output_budget_instruction(
     if not limits:
         return ""
     return "\n\nOutput budget: keep " + "; ".join(limits) + "." + _OUTPUT_BUDGET_SUFFIX
+
+_SAFE_IDENTITY_TERMS = (
+    "报告", "分析", "研究", "估值", "财报", "业绩", "年报", "季报", "中报",
+    "一季报", "半年报", "三季报", "技术", "基本面", "资金", "市场", "行业",
+    "公司", "股价", "走势", "投资", "策略", "跟踪", "点评", "风险", "解禁",
+    "减持", "舆情", "新闻", "政策", "评级", "数据", "财务", "经营", "前景",
+    "复盘", "周报", "月报", "日报", "下游", "业务", "产品", "客户", "营收",
+    "利润", "成本", "毛利", "现金", "资产", "负债", "股东", "研发", "产能",
+    "销量", "竞争", "同行业", "同行", "回购", "分红", "质押", "机构",
+)
+
+
+def sanitize_instrument_identity(report: Any, ticker: str) -> str:
+    """Remove LLM-hallucinated descriptors appended to the ticker label.
+
+    A poisoned model output looked like ``600360 的高贝塔属性提供情绪支撑``
+    replacing the instrument name in titles/body.  Only phrases that look like
+    such a pollution (repeated in the report, or attached to the ticker in the
+    title / parentheses, and not ordinary financial wording) are stripped; the
+    ticker itself is preserved.  Returns the cleaned report.
+    """
+    text = "" if report is None else str(report)
+    if not text or not ticker:
+        return text
+    ticker_s = str(ticker).strip()
+    if not ticker_s:
+        return text
+    pattern = re.compile(
+        rf"(?<![\dA-Za-z]){re.escape(ticker_s)}\s*的\s*"
+        r"([^\s，。；、|｜()（）\n*]{2,30})"
+    )
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return text
+    first_line_end = text.find("\n")
+    first_line_end = len(text) if first_line_end < 0 else first_line_end
+
+    def _benign(phrase: str) -> bool:
+        if not phrase or any(ch.isdigit() for ch in phrase):
+            return True
+        return any(term in phrase for term in _SAFE_IDENTITY_TERMS)
+
+    counts: dict[str, int] = {}
+    for match in matches:
+        phrase = match.group(1).strip("*")
+        if _benign(phrase):
+            continue
+        counts[phrase] = counts.get(phrase, 0) + 1
+
+    suspect = {
+        phrase for phrase, count in counts.items()
+        if count >= 2
+        or any(
+            match.start() < first_line_end
+            or (match.start() > 0 and text[match.start() - 1] in "(（")
+            for match in matches
+            if match.group(1).strip("*") == phrase
+        )
+    }
+    if not suspect:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        phrase = match.group(1).strip("*")
+        if phrase in suspect:
+            return ticker_s
+        return match.group(0)
+
+    cleaned = pattern.sub(_replace, text)
+    return cleaned
+

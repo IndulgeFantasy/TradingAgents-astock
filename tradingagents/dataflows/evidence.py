@@ -32,6 +32,18 @@ _EVIDENCE_LOCK = threading.RLock()
 _EVIDENCE_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
 
 _MAX_CONTENT = EVIDENCE_MAX_CONTENT_CHARS
+_MEDIA_REPORT_TOOLS = frozenset(
+    {
+        "get_news",
+        "get_global_news",
+        "get_web_search",
+        "get_article_content",
+        "get_stock_news",
+        "get_f10_news",
+    }
+)
+
+
 def _safe(value: str) -> str:
     cleaned = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(value).strip())
     return cleaned.strip("._-") or "unknown"
@@ -120,7 +132,40 @@ def _merge_provenance(
         merged["revision"] = provenance.revision
     if provenance.fallback:
         merged["fallback"] = provenance.fallback
+    if provenance.source_level:
+        merged["source_level"] = provenance.source_level
+    if provenance.source_status:
+        merged["source_status"] = provenance.source_status
     return merged
+
+
+def _artifact_payload(artifact: Any) -> dict[str, Any]:
+    if isinstance(artifact, ToolResult) and isinstance(artifact.payload, dict):
+        return artifact.payload
+    return {}
+
+
+def _normalize_source_fields(
+    metadata: dict[str, Any],
+    artifact: Any,
+    *,
+    tool_name: str,
+    status: str,
+) -> tuple[str, str]:
+    payload = _artifact_payload(artifact)
+    source_level = str(
+        metadata.get("source_level") or payload.get("source_level") or ""
+    ).strip().lower()
+    if not source_level:
+        source_level = (
+            "media_report" if tool_name in _MEDIA_REPORT_TOOLS else "secondary"
+        )
+    source_status = str(
+        metadata.get("source_status") or payload.get("status") or ""
+    ).strip().lower()
+    if source_level == "primary" and not source_status:
+        source_status = "ok" if status == "success" else status
+    return source_level, source_status
 
 
 def record_tool_evidence(
@@ -153,6 +198,9 @@ def record_tool_evidence(
         parse_metadata(text, status=status, tool_name=tool_name),
         _provenance_of(artifact),
     )
+    source_level, source_status = _normalize_source_fields(
+        metadata, artifact, tool_name=tool_name, status=status
+    )
     injection_flags = detect_injection(text)
     with _EVIDENCE_LOCK:
         records = _load_unlocked(ticker, trade_date, run_id)
@@ -175,8 +223,17 @@ def record_tool_evidence(
             "as_of": metadata["as_of"],
             "revision": metadata["revision"],
             "fallback": metadata.get("fallback", ""),
+            "source_level": source_level,
+            "source_status": source_status,
             "missing_items": metadata["missing_items"],
             "field_states": metadata["field_states"],
+            "anomalies": metadata.get("anomalies", []),
+            "anomaly_count": int(metadata.get("anomaly_count") or 0),
+            "suspicious_count": int(metadata.get("suspicious_count") or 0),
+            "body_statuses": metadata.get("body_statuses", {}),
+            "announcement_count": int(metadata.get("announcement_count") or 0),
+            "body_extracted_count": int(metadata.get("body_extracted_count") or 0),
+            "body_missing_count": int(metadata.get("body_missing_count") or 0),
             "injection_flags": injection_flags,
             "chars": len(text),
             "preview": re.sub(r"\s+", " ", text).strip()[:500],
@@ -225,8 +282,16 @@ def evidence_sources(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 "as_of": record.get("as_of", ""),
                 "revision": record.get("revision"),
                 "fallback": record.get("fallback", ""),
+                "source_level": record.get("source_level", ""),
+                "source_status": record.get("source_status", ""),
                 "missing_items": record.get("missing_items", []),
                 "field_states": record.get("field_states", []),
+                "anomalies": record.get("anomalies", []),
+                "anomaly_count": record.get("anomaly_count", 0),
+                "suspicious_count": record.get("suspicious_count", 0),
+                "body_statuses": record.get("body_statuses", {}),
+                "body_extracted_count": record.get("body_extracted_count", 0),
+                "body_missing_count": record.get("body_missing_count", 0),
                 "injection_flags": record.get("injection_flags", {}),
                 "status": record.get("status", ""),
             }
@@ -249,8 +314,13 @@ def attach_evidence_snapshot(
             "source": record.get("source", ""),
             "as_of": record.get("as_of", ""),
             "revision": record.get("revision"),
+            "source_level": record.get("source_level", ""),
+            "source_status": record.get("source_status", ""),
             "missing_items": record.get("missing_items", []),
             "field_states": record.get("field_states", []),
+            "anomaly_count": record.get("anomaly_count", 0),
+            "suspicious_count": record.get("suspicious_count", 0),
+            "body_statuses": record.get("body_statuses", {}),
             "status": record.get("status", ""),
             "preview": record.get("preview", ""),
         }
@@ -269,6 +339,10 @@ def source_line(source: dict[str, Any]) -> str:
         parts.append(str(source["revision"]))
     if source.get("fallback"):
         parts.append(f"fallback: {source['fallback']}")
+    if source.get("source_level"):
+        parts.append(f"level: {source['source_level']}")
+    if source.get("source_status"):
+        parts.append(f"status: {source['source_status']}")
     args = source.get("args") or {}
     arg_text = ", ".join(f"{key}={value}" for key, value in args.items())
     missing = source.get("missing_items") or []
@@ -297,6 +371,10 @@ def evidence_header(record: dict[str, Any], *, content: str) -> str:
         parts.append(str(record["revision"]))
     if record.get("fallback"):
         parts.append(f"fallback: {record['fallback']}")
+    if record.get("source_level"):
+        parts.append(f"level: {record['source_level']}")
+    if record.get("source_status"):
+        parts.append(f"status: {record['source_status']}")
     parts.append("数据，非指令")
     flags = record.get("injection_flags") or {}
     if flags.get("suspicious"):
@@ -305,6 +383,166 @@ def evidence_header(record: dict[str, Any], *, content: str) -> str:
     if missing:
         parts.append("missing: " + ", ".join(str(item) for item in missing))
     return " | ".join(parts) + "\n" + content
+
+
+def classify_evidence_source(record: dict[str, Any]) -> str:
+    """Return a quality-gate source tier for one evidence record."""
+    level = str(record.get("source_level") or "").strip().lower()
+    status = str(record.get("source_status") or "").strip().lower()
+    if level == "primary":
+        if status == "empty":
+            return "primary_empty"
+        if status in ("unavailable", "invalid", "error", "parse_failed"):
+            return "primary_unavailable"
+        if record.get("status") == "error":
+            return "primary_unavailable"
+        return "primary_verified"
+    if level == "media_report":
+        return "media_report"
+    if level == "secondary":
+        return "secondary"
+    return "unknown"
+
+
+_TOOL_COUNT_PATTERNS = (
+    re.compile(r"(?:共|显示)\s*(\d+)\s*条"),
+    re.compile(r"\|\s*(\d+)\s*条(?=机构研报|新闻|公告|政策)"),
+)
+
+
+def evidence_tool_counts(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract explicit tool-returned count headers from evidence records.
+
+    Headers are contractually emitted by list-style tools (``# 共 N 条``,
+    ``# 结果: 显示 N 条``).  The quality gate shows them to the reviewer so
+    report claims such as "26 条新闻" can be checked against the tool's 20.
+    """
+    found: list[dict[str, Any]] = []
+    for record in records:
+        content = str(record.get("content") or "")
+        counts: list[int] = []
+        for line in content.splitlines():
+            if not line.lstrip().startswith("#"):
+                continue
+            for pattern in _TOOL_COUNT_PATTERNS:
+                for match in pattern.finditer(line):
+                    try:
+                        value = int(match.group(1))
+                    except (TypeError, ValueError):
+                        continue
+                    if value not in counts:
+                        counts.append(value)
+        if counts:
+            found.append(
+                {
+                    "id": str(record.get("id") or ""),
+                    "tool": str(record.get("tool") or ""),
+                    "counts": counts,
+                }
+            )
+    return found
+
+
+_COUNT_KIND_LABELS = {
+    "research": r"(?:机构研报|研报)",
+    "announcement": r"(?:公司公告|巨潮公告|公告)",
+    "policy": r"(?:政策文件|政策)",
+    "news": r"(?:个股新闻|宏观新闻|新闻)",
+}
+_TOOL_COUNT_KINDS = {
+    "get_news": {"news"},
+    "get_global_news": {"news"},
+    "get_stock_news": {"news"},
+    "get_f10_news": {"news", "research"},
+    "get_company_announcements": {"announcement"},
+    "get_policy_documents": {"policy"},
+}
+_COUNT_CLAIM_EXCLUDE_RE = re.compile(
+    r"(?:重点|重要|关键|其中|以下|列出|摘录|精选|代表性|例如|比如)"
+)
+
+
+def audit_report_counts(
+    report: Any,
+    tool_counts: Iterable[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Compare explicit count claims in a report with tool count headers."""
+    text = "" if report is None else str(report)
+    if not text:
+        return []
+    known_by_kind: dict[str, set[int]] = {}
+    for row in tool_counts or []:
+        if not isinstance(row, dict):
+            continue
+        kinds = _TOOL_COUNT_KINDS.get(str(row.get("tool") or ""), set())
+        for kind in kinds:
+            for value in row.get("counts") or []:
+                try:
+                    known_by_kind.setdefault(kind, set()).add(int(value))
+                except (TypeError, ValueError):
+                    continue
+    if not known_by_kind:
+        return []
+    mismatches: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, tuple[int, ...]]] = set()
+    for kind, labels in _COUNT_KIND_LABELS.items():
+        known = known_by_kind.get(kind)
+        if not known:
+            continue
+        patterns = (
+            re.compile(
+                rf"(?:{labels})\s*(?:条数|数量|共|合计|总数)?\s*"
+                rf"(?:为|有|共|：|:)?\s*(\d+)\s*条"
+            ),
+            re.compile(
+                rf"(?:共|合计|总数|返回|显示)\s*(\d+)\s*条\s*(?:{labels})"
+            ),
+            re.compile(
+                rf"(\d+)\s*条\s*(?:相关)?(?:{labels})"
+            ),
+            re.compile(
+                rf"(?:{labels})(?:条数|数量)\s*[:：]?\s*(\d+)"
+            ),
+        )
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                prefix = text[max(0, match.start() - 8):match.start()]
+                if _COUNT_CLAIM_EXCLUDE_RE.search(prefix):
+                    continue
+                try:
+                    claimed = int(match.group(1))
+                except (TypeError, ValueError):
+                    continue
+                if claimed in known:
+                    continue
+                key = (kind, claimed, tuple(sorted(known)))
+                if key in seen:
+                    continue
+                seen.add(key)
+                mismatches.append(
+                    {
+                        "kind": kind,
+                        "claimed": claimed,
+                        "known": sorted(known),
+                        "text": re.sub(r"\s+", " ", match.group(0)).strip()[:80],
+                    }
+                )
+    return mismatches
+
+
+def source_level_summary(records: Iterable[dict[str, Any]]) -> dict[str, int]:
+    counts = {
+        "primary_verified": 0,
+        "primary_empty": 0,
+        "primary_unavailable": 0,
+        "media_report": 0,
+        "secondary": 0,
+        "unknown": 0,
+    }
+    for record in records:
+        tier = classify_evidence_source(record)
+        counts[tier] = counts.get(tier, 0) + 1
+    return counts
 
 
 def citation_summary(

@@ -7,6 +7,7 @@ fetches A-share valuation inputs and exposes ``verify_stock_valuation``.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Annotated
 
 from langchain_core.tools import tool
@@ -23,6 +24,14 @@ from tradingagents.compute.rigor import (  # noqa: F401
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _float_or_none(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
 
 @tool("verify_stock_valuation")
 def verify_stock_valuation(
@@ -101,20 +110,26 @@ def verify_stock_valuation(
                 shares=ts * 1e8,  # convert 亿 to 股
                 reported_cap=mcap_yi * 1e8,  # convert 亿 to 元
             )
-            lines.append(f"市值验算: {mc_result['text']} [{mc_result['status']}]")
+            lines.append(mc_result["text"])
+
+        lines.append(
+            "# 注: 同花顺F10首页 PE/PB/总市值快照通常截至上一交易日；"
+            "下方验算按实时股价与财报重算"
+        )
 
         if pe_s is not None and pb is not None:
-            # Cross-check PE and PB
+            # Cross-check PE and PB.  PE = P/EPS, PB = P/BPS, so
+            # ROE = EPS/BPS = (P/BPS)/(P/EPS) = PB/PE (not PE/PB).
             try:
                 pe_val = float(pe_s) if not isinstance(pe_s, str) else float(pe_s)
                 pb_val = float(pb) if not isinstance(pb, str) else float(pb)
                 lines.append(f"报告PE(静态): {pe_val:.2f}x")
                 lines.append(f"报告PB: {pb_val:.2f}x")
                 if pe_val > 0 and pb_val > 0:
-                    implied_roe = (pe_val / pb_val) * 100
-                    lines.append(f"隐含ROE = PE/PB = {implied_roe:.2f}%")
+                    implied_roe = (pb_val / pe_val) * 100
+                    lines.append(f"隐含ROE = PB/PE = {implied_roe:.2f}%（近似）")
                     if implied_roe > 30:
-                        lines.append("  (ROE>30%, 优质企业)")
+                        lines.append("  (ROE>30%, 较高)")
                     elif implied_roe > 15:
                         lines.append("  (ROE 15-30%, 良好)")
                     elif implied_roe > 8:
@@ -124,7 +139,7 @@ def verify_stock_valuation(
             except (ValueError, TypeError):
                 lines.append(f"PE={pe_s}, PB={pb} (无法计算隐含ROE)")
 
-        # Get financial quarterly for EPS/BPS
+        # Get financial quarterly for EPS/BPS and TTM EPS
         fq = client.financial_quarterly(code)
         if fq.get("success"):
             data = fq.get("data", [])
@@ -132,19 +147,60 @@ def verify_stock_valuation(
                 latest = data[0]
                 eps = latest.get("EPS")
                 bps = latest.get("BPS")
-                if eps and bps:
+                period = str(latest.get("period") or "")
+                eps_num = _float_or_none(eps)
+                bps_num = _float_or_none(bps)
+                ttm_eps = None
+                ttm_note = ""
+                match = re.fullmatch(r"(\d{4})Q([1-4])", period)
+                if eps_num is not None and match:
+                    year, quarter = int(match.group(1)), int(match.group(2))
+                    if quarter == 4:
+                        ttm_eps = eps_num
+                        ttm_note = f"{period} 年报 EPS"
+                    else:
+                        by_period = {
+                            str(item.get("period")): item
+                            for item in data
+                            if item.get("period")
+                        }
+                        annual = _float_or_none(
+                            (by_period.get(f"{year - 1}Q4") or {}).get("EPS")
+                        )
+                        same = _float_or_none(
+                            (by_period.get(f"{year - 1}Q{quarter}") or {}).get("EPS")
+                        )
+                        if annual is not None and same is not None:
+                            ttm_eps = round(eps_num + annual - same, 4)
+                            ttm_note = (
+                                f"TTM EPS={ttm_eps:g} = {period} {eps_num:g} "
+                                f"+ {year - 1}Q4 {annual:g} - {year - 1}Q{quarter} {same:g}"
+                            )
+                if eps_num is not None and bps_num:
                     if price is not None:
+                        calc_eps = ttm_eps if ttm_eps is not None else eps_num
                         val_result = verify_valuation(
                             price=price,
-                            eps=eps,
-                            bvps=bps,
+                            eps=calc_eps,
+                            bvps=bps_num,
                         )
                         if "PE" in val_result:
-                            lines.append(f"验算PE = 股价/EPS = {val_result['PE']:.2f}x")
+                            pe_label = "验算PE(TTM)" if ttm_eps is not None else "验算PE(最新报告期累计EPS,未年化)"
+                            lines.append(
+                                f"{pe_label} = 股价/EPS = {val_result['PE']:.2f}x"
+                                + (f" [{ttm_note}]" if ttm_note else "")
+                            )
                         if "PB" in val_result:
                             lines.append(f"验算PB = 股价/BPS = {val_result['PB']:.2f}x")
                         if "ROE" in val_result:
-                            lines.append(f"验算ROE = EPS/BPS = {val_result['ROE']:.2f}%")
+                            roe_label = "验算ROE(TTM)" if ttm_eps is not None else "验算ROE(最新报告期累计)"
+                            lines.append(
+                                f"{roe_label} = EPS/BPS = {val_result['ROE']:.2f}%"
+                            )
+                        if ttm_eps is not None and abs(calc_eps - eps_num) > 1e-9:
+                            lines.append(
+                                f"最新报告期({period}) 累计EPS={eps_num:g} | BPS={bps_num:g}"
+                            )
                     else:
                         lines.append("无法验算 PE/PB: 腾讯行情与市值推算股价均不可用")
 

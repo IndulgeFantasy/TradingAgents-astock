@@ -40,6 +40,15 @@ FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"接口返回失败"),
     re.compile(r"数据源不可用"),
     re.compile(r"playwright_service 不可用"),
+    # Playwright service route deadlines / bounded pool saturation.  These
+    # are retryable data gaps and must enter missing_data_tasks just like the
+    # older "获取失败" wrappers.
+    re.compile(
+        r"\bTimeoutError:\s*(?:timed out|client timed out|route timeout)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\broute timeout after\b", re.IGNORECASE),
+    re.compile(r"\bPlaywright\s+\w+\s+pool busy\b", re.IGNORECASE),
 )
 
 EXPLICIT_MISSING_RE = re.compile(r"\[数据缺失:\s*([^\]]+?)\s*\]")

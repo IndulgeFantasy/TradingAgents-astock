@@ -17,8 +17,21 @@ def _looks_like_stock_name(value: str) -> bool:
     return bool(value and any("一" <= ch <= "鿿" for ch in str(value)))
 
 
+_STOCK_NAME_GRAMMAR_CHARS = frozenset(
+    "的了着过吗呢吧啊与及或而但且被把由于将已并也都就还再又很更最是为对在等这那其该所之"
+)
+
+
 def _is_plausible_stock_name(value: str, code: str) -> bool:
     if not value or value == code or not _looks_like_stock_name(value):
+        return False
+    # A-share short names are short labels, never narrative clauses.  The
+    # previous unbounded fallback extracted "的高贝塔属性提供情绪支撑" from
+    # a body sentence ("与 600360 的高贝塔属性提供情绪支撑") and then
+    # rewrote every 600360 mention in every report with that fake name.
+    if len(value) > 10:
+        return False
+    if any(ch in _STOCK_NAME_GRAMMAR_CHARS for ch in value):
         return False
     # Avoid treating report headings such as "技术面分析报告" as a stock name
     # when older states only contain the plain code in stock_input.
@@ -140,7 +153,7 @@ def _extract_stock_name_from_text(code: str, text: str) -> str | None:
     return None
 
 
-def _extract_stock_name_from_state(code: str, final_state: dict) -> str | None:
+def _explicit_stock_name_from_state(code: str, final_state: dict) -> str | None:
     for key in ("stock_name", "company_name", "stock_input", "raw_ticker", "input_ticker"):
         name = _clean_extracted_name(str(final_state.get(key, "")))
         if _is_plausible_stock_name(name, code):
@@ -149,6 +162,13 @@ def _extract_stock_name_from_state(code: str, final_state: dict) -> str | None:
     company = _clean_extracted_name(str(final_state.get("company_of_interest", "")))
     if _is_plausible_stock_name(company, code):
         return company
+    return None
+
+
+def _extract_stock_name_from_state(code: str, final_state: dict) -> str | None:
+    name = _explicit_stock_name_from_state(code, final_state)
+    if name:
+        return name
 
     for key in (*_REPORT_TEXT_KEYS, *_REPORT_DICT_KEYS):
         if key not in final_state:
@@ -186,12 +206,23 @@ def stock_display_parts(ticker: str, final_state: dict | None = None) -> tuple[s
 
 
 def normalize_stock_mentions(text: str, ticker: str, final_state: dict | None = None) -> str:
-    """Render code/name mentions in report text as the unified 'code name' label."""
+    """Render code/name mentions in report text as the unified 'code name' label.
+
+    Only authoritative local market data or explicit identity fields in state
+    may supply the display name.  Never infer a name from free-form report
+    prose here: a single sentence like ``与 600360 的...`` would otherwise be
+    treated as the stock name and injected into every mention in every report.
+    """
     if not text:
         return text
 
-    code, name = stock_display_parts(ticker, final_state)
-    if not name:
+    code = _resolve_display_code(ticker)
+    name = resolve_stock_name(code)
+    if not name and final_state:
+        name = _explicit_stock_name_from_state(code, final_state)
+    if name:
+        name = _clean_stock_name(name)
+    if not name or name == code:
         return text
 
     label = f"{code} {name}"

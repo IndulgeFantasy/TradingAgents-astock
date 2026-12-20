@@ -46,6 +46,8 @@ dependencies = [
 # 依赖链为 claude-agent-sdk → mcp → httpx2，**不碰 httpx**，故与 mootdx 的
 # httpx<0.26 无冲突（已 uv lock 实测）——与 #87 移除的 [google] 情况不同。
 agentsdk = ["claude-agent-sdk>=0.2.82"]
+# 巨潮公告 PDF 正文抽取（可选；未安装时公告元数据工具仍正常工作）
+pdf = ["pypdf>=4.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/simonlin1212/tradingagents-astock"

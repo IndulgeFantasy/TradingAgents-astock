@@ -317,6 +317,10 @@ def run_headless(
             raise RuntimeError("analysis produced no streamed state")
 
         final_state = trace[-1]
+        # Drain stages that only became complete in the final snapshot so a
+        # skipped intermediate tool-call chunk never leaves a missing event.
+        emitter.emit_stage_updates(final_state, seen_stages, final=True)
+        announce_next_stage()
         signal = graph.finalize_graph_run(resolved_ticker, resolved_date, final_state)
         reports = {
             stage["report_key"]: str(final_state.get(stage["report_key"], "") or "")

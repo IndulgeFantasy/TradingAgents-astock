@@ -70,6 +70,10 @@ from tradingagents.agents.utils.financial_rigor import (
 from tradingagents.agents.utils.valuation_tools import (
     set_valuation_framework,
 )
+from tradingagents.agents.utils.primary_source_tools import (
+    get_company_announcements,
+    get_policy_documents,
+)
 
 
 _missing_tool_names = [
@@ -142,6 +146,13 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
             "当日未复权收盘价的 PE(TTM)/PB。未复权价只用于估值，不要用于收益/形态；"
             "TTM 不可用时报告里要写清楚是降级到最近年报，不要把单季 EPS 年化。"
         )
+    suffix += (
+        "\n\n数据条数口径：报告中的新闻/公告/政策/研报/搜索结果条数必须引用工具输出"
+        "头部明确给出的“共 N 条 / 显示 N 条 / # 共 N 条”，不得自行估算、合计或改写；"
+        "工具未给出统计头时不要写具体条数。官方源返回 0 条（primary_empty）是已核实"
+        "零结果，按事实表述、不写数据缺失；只有官方源不可用（primary_unavailable）"
+        "才标 [数据缺失: 官方源不可用]。"
+    )
     skill = load_skill(role)
     if skill:
         suffix += "\n\n## 研究检查清单（可覆盖）\n" + skill
@@ -223,7 +234,10 @@ def build_instrument_context(ticker: str) -> str:
         "Use this exact ticker in every tool call, report, and recommendation, "
         "preserving any exchange suffix (e.g. `.TO`, `.L`, `.HK`, `.T`). "
         "When a tool argument is named `ticker`, pass only this ticker value; "
-        "do not pass company names, sectors, concepts, or search keywords."
+        "do not pass company names, sectors, concepts, or search keywords. "
+        "In report titles and labels, write only the ticker/company name; "
+        "never append extra descriptive phrases after the ticker (for example, "
+        "write `600360 华微电子`, not `600360 的<描述性短语>`)."
     )
 
 def create_msg_delete():

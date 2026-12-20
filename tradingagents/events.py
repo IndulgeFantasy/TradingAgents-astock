@@ -55,15 +55,34 @@ def _report_for_stage(stage: dict[str, str], chunk: dict[str, Any]) -> str:
     return str(chunk.get(stage["report_key"], "") or "")
 
 
+def has_pending_tool_calls(chunk: dict[str, Any]) -> bool:
+    """True when the latest streamed message is an assistant tool-call turn."""
+    messages = chunk.get("messages") if isinstance(chunk, dict) else None
+    if not messages:
+        return False
+    last = messages[-1] if isinstance(messages, (list, tuple)) else messages
+    if isinstance(last, dict):
+        tool_calls = last.get("tool_calls")
+    else:
+        tool_calls = getattr(last, "tool_calls", None)
+    return bool(tool_calls)
+
+
 def stage_updates(
     chunk: dict[str, Any],
     seen: set[str],
+    *,
+    final: bool = False,
 ) -> list[dict[str, str]]:
     """Return the pipeline stages that just produced a non-empty report.
 
     ``seen`` is mutated so callers can call this on every streamed chunk
-    without emitting duplicate ``stage.completed`` events.
+    without emitting duplicate ``stage.completed`` events.  Intermediate
+    assistant turns that still request tools are ignored unless ``final`` is
+    set (the end-of-run drain from the complete final state).
     """
+    if not final and has_pending_tool_calls(chunk):
+        return []
     updates: list[dict[str, str]] = []
     for stage in PIPELINE_STAGES:
         stage_id = stage["id"]
@@ -137,9 +156,11 @@ class EventEmitter:
         self,
         chunk: dict[str, Any],
         seen: set[str],
+        *,
+        final: bool = False,
     ) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
-        for update in stage_updates(chunk, seen):
+        for update in stage_updates(chunk, seen, final=final):
             report = update.pop("report")
             events.append(
                 self.emit(

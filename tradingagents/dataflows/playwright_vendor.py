@@ -24,6 +24,37 @@ def _get_client():
     return _client
 
 
+def _flow_num(value):
+    """Parse Wencai numbers that may arrive as floats or formatted strings."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "")
+    if not text or text in {"--", "-", "N/A", "—"}:
+        return None
+    if text.endswith("%"):
+        text = text[:-1]
+    try:
+        return float(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def _flow_fmt_signed(value) -> str:
+    num = _flow_num(value)
+    if num is not None:
+        return f"{num:+,.0f}"
+    return str(value or "")
+
+
+def _flow_fmt_int(value) -> str:
+    num = _flow_num(value)
+    if num is not None:
+        return f"{num:,.0f}"
+    return str(value or "")
+
+
 def get_concept_blocks_playwright(
     ticker: Annotated[str, "A-stock code (e.g. 688017)"],
 ) -> str:
@@ -121,6 +152,8 @@ def get_fund_flow_playwright(
         lines = [
             f"# 资金流向分析: {stock_name} ({ticker})",
             f"# 数据源: 同花顺问财 (playwright)",
+            "# 口径: 主力净流入/成交额单位=元；成交量(若提供)为问财原始口径，"
+            "与K线成交量(手)不可直接比较",
         ]
         if historical:
             lines.append(_snapshot_notice(curr_date, "资金流实时/DDE/概念快照"))
@@ -129,59 +162,110 @@ def get_fund_flow_playwright(
             )
         lines.append("")
 
+        # 最新收盘参考：问财 barline3 的“股价走势”列提供日收盘价
+        price_by_date: dict[str, dict] = {}
+        for source_rows in (dde_qty, fund_flow):
+            for item in source_rows:
+                day = str(item.get("date", ""))[:10]
+                if not day:
+                    continue
+                close_val = _flow_num(item.get("close"))
+                pct_val = _flow_num(item.get("pct_chg"))
+                if close_val is not None:
+                    prev = price_by_date.setdefault(day, {})
+                    prev["close"] = close_val
+                if pct_val is not None:
+                    price_by_date.setdefault(day, {})["pct_chg"] = pct_val
+        priced_days = sorted(day for day, vals in price_by_date.items() if "close" in vals)
+        if priced_days:
+            last_day = priced_days[-1]
+            last_close = price_by_date[last_day]["close"]
+            last_pct = price_by_date[last_day].get("pct_chg")
+            if last_pct is None and len(priced_days) >= 2:
+                prev_close = price_by_date[priced_days[-2]]["close"]
+                if prev_close:
+                    last_pct = (last_close / prev_close - 1) * 100
+            price_line = f"最新交易日 {last_day}: 收盘参考 {last_close:.2f}"
+            if last_pct is not None:
+                price_line += f" | 涨跌幅 {last_pct:+.2f}%"
+            lines.append(price_line)
+            lines.append("")
+
         if fund_flow:
-            lines.append(f"近{len(fund_flow)}日主力资金净流入 (元):")
-            lines.append(f"  {'日期':<12} {'主力净流入':<16} {'成交量':<16}")
-            lines.append("  " + "-" * 44)
-            for item in fund_flow[-20:]:
+            has_amount = any(_flow_num(item.get("amount")) is not None for item in fund_flow)
+            has_volume = any(_flow_num(item.get("volume")) is not None for item in fund_flow)
+            shown = fund_flow[-20:]
+            count_note = (
+                f"（共{len(fund_flow)}日，显示最近{len(shown)}日）"
+                if len(fund_flow) > len(shown)
+                else ""
+            )
+            lines.append(f"近{len(fund_flow)}日主力资金净流入 (元){count_note}:")
+            header = f"  {'日期':<12} {'主力净流入(元)':<18}"
+            if has_amount:
+                header += f" {'成交额(元)':<18}"
+            if has_volume:
+                header += f" {'成交量':<16}"
+            lines.append(header)
+            lines.append("  " + "-" * (len(header) - 2))
+            for item in shown:
                 d = item.get("date", "")
-                mf = item.get("main_force_net", "")
-                vol = item.get("volume", "")
-                mf_str = f"{mf:+,.0f}" if isinstance(mf, (int, float)) and mf else str(mf)
-                vol_str = f"{vol:,.0f}" if isinstance(vol, (int, float)) and vol else str(vol)
-                lines.append(f"  {d:<12} {mf_str:<16} {vol_str:<16}")
+                mf_str = _flow_fmt_signed(item.get("main_force_net"))
+                row = f"  {d:<12} {mf_str:<18}"
+                if has_amount:
+                    row += f" {_flow_fmt_int(item.get('amount')):<18}"
+                if has_volume:
+                    row += f" {_flow_fmt_int(item.get('volume')):<16}"
+                lines.append(row)
             lines.append("")
 
             vals = []
             for item in fund_flow:
-                raw = item.get("main_force_net", 0)
-                if isinstance(raw, str):
-                    try:
-                        raw = float(raw)
-                    except (ValueError, TypeError):
-                        raw = 0
-                vals.append(raw if raw else 0)
+                raw = _flow_num(item.get("main_force_net"))
+                if raw is not None:
+                    vals.append(raw)
             if vals:
                 positive = sum(1 for v in vals if v > 0)
                 total = len(vals)
                 ratio = positive / total * 100
-                lines.append(f"趋势: {positive}/{total} 日主力净流入 ({ratio:.0f}%)")
+                lines.append(f"趋势: {total}日中{positive}日主力净流入 ({ratio:.0f}%)")
         else:
             lines.append("资金流数据暂不可用")
 
         if dde_qty:
             lines.append("")
             lines.append("【散户情绪指标】DDE散户数量变化（正=散户增加，负=散户减少）:")
-            lines.append(f"  近{len(dde_qty)}日数据:")
+            shown_dde = dde_qty[-20:]
+            count_note = (
+                f"（仅显示最近{len(shown_dde)}日）"
+                if len(dde_qty) > len(shown_dde)
+                else ""
+            )
+            lines.append(f"  近{len(dde_qty)}日数据{count_note}:")
             lines.append(f"  {'日期':<12} {'DDE散户数量':<16}")
             lines.append("  " + "-" * 30)
-            for item in dde_qty[-20:]:
+            for item in shown_dde:
                 d = item.get("date", "")
-                val = item.get("dde_retail_qty", "")
-                if isinstance(val, (int, float)):
+                val = _flow_num(item.get("dde_retail_qty"))
+                if val is not None:
                     lines.append(f"  {d:<12} {val:+.2f}")
                 else:
-                    lines.append(f"  {d:<12} {val}")
-            pv = []
-            for item in dde_qty:
-                v = item.get("dde_retail_qty")
-                if isinstance(v, (int, float)):
-                    pv.append(v)
+                    lines.append(f"  {d:<12} {item.get('dde_retail_qty', '')}")
+            pv = [
+                _flow_num(item.get("dde_retail_qty"))
+                for item in dde_qty
+                if _flow_num(item.get("dde_retail_qty")) is not None
+            ]
             if pv:
                 avg_retail = sum(pv) / len(pv)
+                avg20 = sum(pv[-20:]) / min(20, len(pv))
                 recent_avg = sum(pv[-5:]) / min(5, len(pv))
                 lines.append("")
-                lines.append(f"  全部均值: {avg_retail:+.2f} | 近5日均值: {recent_avg:+.2f}")
+                lines.append(
+                    f"  全样本({len(pv)}日)均值: {avg_retail:+.2f} | "
+                    f"最近20日均值: {avg20:+.2f} | "
+                    f"近5日均值: {recent_avg:+.2f}"
+                )
                 if recent_avg > 5:
                     lines.append("  解读: 散户近期持续流入，情绪偏乐观（可能为反向指标）")
                 elif recent_avg < -5:

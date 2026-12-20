@@ -83,6 +83,43 @@ def test_stock_display_label_falls_back_to_code(monkeypatch):
     assert stock_display.stock_display_label("600370") == "600370"
 
 
+def test_stock_display_rejects_narrative_phrase_as_stock_name(monkeypatch):
+    monkeypatch.setattr(stock_display, "resolve_stock_name", lambda ticker: None)
+    body = (
+        "资金集中在中小市值、题材方向，与 600360 的高贝塔属性提供情绪支撑，"
+        "但也意味着系统性下跌时放大效应明显。\n"
+    )
+
+    assert stock_display.stock_display_label(
+        "600360", {"stock_input": "600360", "sentiment_report": body}
+    ) == "600360"
+    assert stock_display._extract_stock_name_from_text("600360", body) is None
+
+
+def test_normalize_stock_mentions_does_not_use_report_prose_as_name(monkeypatch):
+    monkeypatch.setattr(stock_display, "resolve_stock_name", lambda ticker: None)
+    raw_social = (
+        "# 华微电子(600360)市场情绪分析报告\n"
+        "`get_news(600360, 2026-11-15～2026-12-15)`\n"
+        "与 600360 的高贝塔属性提供情绪支撑，但也意味着波动放大。\n"
+    )
+    state = {"sentiment_report": raw_social}
+
+    normalized = stock_display.normalize_stock_mentions(
+        raw_social, "600360", state
+    )
+    # Must not expand the single phrase into "600360 的高贝塔..." labels
+    # throughout the report.
+    assert normalized == raw_social
+
+    # Explicit identity fields remain safe fallbacks even when local lookup fails.
+    named_state = {"stock_name": "*ST三房"}
+    assert (
+        stock_display.normalize_stock_mentions("看多 600370", "600370", named_state)
+        == "看多 600370 *ST三房"
+    )
+
+
 def test_normalize_stock_mentions_adds_name_without_duplicates(monkeypatch):
     monkeypatch.setattr(stock_display, "resolve_stock_name", lambda ticker: "*ST三房")
 

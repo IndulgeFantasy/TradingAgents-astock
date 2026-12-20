@@ -20,10 +20,17 @@ Playwright 数据服务客户端
 
 import json
 import os
+import socket
 import time
 import threading
+import uuid
 from urllib.request import urlopen, Request
 from urllib.error import URLError, HTTPError
+
+try:
+    from .policies import ROUTE_LIMITS
+except Exception:  # direct script execution fallback
+    from policies import ROUTE_LIMITS
 
 DEFAULT_BASE_URL = os.getenv("AKS_BASE_URL", "http://127.0.0.1:8765")
 DEFAULT_TIMEOUT = int(os.getenv("AKS_TIMEOUT", "30"))
@@ -72,7 +79,7 @@ class PlaywrightClient:
             )
 
     def _get(self, path: str, params: dict = None, timeout: int = None) -> dict:
-        """Send GET request with throttling to protect Chrome CDP."""
+        """Send GET request with throttling and route-aware timeouts."""
         # Throttle: enforce min interval between requests
         with self._lock:
             elapsed = time.time() - self._last_call
@@ -87,8 +94,23 @@ class PlaywrightClient:
             return {
                 "success": False,
                 "error": "服务不可用（熔断中）",
+                "error_code": "unavailable",
+                "retryable": True,
                 "hint": f"连续失败 {fc} 次，等待 {remaining}s 后重试",
             }
+
+        route_limit = ROUTE_LIMITS.get(path, {})
+        if timeout is None:
+            req_timeout = float(route_limit.get("client_timeout", self.timeout))
+        else:
+            req_timeout = float(timeout)
+        req_timeout = max(1.0, req_timeout)
+        request_id = uuid.uuid4().hex
+        headers = {
+            "Accept": "application/json",
+            "X-Request-Id": request_id,
+            "X-Client-Timeout-Ms": str(int(req_timeout * 1000)),
+        }
 
         url = f"{self.base_url}{path}"
         if params:
@@ -96,8 +118,7 @@ class PlaywrightClient:
             if qs:
                 url = f"{url}?{qs}"
 
-        req = Request(url, headers={"Accept": "application/json"})
-        req_timeout = timeout if timeout is not None else self.timeout
+        req = Request(url, headers=headers)
         try:
             with urlopen(req, timeout=req_timeout) as resp:
                 body = resp.read().decode("utf-8")
@@ -107,7 +128,8 @@ class PlaywrightClient:
                     # Server returned a non-JSON body (e.g. proxy error page).
                     # This is NOT a transport failure - the server responded,
                     # just with unexpected content. Don't count toward circuit breaker.
-                    return {"success": False, "error": f"非JSON响应: {body[:200]}"}
+                    return {"success": False, "error": f"非JSON响应: {body[:200]}",
+                            "error_code": "error", "retryable": False}
                 # Only connection-level failures (exceptions below) count toward
                 # the circuit breaker. A 200 OK with success=False means the
                 # server is healthy but returned no data (e.g. new stock, no
@@ -119,19 +141,44 @@ class PlaywrightClient:
                 return result
         except HTTPError as e:
             body = e.read().decode("utf-8", errors="replace")
-            self._on_failure()
             try:
-                return json.loads(body)
+                parsed = json.loads(body)
             except json.JSONDecodeError:
-                return {"success": False, "error": f"HTTP {e.code}: {body[:200]}",
-                        "http_status": e.code}
+                parsed = {"success": False, "error": f"HTTP {e.code}: {body[:200]}"}
+            if isinstance(parsed, dict):
+                parsed.setdefault("http_status", e.code)
+                parsed.setdefault("success", False)
+                if str(parsed.get("error_code", "")) not in ("busy", "timeout"):
+                    self._on_failure()
+                return parsed
+            self._on_failure()
+            return {"success": False, "error": f"HTTP {e.code}: {body[:200]}",
+                    "http_status": e.code, "error_code": "error", "retryable": False}
         except URLError as e:
+            if isinstance(getattr(e, "reason", None), (TimeoutError, socket.timeout)):
+                return {
+                    "success": False,
+                    "error": f"TimeoutError: client timed out after {req_timeout:.1f}s",
+                    "error_code": "timeout",
+                    "retryable": True,
+                    "timeout_s": req_timeout,
+                }
             self._on_failure()
             return {"success": False, "error": f"连接失败: {e.reason}",
+                    "error_code": "unavailable", "retryable": True,
                     "hint": "请确保 playwright 服务已启动 (conda activate worktrade2 && python playwright_service/server.py)"}
+        except (TimeoutError, socket.timeout) as e:
+            return {
+                "success": False,
+                "error": f"TimeoutError: client timed out after {req_timeout:.1f}s ({e})",
+                "error_code": "timeout",
+                "retryable": True,
+                "timeout_s": req_timeout,
+            }
         except Exception as e:
             self._on_failure()
-            return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+            return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}",
+                    "error_code": "error", "retryable": False}
 
     # ── 健康检查 ──
     def health(self) -> dict:

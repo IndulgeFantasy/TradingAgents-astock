@@ -17,6 +17,7 @@ Playwright 数据服务
     WENCAI_CDP=http://127.0.0.1:9222  Chrome CDP 地址
 """
 
+import asyncio
 import json
 import time
 import os
@@ -28,9 +29,26 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import unquote, urlparse, parse_qs
 from functools import wraps
 from datetime import datetime, timedelta
+
+try:
+    from playwright_service.policies import (
+        DEFAULT_LIMIT,
+        POOL_SIZES,
+        QUEUE_TIMEOUT,
+        ROUTE_LIMITS,
+        get_route_limit,
+    )
+except Exception:
+    from policies import (
+        DEFAULT_LIMIT,
+        POOL_SIZES,
+        QUEUE_TIMEOUT,
+        ROUTE_LIMITS,
+        get_route_limit,
+    )
 
 # ═══════════════════════════════════════════════════════════
 # 补丁: mcp_query_table 问财解析 ARRAY 类型（所属概念/所属行业）
@@ -157,6 +175,7 @@ _cache = {}
 # 失败结果也缓存(负缓存, _FAIL_CACHE_TTL 秒), 避免失败风暴反复打 Chrome
 _HARD_TTL_FACTOR = float(os.getenv("AKD_HARD_TTL_FACTOR", "6"))
 _FAIL_CACHE_TTL = float(os.getenv("AKD_FAIL_CACHE_TTL", "15"))
+_TRANSIENT_ERROR_CACHE_TTL = float(os.getenv("AKD_TRANSIENT_ERROR_TTL", "2"))
 _cache_lock = threading.Lock()    # 保护 _cache / _refresh_workers / _single_flight
 _refresh_workers = set()          # 后台刷新单飞行: key 集合
 _single_flight = {}               # key -> {"event": threading.Event, "data": result}
@@ -164,10 +183,158 @@ _single_flight = {}               # key -> {"event": threading.Event, "data": re
 # Chrome CDP 地址（playwright 通过 CDP 连接浏览器）
 _WENCAI_CDP = os.getenv("WENCAI_CDP", "http://127.0.0.1:9222")
 
-# Serialize all Chrome page operations: ThreadingHTTPServer spawns a thread per
-# request, but Chrome CDP cannot handle concurrent page creation reliably.
-# This lock ensures only one fetch_* runs at a time. Cached hits bypass it.
-_cdp_lock = threading.Lock()
+
+class PagePool:
+    """Bounded concurrency pool with stats and bounded queue wait."""
+
+    def __init__(self, name: str, max_size: int):
+        self.name = name
+        self.max_size = max(1, int(max_size))
+        self._sem = threading.BoundedSemaphore(self.max_size)
+        self._stat_lock = threading.Lock()
+        self.active = 0
+        self.waiting = 0
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        with self._stat_lock:
+            self.waiting += 1
+        try:
+            try:
+                ok = self._sem.acquire(timeout=max(0.0, float(timeout or 0.0)))
+            except TypeError:
+                ok = self._sem.acquire(blocking=False)
+            with self._stat_lock:
+                if ok:
+                    self.active += 1
+            return bool(ok)
+        finally:
+            with self._stat_lock:
+                self.waiting = max(0, self.waiting - 1)
+
+    def release(self) -> None:
+        with self._stat_lock:
+            self.active = max(0, self.active - 1)
+        self._sem.release()
+
+    def stats(self) -> dict:
+        with self._stat_lock:
+            return {
+                "max": self.max_size,
+                "active": self.active,
+                "waiting": self.waiting,
+            }
+
+
+_POOLS: dict[str, PagePool] = {
+    name: PagePool(name, size) for name, size in POOL_SIZES.items()
+}
+_REQUEST_LOCAL = threading.local()
+
+
+def _route_path_for_func(func) -> str:
+    """Resolve a route path from a route function (including wrapped funcs)."""
+    raw = getattr(func, "__wrapped__", func)
+    target = raw if not callable(raw) else func
+    routes = globals().get("ROUTES") or {}
+    for path, route in routes.items():
+        if route[1] is func or route[1] is raw or getattr(route[1], "__wrapped__", None) is raw:
+            return path
+    name = getattr(func, "__name__", "")
+    for path, route in routes.items():
+        if getattr(route[1], "__name__", "") == name or getattr(
+            getattr(route[1], "__wrapped__", route[1]), "__name__", ""
+        ) == name:
+            return path
+    return ""
+
+
+def _pool_stats() -> dict:
+    return {name: pool.stats() for name, pool in _POOLS.items()}
+
+
+def _timeout_result(route: str, timeout: float) -> dict:
+    return {
+        "success": False,
+        "error": f"route timeout after {float(timeout):.1f}s",
+        "error_code": "timeout",
+        "retryable": True,
+        "route": route,
+        "timeout_s": round(float(timeout), 2),
+    }
+
+
+def _busy_result(pool: str, route: str, waited: float) -> dict:
+    return {
+        "success": False,
+        "error": f"Playwright {pool} pool busy (waited {waited:.1f}s)",
+        "error_code": "busy",
+        "retryable": True,
+        "route": route,
+        "pool": pool,
+        "queue_wait_s": round(float(waited), 2),
+    }
+
+
+def _begin_request_context(path: str, client_timeout_ms: float | None = None) -> dict:
+    limit = get_route_limit(path)
+    server_timeout = float(limit.get("server_timeout") or DEFAULT_LIMIT["server_timeout"])
+    client_timeout = float(limit.get("client_timeout") or DEFAULT_LIMIT["client_timeout"])
+    if client_timeout_ms is not None and client_timeout_ms > 0:
+        try:
+            client_timeout = max(1.0, float(client_timeout_ms) / 1000.0)
+        except (TypeError, ValueError):
+            pass
+    total_timeout = min(server_timeout, max(0.2, client_timeout - 1.5))
+    ctx = {
+        "path": path,
+        "route": path,
+        "pool": limit.get("pool") or DEFAULT_LIMIT["pool"],
+        "server_timeout": server_timeout,
+        "client_timeout": client_timeout,
+        "total_timeout": total_timeout,
+        "deadline": time.monotonic() + total_timeout,
+    }
+    _REQUEST_LOCAL.ctx = ctx
+    return ctx
+
+
+def _clear_request_context() -> None:
+    try:
+        del _REQUEST_LOCAL.ctx
+    except AttributeError:
+        pass
+
+
+def _current_context() -> dict | None:
+    return getattr(_REQUEST_LOCAL, "ctx", None)
+
+
+def _remaining_seconds() -> float | None:
+    ctx = _current_context()
+    if not ctx:
+        return None
+    return max(0.0, float(ctx.get("deadline", 0.0)) - time.monotonic())
+
+
+def _run_async(_do_query):
+    """Run a route coroutine under the request's remaining hard deadline.
+
+    ``asyncio.wait_for`` cancels the coroutine on expiry; route functions close
+    their pages in ``finally`` blocks so cancellation also releases Chrome pages.
+    """
+    ctx = _current_context()
+    route = str((ctx or {}).get("route") or "")
+    if ctx is not None:
+        remaining = float(ctx.get("deadline", 0.0)) - time.monotonic()
+        if remaining <= 0:
+            return _timeout_result(route, float(ctx.get("total_timeout", 0.0)))
+        timeout = max(0.05, remaining)
+    else:
+        timeout = float(DEFAULT_LIMIT.get("server_timeout", 60.0))
+    try:
+        return asyncio.run(asyncio.wait_for(_do_query(), timeout=timeout))
+    except (asyncio.TimeoutError, TimeoutError):
+        return _timeout_result(route, timeout)
 
 
 def _validate_code(code: str) -> str | None:
@@ -257,11 +424,23 @@ def _cache_key(func_name, args, kwargs):
     return f"{func_name}:{args}:{ {k: v for k, v in kwargs.items() if v is not None} }"
 
 
+def _is_transient_error(result) -> bool:
+    if not isinstance(result, dict):
+        return False
+    code = str(result.get("error_code") or "").strip().lower()
+    if code in ("timeout", "busy", "cancelled"):
+        return True
+    if result.get("retryable") and ("timeout" in str(result.get("error", "")).lower()):
+        return True
+    return False
+
+
 def _store_cache(key, result, ttl, is_error=False, hard=None):
     """写缓存条目(线程安全)。失败结果也缓存(负缓存, 短 TTL)。"""
     now = time.time()
     if is_error:
-        fresh_until = now + _FAIL_CACHE_TTL
+        err_ttl = _TRANSIENT_ERROR_CACHE_TTL if _is_transient_error(result) else _FAIL_CACHE_TTL
+        fresh_until = now + err_ttl
         entry = {"ts": now, "data": result, "is_error": True,
                  "fresh_until": fresh_until, "hard_until": fresh_until}
     else:
@@ -310,20 +489,29 @@ def _cache_status(func, args=(), kwargs=None):
 
 
 def _refresh_in_background(key, func, args, kwargs, ttl):
-    """stale 后台刷新(每 key 单飞行): 拿 _cdp_lock 执行原始函数并回写缓存。
-
-    请求线程不等待刷新结果, 直接返回旧数据; 刷新与前台 Chrome 操作互斥。
-    """
+    """stale 后台刷新(每 key 单飞行): 池满时跳过, 不阻塞前台请求。"""
     with _cache_lock:
         if key in _refresh_workers:
             return
         _refresh_workers.add(key)
 
     def worker():
+        path = _route_path_for_func(func)
+        limit = get_route_limit(path) if path else dict(DEFAULT_LIMIT)
+        pool_name = limit.get("pool") or DEFAULT_LIMIT["pool"]
+        pool = _POOLS.get(pool_name) or _POOLS["interactive"]
+        acquired = False
         try:
-            with _cdp_lock:
-                raw = getattr(func, "__wrapped__", func)
-                result = raw(*args, **kwargs)
+            # Background refresh must never fight foreground traffic for slots.
+            if not pool.acquire(timeout=0.05):
+                return
+            acquired = True
+            _begin_request_context(
+                path,
+                client_timeout_ms=(float(limit.get("server_timeout", 60.0)) + 3.0) * 1000.0,
+            )
+            raw = getattr(func, "__wrapped__", func)
+            result = raw(*args, **kwargs)
             ok = isinstance(result, dict) and result.get("success")
             _store_cache(key, result, ttl, is_error=not ok,
                          hard=getattr(func, "_cached_hard", None))
@@ -333,6 +521,9 @@ def _refresh_in_background(key, func, args, kwargs, ttl):
                          ttl, is_error=True,
                          hard=getattr(func, "_cached_hard", None))
         finally:
+            _clear_request_context()
+            if acquired:
+                pool.release()
             with _cache_lock:
                 _refresh_workers.discard(key)
 
@@ -341,11 +532,7 @@ def _refresh_in_background(key, func, args, kwargs, ttl):
 
 
 def _single_flight_fetch(func, args, kwargs, ttl):
-    """缓存 miss 的并发合并(必须在 _cdp_lock 之外调用)。
-
-    leader 持锁执行原始函数, followers 等待 leader 结果复用 ——
-    并发雪崩(N 个 miss 排队冷调用)收敛为 1 次冷调用 + N-1 个等待者。
-    """
+    """缓存 miss 的并发合并；leader 获取分池槽位并按请求 deadline 执行。"""
     key = _cache_key(func.__name__, args, kwargs)
     with _cache_lock:
         is_leader = key not in _single_flight
@@ -354,12 +541,33 @@ def _single_flight_fetch(func, args, kwargs, ttl):
         else:
             waiter = _single_flight[key]
     if not is_leader:
-        waiter["event"].wait(timeout=120)
+        remaining = _remaining_seconds()
+        wait_timeout = 120.0 if remaining is None else max(0.05, min(120.0, remaining))
+        waiter["event"].wait(timeout=wait_timeout)
+        if waiter["data"] is None:
+            return _timeout_result(_route_path_for_func(func), wait_timeout)
         return waiter["data"]
     try:
-        with _cdp_lock:
-            raw = getattr(func, "__wrapped__", func)
-            result = raw(*args, **kwargs)
+        path = _route_path_for_func(func)
+        limit = get_route_limit(path) if path else dict(DEFAULT_LIMIT)
+        pool_name = limit.get("pool") or DEFAULT_LIMIT["pool"]
+        pool = _POOLS.get(pool_name) or _POOLS["interactive"]
+        remaining = _remaining_seconds()
+        if remaining is not None and remaining <= 0:
+            result = _timeout_result(path, float(limit.get("server_timeout", 0.0)))
+        else:
+            if remaining is None:
+                queue_timeout = QUEUE_TIMEOUT
+            else:
+                queue_timeout = min(QUEUE_TIMEOUT, max(0.05, remaining - 0.25))
+            if not pool.acquire(timeout=queue_timeout):
+                result = _busy_result(pool_name, path, queue_timeout)
+            else:
+                try:
+                    raw = getattr(func, "__wrapped__", func)
+                    result = raw(*args, **kwargs)
+                finally:
+                    pool.release()
         ok = isinstance(result, dict) and result.get("success")
         _store_cache(key, result, ttl, is_error=not ok,
                      hard=getattr(func, "_cached_hard", None))
@@ -560,14 +768,20 @@ def fetch_stock_basic(code: str):
                 if rs is not None:
                     data["限售A股"] = rs  # 亿
 
-                # 多期历史股本变化
+                # 多期历史股本变化（表格里“总股本”和“A股总股本”两行都匹配，
+                # 同一日期会重复出现，按日期去重）
                 history = equity.get("shareHistory", [])
                 if history:
                     parsed = []
+                    seen_dates = set()
                     for h in history:
+                        date_key = h.get("date", "")
+                        if date_key in seen_dates:
+                            continue
                         pv = parse_shares(h.get("value"))
                         if pv is not None:
-                            parsed.append({"date": h.get("date", ""), "totalShares": pv})
+                            seen_dates.add(date_key)
+                            parsed.append({"date": date_key, "totalShares": pv})
                     if parsed:
                         data["shareHistory"] = parsed
 
@@ -580,12 +794,81 @@ def fetch_stock_basic(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
 
 # ── fetch_market_overview: 大盘概览（东财 zs 页面）──
+def _select_margin_fin_balance(items):
+    """Select the market-total FIN_BALANCE (融资余额, yuan) from RPT_MARGIN rows.
+
+    The page's datacenter response (RPT_MARGIN_MARGINPROFILE) has separate rows
+    for 京市/沪市/深市/两市/三市.  ``MARGIN_BALANCE`` is 融资融券余额 (financing +
+    securities lending), not 融资余额, and the first row is 京市 only.  Never
+    fall back to either of those: return (value, date) or (None, "").
+    """
+    if not isinstance(items, list):
+        return None, ""
+    rows = [item for item in items if isinstance(item, dict)]
+    row = next(
+        (item for item in rows if str(item.get("MARKET") or "").strip() == "三市"),
+        None,
+    )
+    if row is None:
+        row = next(
+            (item for item in rows if str(item.get("MARKET") or "").strip() == "两市"),
+            None,
+        )
+    if row is None:
+        return None, ""
+    try:
+        value = float(row.get("FIN_BALANCE"))
+    except (TypeError, ValueError):
+        return None, ""
+    if value <= 0:
+        return None, ""
+    trade_date = str(row.get("TRADE_DATE") or "")[:10]
+    return value, trade_date
+
+
+def _is_industry_rank_url(url: str) -> bool:
+    """True for the 东财行业板块涨幅榜 clist request (fs=m:90+t:2, fid=f3)."""
+    if "api/qt/clist/get" not in str(url or ""):
+        return False
+    try:
+        query = parse_qs(urlparse(url).query)
+    except Exception:
+        return False
+    fs = unquote((query.get("fs") or [""])[0]).replace(" ", "+")
+    fid = (query.get("fid") or [""])[0]
+    fields = (query.get("fields") or [""])[0]
+    return (
+        "m:90+t:2" in fs
+        and fid == "f3"
+        and "f14" in fields
+        and "f3" in fields
+    )
+
+
+def _parse_industry_rank_items(items, fltt: str = "1") -> list[dict]:
+    """Parse clist industry-board rows; ``fltt=1`` returns f3 in basis points."""
+    out = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("f14") or "").strip()
+        if not name:
+            continue
+        try:
+            raw_chg = float(item.get("f3"))
+        except (TypeError, ValueError):
+            raw_chg = 0.0
+        chg = raw_chg / 100.0 if str(fltt) == "1" else raw_chg
+        out.append({"name": name, "chg": round(chg, 2)})
+    return out
+
+
 async def _fetch_index_page(ctx, idx, code, name, extra):
     """并行抓取单个指数页（fetch_market_overview 的单元）。
 
@@ -667,24 +950,31 @@ async def _fetch_index_page(ctx, idx, code, name, extra):
                 extra["hk_bs_ss_sh"] = round(ss_bs_sh / 10000, 2) if ss_bs_sh else None
                 extra["hk_bs_ss_sz"] = round(ss_bs_sz / 10000, 2) if ss_bs_sz else None
 
-            # 行业板块排行 (只在第一次加载时捕获)
-            if idx == 0 and "api/qt/clist/get" in url_match and "t:2" in url_match:
+            # 行业板块排行 (只在第一次加载时捕获；东财 URL 中 fs 是 URL 编码的
+            # m:90+t:2，不能直接 "t:2" in url。排除概念板块 t:3 和资金流 fid=f62。)
+            if (
+                idx == 0
+                and not extra["top_sectors"]
+                and _is_industry_rank_url(url_match)
+            ):
                 items = d.get("data", {}).get("diff", [])
-                if items and len(items) >= 3:
-                    top5 = []
-                    for item in items[:5]:
-                        top5.append({
-                            "name": item.get("f14", ""),
-                            "chg": item.get("f3", 0),
-                        })
-                    if top5 and not extra["top_sectors"]:
-                        extra["top_sectors"] = top5
+                try:
+                    fltt = (parse_qs(urlparse(url_match).query).get("fltt") or ["1"])[0]
+                except Exception:
+                    fltt = "1"
+                top5 = _parse_industry_rank_items(items, fltt)
+                if top5:
+                    extra["top_sectors"] = top5[:5]
 
-            # 融资融券 (只在第一次加载时捕获，且只取第一次有效值)
+            # 融资融券 (只在第一次加载时捕获；必须取全市场“三市/两市”的
+            # FIN_BALANCE=融资余额，不能用第一行京市的 MARGIN_BALANCE)
             if idx == 0 and "RPT_MARGIN" in url_match:
                 items = d.get("result", {}).get("data", [])
                 if items and extra["margin_balance"] is None:
-                    extra["margin_balance"] = items[0].get("MARGIN_BALANCE", 0)
+                    balance, trade_date = _select_margin_fin_balance(items)
+                    if balance is not None:
+                        extra["margin_balance"] = balance
+                        extra["margin_date"] = trade_date
 
         except Exception:
             pass
@@ -912,7 +1202,8 @@ def fetch_market_overview():
                          "hk_net_sh": None, "hk_net_sz": None,
                          "hk_bs_sh": None, "hk_bs_sz": None,
                          "hk_bs_ss_sh": None, "hk_bs_ss_sz": None,
-                         "top_sectors": [], "margin_balance": None}
+                         "top_sectors": [], "margin_balance": None,
+                         "margin_date": ""}
 
                 # 并行抓取 7 个指数页（各自独立 page）。串行最坏 ~78s，
                 # 并行实测 ~20s，低于客户端默认 30s 超时。extra 仅由 idx==0
@@ -988,8 +1279,19 @@ def fetch_market_overview():
 
                 if extra.get("top_sectors"):
                     extra_data["领涨板块"] = [s["name"] for s in extra["top_sectors"][:3]]
+                else:
+                    extra_data["领涨板块"] = (
+                        "未获取到行业板块排行（东财页面响应缺失，不编造领涨板块）"
+                    )
                 if extra.get("margin_balance") is not None:
-                    extra_data["融资余额(亿)"] = round(extra["margin_balance"] / 1e8, 0)
+                    extra_data["融资余额(亿)"] = round(extra["margin_balance"] / 1e8, 2)
+                    if extra.get("margin_date"):
+                        extra_data["融资余额日期"] = extra["margin_date"]
+                else:
+                    extra_data["融资余额"] = (
+                        "未获取到全市场融资余额（东财数据缺失，不使用单市场或"
+                        "融资融券余额替代）"
+                    )
 
                 if extra_data:
                     ret["extra"] = extra_data
@@ -1004,7 +1306,7 @@ def fetch_market_overview():
                 pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -1193,7 +1495,7 @@ def fetch_stock_kline_full(code: str, days: int = 120, fqt: int = 0):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -1238,9 +1540,13 @@ def fetch_stock_homepage(code: str):
                 import re as re_h
 
                 data = {"code": code}
-                # 取股票名
-                title_m = re_h.search(r'(.+?)\(\d{6}\)', text)
-                if title_m: data["name"] = title_m.group(1).strip()
+                # 取股票名：页面标题通常含“华微电子(600360)”，正文未必有代码
+                title_text = await page.title()
+                for source in (title_text, text):
+                    title_m = re_h.search(r'([^\s()（）]+)\s*[（(]\d{6}[）)]', source or "")
+                    if title_m:
+                        data["name"] = title_m.group(1).strip()
+                        break
 
                 # 优先从 table DOM 提取 label-value 对
                 dom_pairs = await page.evaluate("""() => {
@@ -1299,9 +1605,29 @@ def fetch_stock_homepage(code: str):
                 if not mcap_val:
                     m = re_h.search(r'总市值[：:]\s*([\d.]+)亿', text)
                     if m: mcap_val = m.group(1)
+                def _parse_yi(raw):
+                    """Parse '9.60亿股' / '95亿' / '1.2万亿' into 亿 units."""
+                    s = str(raw or "").replace(",", "").replace(" ", "").strip()
+                    mult = 1.0
+                    if "万亿" in s:
+                        mult = 10000.0; s = s.replace("万亿", "")
+                    elif "亿" in s:
+                        s = s.replace("亿", "")
+                    elif "万" in s:
+                        mult = 0.0001; s = s.replace("万", "")
+                    s = s.replace("股", "").replace("元", "")
+                    m_num = re_h.search(r'[\d.]+', s)
+                    if not m_num:
+                        return None
+                    try:
+                        return float(m_num.group()) * mult
+                    except ValueError:
+                        return None
+
                 if mcap_val:
-                    try: data["total_mcap_yi"] = float(str(mcap_val).replace('亿', ''))
-                    except ValueError: pass
+                    parsed_mcap = _parse_yi(mcap_val)
+                    if parsed_mcap is not None:
+                        data["total_mcap_yi"] = parsed_mcap
 
                 # 分类
                 cls_val = _get_dom_value('分类')
@@ -1310,42 +1636,51 @@ def fetch_stock_homepage(code: str):
                     if m: cls_val = m.group(1)
                 if cls_val: data["category"] = cls_val
 
-                # 总股本, 流通A股
-                ts_val = _get_dom_value('总股本')
+                # 总股本：优先读 #stockzgb 隐藏值（单位：亿）。
+                # 不能用 _get_dom_value('总股本')：会先命中“占总股本比”的单元格。
+                ts_val = await page.evaluate(
+                    "() => { const el = document.querySelector('#stockzgb'); "
+                    "return el && el.value ? el.value : ''; }"
+                )
                 if not ts_val:
-                    m = re_h.search(r'总股本[：:]\s*([\d.]+)亿', text)
-                    if m: ts_val = m.group(1)
+                    m = re_h.search(r'总股本[：:]\s*([\d.]+)\s*亿', text)
+                    if m: ts_val = m.group(1) + "亿"
                 if ts_val:
-                    try: data["total_shares_yi"] = float(str(ts_val).replace('亿', ''))
-                    except ValueError: pass
+                    parsed_ts = _parse_yi(ts_val if "亿" in str(ts_val) else f"{ts_val}亿")
+                    if parsed_ts is not None:
+                        data["total_shares_yi"] = parsed_ts
 
-                fss_val = _get_dom_value('流通A股')
+                # 流通A股：正文正则优先，避免嵌套表格/单元格串行
+                fss_val = None
+                m = re_h.search(r'流通A股[：:]\s*([\d.]+)\s*(亿|万)?\s*股?', text)
+                if m:
+                    fss_val = m.group(1) + (m.group(2) or "亿")
                 if not fss_val:
-                    m = re_h.search(r'流通A股[：:]\s*([\d.]+)亿', text)
-                    if m: fss_val = m.group(1)
+                    fss_val = _get_dom_value('流通A股')
                 if fss_val:
-                    try: data["float_shares_yi"] = float(str(fss_val).replace('亿', ''))
-                    except ValueError: pass
+                    parsed_fs = _parse_yi(fss_val)
+                    if parsed_fs is not None:
+                        data["float_shares_yi"] = parsed_fs
 
-                # 质押
-                pledge_val = _get_dom_value('质押股份数量')
-                if not pledge_val:
-                    m = re_h.search(r'质押股份数量[：:]\s*([\d.]+)万?股?', text)
-                    if m: pledge_val = m.group(0)
-                if pledge_val:
-                    raw = str(pledge_val)
-                    val_m = re_h.search(r'([\d.]+)', raw)
-                    if val_m:
-                        val = float(val_m.group(1))
-                        data["pledge_shares"] = round(val / 10000, 4) if "万" in raw else round(val, 4)
+                # 质押：正文正则优先（页面为“总质押股份数量：1.07亿股”）
+                m = re_h.search(
+                    r'质押股份数量[：:]\s*([\d.]+)\s*(万亿|亿|万)?\s*股?', text
+                )
+                if m:
+                    val = float(m.group(1))
+                    unit = m.group(2) or ""
+                    if unit == "万亿":
+                        val *= 10000
+                    elif unit == "万":
+                        val /= 10000
+                    elif not unit:
+                        # 无单位时按股处理，转成亿股
+                        val /= 1e8
+                    data["pledge_shares"] = round(val, 4)
 
-                pledge_pct_val = _get_dom_value('质押股份占A股总股本比')
-                if not pledge_pct_val:
-                    m = re_h.search(r'质押股份占A股总股本比[：:]\s*([\d.]+)%', text)
-                    if m: pledge_pct_val = m.group(1)
-                if pledge_pct_val:
-                    try: data["pledge_ratio"] = float(str(pledge_pct_val).replace('%', ''))
-                    except ValueError: pass
+                m = re_h.search(r'质押股份占A股总股本比[：:]\s*([\d.]+)%', text)
+                if m:
+                    data["pledge_ratio"] = float(m.group(1))
 
                 # 记录解析失败的关键字段
                 missing_fields = [f for f in ["pe_dynamic", "pb", "total_mcap_yi", "pledge_ratio"]
@@ -1369,7 +1704,7 @@ def fetch_stock_homepage(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -1450,7 +1785,7 @@ def fetch_stock_equity_history(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -1678,7 +2013,7 @@ def fetch_stock_holder(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -1783,13 +2118,51 @@ def fetch_stock_position(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
 
 # ── 14. 季频成长+现金流（同花顺 finance.html，通过 playwright）──
 @cached(ttl=3600)
+def _normalize_financial_changes(raw_changes) -> list[dict]:
+    """Flatten 指标变动说明 tables while preserving each table's report period.
+
+    New page extraction returns ``[{"period": "2026-06-30", "rows": [...]}, ...]``
+    (the table's id is ``data_YYYY-MM-DD``).  Legacy list-of-rows input is still
+    accepted, but its rows keep period="" so the renderer marks them unknown
+    instead of mis-attributing them to the latest matrix period.
+    """
+    changes_data: list[dict] = []
+    for change_table in raw_changes or []:
+        if isinstance(change_table, dict):
+            table_period = str(change_table.get("period") or "").strip()
+            table_rows = change_table.get("rows") or []
+        else:
+            table_period = ""
+            table_rows = change_table or []
+        if not (
+            len(table_period) == 10
+            and table_period[4] == "-"
+            and table_period[7] == "-"
+            and table_period[:4].isdigit()
+            and table_period[5:7].isdigit()
+            and table_period[8:10].isdigit()
+        ):
+            table_period = ""
+        for r in table_rows[1:]:  # skip header
+            if len(r) >= 5:
+                changes_data.append({
+                    "subject": r[0],
+                    "current": r[1],
+                    "previous": r[2],
+                    "change_pct": r[3],
+                    "reason": str(r[4])[:150],
+                    "period": table_period,
+                })
+    return changes_data
+
+
 def fetch_financial_quarterly(code: str):
     """
     通过 playwright 访问同花顺 F10 finance 页面，提取:
@@ -1841,15 +2214,21 @@ def fetch_financial_quarterly(code: str):
                     }
 
                     // --- 2. 指标变动说明: header 含"变动科目"+"变动原因"的表格 ---
+                    // 每张表的 id 是 data_YYYY-MM-DD，对应一个独立报告期；必须保留
+                    // 该期间，不能把多张表的行混在一起后统一当成最新期。
                     for (const t of tables) {
                         const headerText = (t.rows[0]?.textContent || '').trim();
                         if (headerText.includes('变动科目') && headerText.includes('变动原因')) {
                             const rows = [];
                             for (const tr of t.querySelectorAll('tr')) {
-                                const cells = Array.from(tr.querySelectorAll('td, th')).map(c => c.textContent.trim());
+                                const cells = Array.from(tr.querySelectorAll('th, td')).map(c => c.textContent.trim());
                                 if (cells.length >= 5) rows.push(cells);
                             }
-                            if (rows.length > 1) out.changes.push(rows);
+                            if (rows.length > 1) {
+                                const rawId = t.id || '';
+                                const tablePeriod = rawId.startsWith('data_') ? rawId.slice(5) : '';
+                                out.changes.push({ period: tablePeriod, rows: rows });
+                            }
                         }
                     }
 
@@ -2035,14 +2414,7 @@ def fetch_financial_quarterly(code: str):
                     summary["每股收益"] = latest["EPS"]
 
                 # === 2. 指标变动说明 ===
-                changes_data = []
-                for table_rows in raw.get("changes", []):
-                    for r in table_rows[1:]:  # skip header
-                        if len(r) >= 5:
-                            changes_data.append({
-                                "subject": r[0], "current": r[1], "previous": r[2],
-                                "change_pct": r[3], "reason": r[4][:150]
-                            })
+                changes_data = _normalize_financial_changes(raw.get("changes", []))
 
                 # === 3. 审计意见 ===
                 audit_data = raw.get("audit", [])
@@ -2076,7 +2448,7 @@ def fetch_financial_quarterly(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -2158,7 +2530,11 @@ def _parse_statement_flash(response_text: str) -> dict | None:
     }
 
 
-async def _fetch_three_statements(page, code: str) -> dict:
+async def _fetch_three_statements(
+    page,
+    code: str,
+    classes: tuple[str, ...] = ("balanceSheet", "incomeState", "cashFlow"),
+) -> dict:
     """在已打开的 finance.html 上点击资产负债表/利润表/现金流量表页签，
     拦截 Chrome 对 api/stock/finance/{code}_{type}.json 的响应，解析全量科目明细。
 
@@ -2213,8 +2589,9 @@ async def _fetch_three_statements(page, code: str) -> dict:
             finally:
                 page.remove_listener("response", on_response)
 
-        for cls in ("balanceSheet", "incomeState", "cashFlow"):
-            await _capture_one(cls)
+        for cls in classes:
+            if cls in _REPORT_TYPE_TO_URL:
+                await _capture_one(cls)
 
         return result
     except Exception as e:
@@ -2823,6 +3200,22 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                         *list(response_tasks), return_exceptions=True
                     )
 
+                statements: dict = {}
+                if page_name == "finance":
+                    try:
+                        statements = (
+                            await _fetch_three_statements(
+                                pw_page, code, classes=("balanceSheet",)
+                            )
+                            or {}
+                        )
+                    except Exception as stmt_exc:
+                        logger.warning(
+                            "finance snapshot statements failed for %s: %s",
+                            code,
+                            str(stmt_exc)[:200],
+                        )
+
                 return {
                     "success": True,
                     "code": code,
@@ -2833,6 +3226,7 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                     "announcements": announcements,
                     "texts": texts,
                     "responses": responses,
+                    "statements": statements,
                     "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 }
             except Exception as e:
@@ -2844,15 +3238,176 @@ def fetch_f10_snapshot(code: str, page: str = "finance"):
                 if pw_page is not None:
                     await pw_page.close()
 
-    return asyncio.run(_do_query())
+    return _run_async(_do_query)
 
 
 # ── fetch_stock_industry_peers: 同行业对标（同花顺 field.html）──
 @cached(ttl=3600)
+def _select_industry_peer_table(tables, code: str, stock_name: str = ""):
+    """Pick the target's industry peer table without relying on fixed titles.
+
+    Signals used, in order: target code present in data rows, financial peer
+    header schema, latest period, deepest industry path (三级 beats 二级),
+    declared company count matching data-row count.  If the page changes its
+    headings or table order these structural signals still select the same
+    universe instead of falling back to the largest table.
+    """
+    import re as _re
+
+    candidates = []
+    for index, table in enumerate(tables or []):
+        rows = table.get("rows") or []
+        if len(rows) < 2:
+            continue
+        header_idx = None
+        headers = []
+        for i, row in enumerate(rows[:3]):
+            joined = " ".join(str(cell or "") for cell in row)
+            if (
+                ("代码" in joined and ("简称" in joined or "名称" in joined))
+                or any("每股收益" in str(cell) or "营业总收入" in str(cell) for cell in row)
+            ):
+                header_idx = i
+                headers = [str(cell or "").strip() for cell in row]
+                break
+        if header_idx is None:
+            continue
+        code_idx = next((i for i, h in enumerate(headers) if "代码" in h), None)
+        if code_idx is None:
+            code_idx = 0
+        name_idx = next(
+            (i for i, h in enumerate(headers) if "简称" in h or "名称" in h), None
+        )
+        financial_headers = [
+            h for h in headers
+            if any(k in h for k in (
+                "每股收益", "每股净资产", "每股现金流", "净利润", "营业总收入",
+                "总资产", "净资产收益率", "股东权益", "销售毛利率", "总股本",
+                "ROE", "毛利率",
+            ))
+        ]
+        if len(financial_headers) < 2:
+            continue
+        data_rows = [row for row in rows[header_idx + 1:] if len(row) > code_idx]
+        target_row = None
+        for row in data_rows:
+            row_code = str(row[code_idx] if code_idx < len(row) else "").strip()
+            row_name = (
+                str(row[name_idx]).strip()
+                if name_idx is not None and name_idx < len(row)
+                else ""
+            )
+            if row_code == str(code) or (stock_name and row_name == stock_name):
+                target_row = row
+                break
+        if target_row is None:
+            continue
+
+        path = str(table.get("path") or "").strip()
+        parts = [
+            part.strip()
+            for part in _re.split(r"\s*(?:--|—|–|->|＞|>|/)\s*", path)
+            if part.strip()
+        ]
+        depth = len(parts)
+        if depth == 0:
+            # Heading wording may change; table ids such as hy3_table_1 are
+            # only a weak fallback hint, never the primary selector.
+            id_match = _re.search(r"hy(\d+)", str(table.get("table_id") or ""))
+            if id_match:
+                depth = int(id_match.group(1))
+        coded_rows = [
+            row for row in data_rows
+            if _re.fullmatch(r"\d{6}", str(row[code_idx] if code_idx < len(row) else "").strip())
+        ]
+        if not coded_rows:
+            coded_rows = data_rows
+        if len(coded_rows) < 1:
+            continue
+
+        peers = []
+        for row in coded_rows:
+            row_code = str(row[code_idx] if code_idx < len(row) else "").strip()
+            if row is target_row or row_code == str(code):
+                continue
+            peer = {"name": row_code}
+            for i, header in enumerate(headers):
+                if i == code_idx or not header or i >= len(row):
+                    continue
+                value = str(row[i] or "").strip()
+                if value:
+                    peer[header] = value
+            peers.append(peer)
+
+        target_rank = ""
+        rank_col = next((i for i, h in enumerate(headers) if "排名" in h), None)
+        if rank_col is not None and rank_col < len(target_row):
+            raw_rank = str(target_row[rank_col] or "").strip()
+            rank_match = _re.search(r"\d+", raw_rank)
+            if rank_match:
+                target_rank = f"第{rank_match.group()}名"
+        if not target_rank:
+            eps_col = next((i for i, h in enumerate(headers) if "每股收益" in h), None)
+            if eps_col is not None:
+                values = []
+                for row in coded_rows:
+                    try:
+                        values.append((
+                            float(str(row[eps_col]).replace(",", "")),
+                            str(row[code_idx]).strip(),
+                        ))
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                target_val = next(
+                    (v for v, c in values if c == str(code)), None
+                )
+                if target_val is not None:
+                    rank = 1 + sum(1 for v, c in values if c != str(code) and v > target_val)
+                    target_rank = f"第{rank}名（按{headers[eps_col]}）"
+
+        declared = table.get("declared_count")
+        try:
+            declared_int = int(declared) if declared is not None else None
+        except (TypeError, ValueError):
+            declared_int = None
+        period = str(table.get("period") or "").strip()
+        candidates.append({
+            "index": index,
+            "path": path,
+            "depth": depth,
+            "period": period,
+            "declared_count": declared_int,
+            "universe_count": len(coded_rows),
+            "peers": peers,
+            "companyRank": target_rank,
+            "table_id": str(table.get("table_id") or ""),
+        })
+
+    if not candidates:
+        return None
+    with_period = [c for c in candidates if c["period"]]
+    pool = with_period or candidates
+    if with_period:
+        latest = max(c["period"] for c in pool)
+        pool = [c for c in pool if c["period"] == latest]
+    max_depth = max(c["depth"] for c in pool)
+    pool = [c for c in pool if c["depth"] == max_depth]
+    pool.sort(
+        key=lambda c: (
+            1 if c["declared_count"] is not None
+            and c["declared_count"] == c["universe_count"] else 0,
+            -c["index"],
+        ),
+        reverse=True,
+    )
+    return pool[0]
+
+
 def fetch_stock_industry_peers(code: str):
     """
-    通过 playwright 访问同花顺 F10 field 页面，提取同行业公司财务指标对比。
-    返回: 行业分类、同行公司列表(含每股收益/ROE/毛利率/净利润等)、本公司排名。
+    通过 playwright 访问同花顺 F10 field 页面，提取行业地位与同行业公司对比。
+    表格选择使用结构/语义信号（目标代码、行业路径深度、报告期、表头），
+    不依赖固定标题或 table 下标。
     """
     import asyncio
     try:
@@ -2871,98 +3426,114 @@ def fetch_stock_industry_peers(code: str):
                     f"https://basic.10jqka.com.cn/{code}/field.html",
                     wait_until="domcontentloaded", timeout=15000
                 )
-                # 信号等待: 行业分类/同行对比渲染完成
                 await _wait_for_ready(
                     page,
                     lambda: page.evaluate(
-                        "() => !!(document.body && (document.body.innerText.includes('行业分类') || document.body.innerText.includes('同行业')))"
+                        "() => !!(document.body && (document.body.innerText.includes('行业分类') || document.body.innerText.includes('同行业') || document.querySelectorAll('table').length >= 2))"
                     ),
                     timeout=12.0,
                 )
 
                 text = await page.evaluate("() => document.body.innerText")
-                lines = [l.strip() for l in text.split("\n") if l.strip()]
                 import re as re_f
 
-                out = {"industry": "", "peers": [], "companyRank": ""}
-
-                # 行业分类: 优先从 DOM 元素提取，fallback 到 innerText 正则
-                industry_found = await page.evaluate("""() => {
-                    for (const el of document.querySelectorAll('div, span, p, td, th')) {
-                        const t = el.textContent.trim();
-                        if (t.includes('行业分类') && t.length < 200) {
-                            const m = t.match(/行业分类[：:]\\s*(.+?)(?:（共\\d+家）|$)/);
-                            if (m) return m[1].trim();
+                tables = await page.evaluate(r"""() => {
+                    const norm = (s) => (s || '').trim().replace(/\s+/g, ' ');
+                    const pathRe = /([\u4e00-\u9fffA-Za-z0-9ⅠⅡⅢⅣⅤIVX]+(?:\s*(?:--|—|–|->|＞|>|\/)\s*[\u4e00-\u9fffA-Za-z0-9ⅠⅡⅢⅣⅤIVX]+){1,5})\s*[（(]\s*共\s*(\d+)\s*家\s*[）)]/;
+                    const visibleChain = (el) => {
+                        let n = el;
+                        while (n && n.nodeType === 1) {
+                            const st = getComputedStyle(n);
+                            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                            n = n.parentElement;
                         }
-                    }
-                    return null;
-                }""")
-                if industry_found:
-                    out["industry"] = industry_found
-                else:
-                    for l in lines:
-                        m = re_f.search(r'行业分类[：:]\s*(.+?)(?:（共\d+家）|$)', l)
-                        if m:
-                            out["industry"] = m.group(1).strip()
-                            break
-
-                # 排名: 优先从 DOM 元素提取，fallback 到 innerText 正则
-                rank_found = await page.evaluate("""() => {
-                    for (const el of document.querySelectorAll('div, span, p, td, th')) {
-                        const t = el.textContent.trim();
-                        if (t.length < 50) {
-                            const m = t.match(/第(\\d+)名/);
-                            if (m) return '第' + m[1] + '名';
+                        return true;
+                    };
+                    const precedingPath = (table) => {
+                        let n = table;
+                        for (let level = 0; level < 8 && n; level++) {
+                            let prev = n.previousElementSibling;
+                            let steps = 0;
+                            while (prev && steps < 8) {
+                                const txt = norm(prev.innerText || prev.textContent || '');
+                                const m = txt.match(pathRe);
+                                if (m) {
+                                    return {path: norm(m[1]), declared: parseInt(m[2], 10), text: txt.slice(0, 240)};
+                                }
+                                prev = prev.previousElementSibling;
+                                steps++;
+                            }
+                            n = n.parentElement;
                         }
-                    }
-                    return null;
-                }""")
-                if rank_found:
-                    out["companyRank"] = rank_found
-                else:
-                    for l in lines:
-                        m = re_f.search(r'第(\d+)名', l)
-                        if m:
-                            out["companyRank"] = f"第{m.group(1)}名"
-                            break
-
-                if not out["industry"]:
-                    import logging
-                    logging.getLogger("playwright_service").warning(
-                        "fetch_stock_industry_peers: industry not found for %s", code
-                    )
-
-                # 同行数据: 从页面表格提取
-                tables = await page.evaluate("""() => {
-                    const ts = document.querySelectorAll('table');
-                    const result = [];
-                    for (const table of ts) {
+                        return null;
+                    };
+                    const periodOf = (table) => {
+                        let n = table.parentElement;
+                        for (let level = 0; level < 5 && n; level++) {
+                            const dates = [];
+                            for (const el of n.querySelectorAll('*')) {
+                                if (el.children.length) continue;
+                                const t = norm(el.textContent || '');
+                                if (/^20\d{2}[-/]\d{1,2}[-/]\d{1,2}$/.test(t) && !dates.includes(t)) dates.push(t);
+                            }
+                            if (dates.length) {
+                                const ts = [...n.querySelectorAll('table')];
+                                const pos = ts.indexOf(table);
+                                if (pos >= 0 && pos < dates.length) return dates[pos];
+                            }
+                            n = n.parentElement;
+                        }
+                        return '';
+                    };
+                    const out = [];
+                    for (const table of document.querySelectorAll('table')) {
                         const rows = [];
                         for (const tr of table.querySelectorAll('tr')) {
-                            const cells = Array.from(tr.querySelectorAll('td, th')).map(td => td.textContent.trim());
-                            if (cells.length >= 3) rows.push(cells);
+                            const cells = [...tr.querySelectorAll('td, th')]
+                                .map(td => norm(td.innerText || td.textContent || ''));
+                            if (cells.length >= 2) rows.push(cells);
                         }
-                        if (rows.length >= 3) result.push(rows);
+                        if (rows.length < 2) continue;
+                        const meta = precedingPath(table);
+                        out.push({
+                            rows: rows,
+                            path: meta ? meta.path : '',
+                            declared_count: meta ? meta.declared : null,
+                            section_text: meta ? meta.text : '',
+                            period: periodOf(table),
+                            visible: visibleChain(table),
+                            table_id: table.id || '',
+                            table_class: typeof table.className === 'string' ? table.className : '',
+                        });
                     }
-                    return result;
+                    return out;
                 }""")
 
-                if tables:
-                    # 找最大的表格（同行数据）
-                    largest = max(tables, key=lambda t: len(t))
-                    if len(largest) >= 2:
-                        headers = largest[0]
-                        for row in largest[1:]:
-                            if len(row) >= 2:
-                                peer = {"name": row[0]}
-                                for i in range(1, min(len(row), len(headers))):
-                                    if headers[i] and row[i]:
-                                        peer[headers[i]] = row[i]
-                                out["peers"].append(peer)
+                selected = _select_industry_peer_table(tables, code)
+                if selected is None:
+                    return {
+                        "success": False,
+                        "error": f"field.html 未找到包含 {code} 的行业同行表（页面结构可能已变化）",
+                    }
 
-                if not out.get("peers"):
-                    return {"success": False, "error": f"field.html 无 {code} 行业对比数据"}
+                industry = selected["path"]
+                if not industry:
+                    for line in [l.strip() for l in text.split("\n") if l.strip()]:
+                        m = re_f.search(r'行业分类[：:]\s*(.+?)(?:（共\d+家）|$)', line)
+                        if m:
+                            industry = m.group(1).strip()
+                            break
 
+                out = {
+                    "industry": industry or "N/A",
+                    "peers": selected["peers"],
+                    "companyRank": selected["companyRank"],
+                    "industry_level": selected["depth"],
+                    "peer_universe_count": selected["universe_count"],
+                    "peer_count": len(selected["peers"]),
+                    "period": selected["period"],
+                    "table_id": selected["table_id"],
+                }
                 return {"success": True, "data": out, "source": "同花顺F10"}
             finally:
                 try:
@@ -2971,7 +3542,7 @@ def fetch_stock_industry_peers(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -3045,7 +3616,7 @@ def fetch_concept_blocks_wencai(code: str):
                 finally:
                     pass  # CDP browser shared - don't close
 
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except ImportError as e:
         return {"success": False, "error": f"依赖缺失: {e}"}
     except Exception as e:
@@ -3169,9 +3740,31 @@ def fetch_stock_concept(code: str, market: str = "", name: str = ""):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+
+
+def _to_number(value):
+    """Parse 问财 numeric values that may be formatted strings.
+
+    The latest row from 问财 is sometimes a raw float string such as
+    ``"9.1699352004E8"`` while older rows are JSON numbers.  Normalize both
+    to float so downstream formatting/units are consistent.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "")
+    if not text or text in {"--", "-", "N/A", "—"}:
+        return None
+    if text.endswith("%"):
+        text = text[:-1]
+    try:
+        return float(text)
+    except (ValueError, TypeError):
+        return None
 
 
 # ── 16. 个股资金流时序+概念（通过 playwright 拉问财 barline3）──
@@ -3225,23 +3818,33 @@ def fetch_fund_flow_wencai(code: str):
                             if st == "barline3" and datas:
                                 if "主力资金" in cols:
                                     for row in datas:
+                                        # 成交额(元) != 成交量(手/股).  Never
+                                        # fall back between them: mixing units in
+                                        # one field silently corrupts volume.
                                         fund_flow.append({
                                             "date": row.get("时间", "") or row.get("时间周期", ""),
-                                            "main_force_net": row.get("主力资金"),
-                                            "volume": row.get("成交额") or row.get("成交量"),
+                                            "main_force_net": _to_number(row.get("主力资金")),
+                                            "volume": _to_number(row.get("成交量")),
+                                            "amount": _to_number(row.get("成交额")),
+                                            "close": _to_number(row.get("收盘价")),
+                                            "pct_chg": _to_number(row.get("涨跌幅")),
                                         })
                                 elif "dde散单净流入" in cols:
                                     for row in datas:
                                         dde_flow.append({
                                             "date": row.get("时间", ""),
-                                            "dde_retail_net": row.get("dde散单净流入"),
-                                            "close": row.get("收盘价") or row.get("股价走势"),
+                                            "dde_retail_net": _to_number(row.get("dde散单净流入")),
+                                            "close": _to_number(row.get("收盘价") or row.get("股价走势")),
+                                            "pct_chg": _to_number(row.get("涨跌幅")),
                                         })
                                 if "dde散户数量" in cols:
                                     for row in datas:
                                         dde_retail_quantity.append({
                                             "date": row.get("时间", ""),
-                                            "dde_retail_qty": row.get("dde散户数量"),
+                                            "dde_retail_qty": _to_number(row.get("dde散户数量")),
+                                            # 问财 2026 版将收盘价放在“股价走势”列
+                                            "close": _to_number(row.get("股价走势") or row.get("收盘价")),
+                                            "pct_chg": _to_number(row.get("涨跌幅")),
                                         })
 
                             if st == "impressionLabel" and datas:
@@ -3268,7 +3871,7 @@ def fetch_fund_flow_wencai(code: str):
                 finally:
                     pass  # CDP browser shared - don't close
 
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except ImportError as e:
         return {"success": False, "error": f"依赖缺失: {e}"}
     except Exception as e:
@@ -3330,7 +3933,7 @@ def fetch_stock_levels(code: str):
                 finally:
                     pass  # CDP browser shared - don't close
 
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except ImportError as e:
         return {"success": False, "error": f"依赖缺失: {e}"}
     except Exception as e:
@@ -3411,7 +4014,7 @@ def fetch_wencai_all(code: str):
                 finally:
                     pass  # CDP browser shared - don't close
 
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except ImportError as e:
         return {"success": False, "error": f"依赖缺失: {e}"}
     except Exception as e:
@@ -3809,7 +4412,7 @@ def fetch_eps_forecast(code: str):
                     except Exception:
                         pass
 
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except ImportError as e:
         return {"success": False, "error": f"依赖缺失: {e}"}
     except Exception as e:
@@ -3918,7 +4521,7 @@ def fetch_executive_changes(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -3933,6 +4536,7 @@ def fetch_company_events(code: str):
     3. 股东持股变动（公告日期/变动股东/变动数量/交易均价/剩余股份总数/变动期间/变动途径）
     4. 担保明细（序号/担保金额/币种/担保期限/担保方/担保类型/被担保方）
     5. 违规处理（公告日期/处罚金额/处罚类型/处理人/处罚原因）
+    6. 机构调研（按日期 tab 配对隐藏的 .sv_cont 问答正文 + 机构名单/家数）
     """
     import asyncio
     try:
@@ -4088,21 +4692,85 @@ def fetch_company_events(code: str):
                             if (Object.keys(violation).length > 0) out.violations.push(violation);
                         }
 
-                        // 6. 机构调研: header含"机构类别"+"调研机构"
-                        else if (section.includes('机构调研') || rows[0].join('').includes('机构类别')) {
-                            for (let r = 1; r < rows.length; r++) {
-                                if (rows[r].length >= 2) {
-                                    const category = rows[r][0];
-                                    const institutions = rows[r][1].replace(/查看更多|收起更多/g, '').replace(/\\n/g, ' ').replace(/\\s+/g, ' ').trim();
-                                    if (category && institutions) {
-                                        out.research_visits.push({
-                                            category: category,
-                                            institutions: institutions.slice(0, 300)
-                                        });
+                    }
+
+                    // 6. 机构调研：按日期 tab 配对 m_tab_content 面板。
+                    //    每个面板 = 机构名单表 + 隐藏的 .sv_cont 问答正文；
+                    //    隐藏面板是 display:none，必须用 textContent，不能用 innerText。
+                    let surveyRoot = document.querySelector('#survey');
+                    if (!surveyRoot) {
+                        for (const h of document.querySelectorAll('h2')) {
+                            if ((h.textContent || '').includes('机构调研')) {
+                                surveyRoot = h.closest('.m_box') || h.parentElement;
+                                break;
+                            }
+                        }
+                    }
+                    if (surveyRoot) {
+                        const clean = (s) => (s || '').replace(/\\u3000/g, ' ')
+                            .replace(/\\r/g, '')
+                            .split('\\n')
+                            .map(x => x.replace(/[ \\t]+/g, ' ').trim())
+                            .filter(Boolean)
+                            .join('\\n');
+                        let dateNodes = surveyRoot.querySelectorAll('.m_tab a.tdates');
+                        if (!dateNodes.length) dateNodes = surveyRoot.querySelectorAll('.m_tab a');
+                        const dates = Array.from(dateNodes)
+                            .map(a => (a.textContent || '').trim())
+                            .filter(Boolean);
+                        const panels = Array.from(surveyRoot.querySelectorAll('.m_tab_content'));
+                        const visits = [];
+                        panels.forEach((panel, idx) => {
+                            const table = panel.querySelector('table');
+                            const categories = [];
+                            if (table) {
+                                for (const tr of table.querySelectorAll('tbody tr')) {
+                                    const cells = Array.from(tr.querySelectorAll('td'));
+                                    if (cells.length < 2) continue;
+                                    const category = (cells[0].textContent || '').trim();
+                                    const names = Array.from(cells[1].querySelectorAll('a'))
+                                        .map(a => (a.textContent || '').trim())
+                                        .filter(t => t && t !== '查看更多' && t !== '收起更多');
+                                    const instText = names.length
+                                        ? names.join('、')
+                                        : clean(cells[1].textContent)
+                                            .replace(/查看更多|收起更多/g, '').trim();
+                                    if (category && instText) {
+                                        categories.push({ category, institutions: instText });
                                     }
                                 }
                             }
-                        }
+                            const caption = table && table.querySelector('caption')
+                                ? clean(table.querySelector('caption').textContent)
+                                : '';
+                            const countMatch = caption.match(/共有\\s*(\\d+)\\s*家/);
+                            const institutionCount = countMatch
+                                ? parseInt(countMatch[1], 10)
+                                : null;
+                            const sv = panel.querySelector('.sv_cont');
+                            let content = '';
+                            if (sv) {
+                                const items = Array.from(
+                                    sv.querySelectorAll('.cont-container li, .J_pageritem')
+                                ).map(li => clean(li.textContent)).filter(Boolean);
+                                content = items.length
+                                    ? items.join('\\n')
+                                    : clean(sv.textContent);
+                            }
+                            const date = dates[idx] || '';
+                            if (date || categories.length || content) {
+                                visits.push({
+                                    date,
+                                    institution_count: institutionCount,
+                                    categories,
+                                    institutions: categories
+                                        .map(c => `${c.category}: ${c.institutions}`)
+                                        .join('；'),
+                                    content,
+                                });
+                            }
+                        });
+                        if (visits.length) out.research_visits = visits;
                     }
 
                     return out;
@@ -4131,7 +4799,7 @@ def fetch_company_events(code: str):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -4266,7 +4934,7 @@ def fetch_stock_dividend(code: str, market: str = "", name: str = ""):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -4371,7 +5039,7 @@ def fetch_stock_news_f10(code: str, limit: int = 15):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -4593,7 +5261,7 @@ def _fetch_industry_hotmap_core(level: str = "bk2", top_n: int = 20):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -4805,7 +5473,7 @@ def fetch_industry_board(top_n: int = 20):
                     pass
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -4909,7 +5577,7 @@ def fetch_global_news_cls(limit: int = 20):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5006,7 +5674,7 @@ def fetch_global_news_em(limit: int = 20):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5138,7 +5806,7 @@ def fetch_stock_news_em(limit: int = 20):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5268,7 +5936,7 @@ def fetch_search_bing(q: str, count: int = 20, freshness: str = ""):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5421,7 +6089,7 @@ def fetch_search_quark(q: str, count: int = 10):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5633,7 +6301,7 @@ def fetch_article(url: str, max_chars: int = 3000):
                 return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
     try:
-        return asyncio.run(_do_query())
+        return _run_async(_do_query)
     except Exception as e:
         return {"success": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
 
@@ -5705,6 +6373,8 @@ class DataHandler(BaseHTTPRequestHandler):
                 "service": "playwright-data-service",
                 "cache_keys": len(_cache),
                 "uptime": round(time.time() - _start_time, 1),
+                "pools": _pool_stats(),
+                "queue_timeout_s": QUEUE_TIMEOUT,
             })
             return
 
@@ -5735,6 +6405,17 @@ class DataHandler(BaseHTTPRequestHandler):
                 self._send_error(400, err)
                 return
 
+        request_id = str(self.headers.get("X-Request-Id") or "").strip()
+        raw_timeout_ms = self.headers.get("X-Client-Timeout-Ms")
+        client_timeout_ms = None
+        if raw_timeout_ms:
+            try:
+                client_timeout_ms = float(raw_timeout_ms)
+            except (TypeError, ValueError):
+                client_timeout_ms = None
+        request_ctx = _begin_request_context(path, client_timeout_ms)
+        started_at = time.monotonic()
+        result = None
         try:
             import inspect
             sig = inspect.signature(func)
@@ -5759,7 +6440,7 @@ class DataHandler(BaseHTTPRequestHandler):
                         kwargs[k] = v
                 # 缓存快速路径 + SWR/single-flight:
                 # fresh → 直返(无锁); stale → 返回旧数据+后台刷新(零等待);
-                # miss → single-flight 合并并发冷调用(锁外等待 leader)。
+                # miss → single-flight 合并并发冷调用(分池等待 leader)。
                 result = _serve_cached(func, args, kwargs)
             else:
                 result = _serve_cached(func, (), {})
@@ -5768,10 +6449,28 @@ class DataHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass  # 客户端已断开连接，忽略发送失败
         except Exception as e:
+            result = {"success": False, "error": f"{type(e).__name__}: {str(e)[:300]}",
+                      "error_code": "error", "retryable": False}
             try:
-                self._send_error(500, f"{type(e).__name__}: {str(e)[:300]}")
+                self._send_json(result, 500)
             except Exception:
                 pass  # 客户端已断开连接，忽略发送失败
+        finally:
+            elapsed = time.monotonic() - started_at
+            ok = isinstance(result, dict) and bool(result.get("success"))
+            if not ok:
+                err_code = result.get("error_code") if isinstance(result, dict) else ""
+                logger.warning(
+                    "route=%s pool=%s request_id=%s elapsed=%.2fs ok=%s error_code=%s error=%s",
+                    path,
+                    request_ctx.get("pool", ""),
+                    request_id or "-",
+                    elapsed,
+                    ok,
+                    err_code or "-",
+                    str((result or {}).get("error", ""))[:200] if isinstance(result, dict) else "",
+                )
+            _clear_request_context()
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -5788,7 +6487,14 @@ class DataHandler(BaseHTTPRequestHandler):
         elapsed = ""
         if hasattr(self, '_request_time'):
             elapsed = f" [{time.time() - self._request_time:.2f}s]"
-        msg = f"{self.client_address[0]} - {args[0]} {args[1]}{elapsed}"
+        request_id = ""
+        try:
+            header_id = self.headers.get("X-Request-Id") if getattr(self, "headers", None) else None
+            if header_id:
+                request_id = f" req={str(header_id)[:24]}"
+        except Exception:
+            request_id = ""
+        msg = f"{self.client_address[0]} - {args[0]} {args[1]}{elapsed}{request_id}"
         print(f"[{time.strftime('%H:%M:%S')}] {msg}")
         logger.info("%s", msg)
 
@@ -5825,6 +6531,11 @@ def main():
     _log_and_print(f"健康检查: http://{args.host}:{args.port}/api/health")
     _log_and_print(f"路由列表: http://{args.host}:{args.port}/api/routes")
     _log_and_print(f"缓存 TTL: {CACHE_TTL}s")
+    _log_and_print(
+        "页面池: "
+        + ", ".join(f"{name}={size}" for name, size in POOL_SIZES.items())
+        + f" | queue_timeout={QUEUE_TIMEOUT:.1f}s"
+    )
     _log_and_print(f"日志文件: {log_path}")
     if not cdp_ok:
         _log_and_print("⚠ Chrome CDP 不可用，部分功能受限", logging.WARNING)

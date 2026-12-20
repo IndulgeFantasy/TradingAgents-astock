@@ -61,6 +61,106 @@ def test_evidence_header_and_sources(ledger):
     assert "[e1] get_stock_kline_full" in evidence.source_line(sources[0])
 
 
+def test_source_level_and_status_from_artifact(ledger):
+    from tradingagents.contracts.tools import Provenance, ToolResult
+
+    primary = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="policy",
+        tool_name="get_company_announcements",
+        args={"ticker": "600519"},
+        content="公告",
+        artifact=ToolResult(
+            text="公告",
+            provenance=Provenance(
+                source="巨潮资讯网",
+                as_of="2026-12-08",
+                source_level="primary",
+                source_status="ok",
+            ),
+        ),
+    )
+    empty = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="policy",
+        tool_name="get_policy_documents",
+        args={"query": "半导体"},
+        content="无政策",
+        artifact=ToolResult(
+            text="无政策",
+            provenance=Provenance(
+                source="中国政府网政策文件库",
+                as_of="2026-12-08",
+                source_level="primary",
+                source_status="empty",
+            ),
+        ),
+    )
+    unavailable = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="policy",
+        tool_name="get_policy_documents",
+        args={"query": "半导体"},
+        content="数据源不可用",
+        artifact=ToolResult(
+            text="数据源不可用",
+            provenance=Provenance(
+                source="中国政府网政策文件库",
+                as_of="2026-12-08",
+                source_level="primary",
+                source_status="unavailable",
+            ),
+        ),
+    )
+    media = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="news",
+        tool_name="get_news",
+        args={"ticker": "600519"},
+        content="媒体新闻",
+    )
+    other = evidence.record_tool_evidence(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_stock_kline_full",
+        args={},
+        content="kline",
+    )
+
+    assert primary["source_level"] == "primary"
+    assert primary["source_status"] == "ok"
+    assert empty["source_status"] == "empty"
+    assert unavailable["source_status"] == "unavailable"
+    assert media["source_level"] == "media_report"
+    assert other["source_level"] == "secondary"
+    assert "level: primary" in evidence.source_line(
+        evidence.evidence_sources([primary])[0]
+    )
+    assert "status: unavailable" in evidence.source_line(
+        evidence.evidence_sources([unavailable])[0]
+    )
+    counts = evidence.source_level_summary(
+        [primary, empty, unavailable, media, other]
+    )
+    assert counts == {
+        "primary_verified": 1,
+        "primary_empty": 1,
+        "primary_unavailable": 1,
+        "media_report": 1,
+        "secondary": 1,
+        "unknown": 0,
+    }
+    state = {}
+    evidence.attach_evidence_snapshot(state, "600519", "2026-12-08")
+    assert state["evidence_records"][0]["source_level"] == "primary"
+    assert state["evidence_sources"][0]["source_status"] == "ok"
+
+
 def test_citation_summary_detects_known_unknown_and_uncited(ledger):
     evidence.record_tool_evidence(
         ticker="600519",

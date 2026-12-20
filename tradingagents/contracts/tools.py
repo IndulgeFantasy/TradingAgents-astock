@@ -23,6 +23,8 @@ class Provenance:
     after: tuple[str, ...] = ()
     subject: str = ""
     notes: tuple[str, ...] = ()
+    source_level: str = ""
+    source_status: str = ""
 
 
 @dataclass(frozen=True)

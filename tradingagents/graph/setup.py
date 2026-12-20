@@ -1,8 +1,12 @@
 # TradingAgents/graph/setup.py
 
+import logging
 from typing import Any, Dict
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+
+from tradingagents.utils.prompt_safety import sanitize_instrument_identity
 
 from tradingagents.agents.utils.agent_utils import create_msg_delete
 from tradingagents.agents.analysts.fundamentals_analyst import create_fundamentals_analyst
@@ -24,6 +28,42 @@ from tradingagents.agents.trader.trader import create_trader
 from tradingagents.agents.utils.agent_states import AgentState
 
 from .conditional_logic import ConditionalLogic
+
+logger = logging.getLogger(__name__)
+
+_ANALYST_REPORT_FIELDS = (
+    "market_report",
+    "sentiment_report",
+    "news_report",
+    "fundamentals_report",
+    "policy_report",
+    "hot_money_report",
+    "lockup_report",
+)
+
+
+def _with_instrument_identity_guard(node):
+    """Wrap an analyst node so model-invented ticker descriptors are stripped."""
+    def wrapped(state):
+        result = node(state)
+        if not isinstance(result, dict):
+            return result
+        ticker = str(state.get("company_of_interest") or "").strip()
+        if not ticker:
+            return result
+        for field in _ANALYST_REPORT_FIELDS:
+            report = result.get(field)
+            if isinstance(report, str) and report:
+                cleaned = sanitize_instrument_identity(report, ticker)
+                if cleaned != report:
+                    logger.warning(
+                        "Sanitized instrument identity pollution in %s for %s",
+                        field,
+                        ticker,
+                    )
+                    result[field] = cleaned
+        return result
+    return wrapped
 
 
 # 需要综合全局信息做决策的两个节点走 deep 档，其余走 quick 档。
@@ -147,7 +187,10 @@ class GraphSetup:
 
         # Add analyst nodes to the graph
         for analyst_type, node in analyst_nodes.items():
-            workflow.add_node(f"{analyst_type.capitalize()} Analyst", node)
+            workflow.add_node(
+                f"{analyst_type.capitalize()} Analyst",
+                _with_instrument_identity_guard(node),
+            )
             workflow.add_node(
                 f"Msg Clear {analyst_type.capitalize()}", delete_nodes[analyst_type]
             )

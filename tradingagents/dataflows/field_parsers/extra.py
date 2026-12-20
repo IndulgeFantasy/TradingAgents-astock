@@ -234,3 +234,139 @@ def _parse_levels(text: str, status: str) -> dict[str, Any]:
         states=states,
         failed=False,
     )
+
+
+def _parse_f10_metrics(text: str, status: str) -> dict[str, Any]:
+    """Parse F10 metric query output including structured anomaly markers."""
+    if "F10 指标查询" not in text and "异常值提示" not in text:
+        return {}
+    anomalies: list[dict[str, Any]] = []
+    current_metric = ""
+    for line in text.splitlines():
+        if line.startswith("### "):
+            parts = line[4:].split(" | ")
+            current_metric = parts[-1].strip() if parts else ""
+            continue
+        for marker, severity in (("数据异常", "error"), ("数据可疑", "warning")):
+            token = f"[{marker}:"
+            if token not in line:
+                continue
+            before, _, reason = line.partition(token)
+            period_match = re.match(r"^\s*-\s*([^:：]+)\s*[:：]", before)
+            anomalies.append(
+                {
+                    "metric": current_metric,
+                    "period": period_match.group(1).strip() if period_match else "",
+                    "severity": severity,
+                    "level": marker,
+                    "reason": reason.rstrip(" ]").strip(),
+                }
+            )
+    header = re.search(
+        r"异常值提示:.*?数据异常\s*(\d+)\s*项，数据可疑\s*(\d+)\s*项",
+        text,
+    )
+    error_count = int(header.group(1)) if header else sum(
+        1 for item in anomalies if item["severity"] == "error"
+    )
+    warning_count = int(header.group(2)) if header else sum(
+        1 for item in anomalies if item["severity"] == "warning"
+    )
+    failed = status == "error" or "未解析出任何指标表格" in text
+    result = _result(
+        source=_source_line(text) or "同花顺F10",
+        as_of=_as_of_line(text),
+        revision="final",
+        states=[],
+        failed=failed,
+    )
+    result.update(
+        {
+            "anomalies": anomalies,
+            "anomaly_count": error_count,
+            "suspicious_count": warning_count,
+        }
+    )
+    return result
+
+
+def _parse_company_announcements(text: str, status: str) -> dict[str, Any]:
+    """Parse CNINFO announcement output and full-text extraction statuses."""
+    if "巨潮公告" not in text and "巨潮资讯网" not in text:
+        return {}
+    failed = _is_failure(text, status) or "数据源不可用" in text
+    states: list[dict[str, Any]] = []
+    if failed:
+        states.append(_state("公告列表", "missing", "巨潮公告源不可用", True))
+        result = _result(
+            source="巨潮资讯网",
+            as_of=_as_of_line(text),
+            revision="final",
+            states=states,
+            failed=True,
+        )
+        result.update({"body_statuses": {}, "announcement_count": 0,
+                       "body_extracted_count": 0, "body_missing_count": 0})
+        return result
+
+    count_match = re.search(r"#\s*共\s*(\d+)\s*条", text)
+    announcement_count = int(count_match.group(1)) if count_match else 0
+    statuses: dict[str, int] = {}
+    for match in re.finditer(
+        r"正文提取:\s*(?:[^，\n]+，\s*\d+\s*字，\s*)?状态\s*([a-zA-Z_]+)",
+        text,
+    ):
+        code = match.group(1).strip()
+        statuses[code] = statuses.get(code, 0) + 1
+    for match in re.finditer(
+        r"正文提取:\s*(download_failed|parse_failed|parser_unavailable|scanned|skipped_limit|not_requested)\b",
+        text,
+    ):
+        code = match.group(1).strip()
+        # Completed lines ("状态 ok") do not match the failure-only pattern.
+        if code in statuses and f"状态 {code}" in text:
+            continue
+        statuses[code] = statuses.get(code, 0) + 1
+    missing_codes = ("download_failed", "parse_failed", "parser_unavailable", "scanned")
+    missing_parts = [f"{code}={statuses[code]}" for code in missing_codes if statuses.get(code)]
+    if missing_parts:
+        states.append(
+            _state(
+                "公告正文",
+                "missing",
+                "公告正文未抽取（" + "，".join(missing_parts) + "）",
+                retryable="download_failed" in statuses or "parse_failed" in statuses,
+            )
+        )
+    if statuses.get("skipped_limit"):
+        states.append(
+            _state(
+                "公告正文(策略性未提取)",
+                "empty",
+                f"skipped_limit={statuses['skipped_limit']}（仅自动提取前 N 条公告正文）",
+                False,
+            )
+        )
+    extracted = statuses.get("ok", 0)
+    missing_count = sum(
+        count for code, count in statuses.items()
+        if code in ("download_failed", "parse_failed", "parser_unavailable", "scanned")
+    )
+    mode_match = re.search(r"#\s*正文提取:\s*(auto|always|never)", text)
+    result = _result(
+        source="巨潮资讯网",
+        as_of=_as_of_line(text),
+        revision="final",
+        states=states,
+        failed=False,
+    )
+    result.update(
+        {
+            "body_statuses": statuses,
+            "announcement_count": announcement_count,
+            "body_extracted_count": extracted,
+            "body_missing_count": missing_count,
+            "full_text_mode": mode_match.group(1) if mode_match else "",
+        }
+    )
+    return result

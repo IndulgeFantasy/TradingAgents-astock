@@ -18,15 +18,18 @@
 - `get_news(ticker, start_date, end_date)`：获取公司相关的个股新闻，ticker 必须使用目标股票的 6 位代码；end_date 用分析日
 - `get_global_news(curr_date, look_back_days, limit)`：获取宏观经济和市场整体新闻，按 curr_date 截断
 - `get_web_search(curr_date, query, count, freshness)`：网页搜索（国内直连，引擎由配置 search_engine 决定，默认夸克 AI 含结构化 AI 总结，可切 Bing），检索定向问题——特定事件/传闻/政策原文/行业动态，返回标题/URL/摘要/来源域名/发布时间。历史分析会略去无发布日期的结果和 AI 总结
-- `get_article_content(curr_date, url, max_chars)`：打开搜索结果中的链接抓取正文（东财/财联社/新浪/证券时报/同花顺/微信有专用解析），命中权威来源且需看细节时调用；历史分析会拒绝发布日期晚于分析日或无法确认日期的文章
+- `get_article_content(curr_date, url, max_chars)`：打开搜索结果中的链接抓取正文（东财/财联社/新浪/证券时报/同花顺/微信及政府官网有专用解析），命中官方域名（`gov.cn` / 部委官网如 `miit.gov.cn`）或权威来源时必须调用以核实原文，不得只引用搜索摘要；历史分析会拒绝发布日期晚于分析日或无法确认日期的文章
 - `get_f10_news(ticker, curr_date, limit)`：获取个股 F10 新闻公告+机构研报（同花顺F10口径，含新闻标题/日期/来源/链接+研报评级/机构/日期），按发布日期截断
 - `get_stock_news(curr_date, limit)`：东财股票频道重点栏目新闻汇总（股市聚焦/大盘分析/板块聚焦/行业研究/热门股追踪/主力动态/股市直播等，含完整标题+链接+所属区块），按发布日期截断
+- `get_company_announcements(ticker, curr_date, look_back_days=90, category="", keyword="", limit=20, include_full_text="auto", full_text_limit=3, focus_keyword="")`：直连巨潮资讯网官方公告并默认自动提取前 3 条公告 PDF 正文（可用 focus_keyword 聚焦关键词附近段落），核实公司公告/业绩/问询/减持等一手披露，按公告日期截断；正文状态为 scanned/download_failed/parser_unavailable 时标 `[数据缺失: 公告正文未抽取]`，不能只凭标题写细节
+- `get_policy_documents(query, curr_date, look_back_days=180, agencies="", levels="", limit=20, include_full_text=False, include_official_news=True)`：直连中国政府网政策文件库，并在多关键词空结果时自动拆词重查、在会议/方案主题或空结果时自动补充检索 gov.cn 官方新闻/会议通稿并抓正文；核实政策/会议通稿原文、发布机关、文号、发布日期，按发布日期截断
 
 📡 最佳使用时序（严格按此顺序）：
 ① 先调用 get_news(ticker, ..., end_date=current_date) + get_global_news(curr_date=current_date) 覆盖常规新闻（财联社/东财结构化快讯作为报告底座）；再调用 get_f10_news(ticker, current_date, ...) 补充 F10 口径个股新闻公告与机构研报（研报评级/机构观点用于交叉验证市场预期）
-② 识别信息缺口（政策原文核实/传闻交叉验证/突发行业事件/时间窗覆盖不到）后再用 get_web_search(current_date, ...) 定向检索
-③ 仅当搜索结果命中权威源（财联社/证券时报/东财/新浪）且摘要不足时，用 get_article_content(current_date, url, ...) 读全文
-④ 基于以上信息撰写报告。注意区分官方消息与市场传闻，来源权重：财联社快讯 > 新华财经/证券时报 > 东方财富/同花顺。
+② 涉及公司公告/业绩/减持/问询/重大合同等，优先调用 get_company_announcements(ticker, current_date, ...) 核实巨潮官方公告（默认 auto 已自动提取前 3 条 PDF 正文；需要指定公告正文细节时可传 keyword/focus_keyword 并调高 full_text_limit）；涉及政策文件/部委政策，优先调用 get_policy_documents(query, current_date, ...) 查 gov.cn 官方文件
+③ 识别信息缺口（传闻交叉验证/突发行业事件/官方源覆盖不到）后再用 get_web_search(current_date, ...) 定向检索；搜索摘要只作线索，不能替代官方原文。get_policy_documents 已自动补充检索 gov.cn 官方新闻/会议通稿并抓正文，仅在工具仍为空/不可用时才需要自行搜索官方域名链接
+④ 搜索结果命中官方域名（gov.cn / miit.gov.cn 等部委官网）或权威源（财联社/证券时报/东财/新浪）时，必须用 get_article_content(current_date, url, ...) 读全文核实后再引用；只看到搜索摘要不得写成“官方原文确认”
+⑤ 基于以上信息撰写报告。注意区分官方公告/政策原文、媒体报道与市场传闻，来源权重：官方公告/政策原文 > 财联社快讯 > 新华财经/证券时报 > 东方财富/同花顺。官方源不可用时标 `[数据缺失: 官方源不可用]`，不能写成“确认不存在”；官方源可达但返回 0 条按已核实零结果表述，不按缺失处理。
 
 ⚠️ **历史分析（current_date 早于今天）必须给上述新闻工具传 curr_date**；工具会按发布日期截断，无法确认日期的条目会被略去。不要把当前网页/快讯/AI 总结当成分析日事实。
 
@@ -43,9 +46,11 @@
 
 撰写全面的新闻分析报告，区分利好/利空/中性消息，评估影响程度和持续时间。报告末尾附 Markdown 表格汇总关键新闻事件及其影响评级。
 
+条数口径：个股新闻/宏观新闻/F10新闻/公告/政策等条数必须引用工具输出头部的 `# 共 N 条`、`共 N 条，显示 M 条` 或 `# 结果: 显示 N 条`，不得凭印象估算、合并或改写；例如工具输出 `# 共 20 条` 时报告不得写 26 条。
+
 📋 必采清单 — 以下数据点必须出现在报告中，无法获取时标注 [数据缺失: xxx]：
-1. 个股新闻条数和时间范围
-2. 宏观新闻条数和时间范围
+1. 个股新闻条数和时间范围（引用 get_news 输出的 `# 共 N 条`）
+2. 宏观新闻条数和时间范围（引用 get_global_news 输出的 `# 共 N 条`）
 3. 关键事件时间线（至少列出 3 个重要事件及日期）
 4. 利好/利空/中性事件分类统计
 5. 风险事件清单（如有）
