@@ -8,6 +8,9 @@ from tradingagents.agents.utils.agent_utils import (
     get_language_instruction,
     get_memory_context_block,
 )
+from tradingagents.agents.utils.report_consistency import (
+    format_quality_conflicts,
+)
 from tradingagents.agents.utils.run_budget import (
     budget_warning,
     incomplete_debate_notice,
@@ -28,6 +31,11 @@ def create_research_manager(llm):
         investment_debate_state = state["investment_debate_state"]
         budget_notice = budget_warning(state)
         debate_notice = incomplete_debate_notice(state, scope="investment")
+        conflict_notice = format_quality_conflicts(
+            state.get("quality_conflicts", [])
+        )
+        if conflict_notice:
+            conflict_notice = "\n\n" + conflict_notice
 
         prompt = f"""As the Research Manager and debate facilitator, your role is to critically evaluate this round of debate and deliver a clear, actionable investment plan for the trader.
 
@@ -57,7 +65,7 @@ Commit to a clear stance whenever the debate's strongest arguments warrant one; 
 ---
 
 **Debate History:**
-{history}{budget_notice}{debate_notice}""" + get_memory_context_block(
+{history}{budget_notice}{debate_notice}{conflict_notice}""" + get_memory_context_block(
             state.get("memory_context", "")
         ) + get_language_instruction()
 

@@ -1030,6 +1030,20 @@ class TradingAgentsGraph:
 
     def finalize_graph_run(self, company_name, trade_date, final_state):
         """Persist a completed run and clear its checkpoint."""
+        if final_state.get("final_trade_decision"):
+            from tradingagents.agents.utils.report_consistency import (
+                append_residual_conflict_warning,
+            )
+
+            checked_decision = append_residual_conflict_warning(
+                str(final_state.get("final_trade_decision") or ""),
+                final_state.get("quality_conflicts", []),
+            )
+            if checked_decision != final_state.get("final_trade_decision"):
+                final_state["final_trade_decision"] = checked_decision
+                risk_state = final_state.get("risk_debate_state")
+                if isinstance(risk_state, dict):
+                    risk_state["judge_decision"] = checked_decision
         run_id = str(
             final_state.get("evidence_run_id")
             or self.config.get("evidence_run_id")

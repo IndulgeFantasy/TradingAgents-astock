@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 
 from tradingagents.agents.schemas import TraderProposal, render_trader_proposal
 from tradingagents.agents.utils.agent_utils import build_instrument_context, get_language_instruction
+from tradingagents.agents.utils.report_consistency import format_quality_conflicts
 from tradingagents.agents.utils.structured import (
     bind_structured,
     invoke_structured_or_freetext,
@@ -35,6 +36,15 @@ def create_trader(llm):
         if lockup_report:
             astock_context_parts.append(f"Lockup Expiry / Insider Reduction Report:\n{lockup_report}")
         astock_context = "\n\n".join(astock_context_parts)
+        conflict_notice = format_quality_conflicts(
+            state.get("quality_conflicts", [])
+        )
+        if conflict_notice:
+            astock_context = (
+                f"{astock_context}\n\n{conflict_notice}"
+                if astock_context
+                else conflict_notice
+            )
 
         messages = [
             {

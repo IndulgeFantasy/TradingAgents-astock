@@ -65,6 +65,7 @@ class Propagator:
             "hot_money_report": "",
             "lockup_report": "",
             "data_quality_summary": "",
+            "quality_conflicts": [],
         }
 
     def get_graph_args(self, callbacks: Optional[List] = None) -> Dict[str, Any]:

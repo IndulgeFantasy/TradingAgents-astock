@@ -15,6 +15,10 @@ from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
     get_language_instruction,
 )
+from tradingagents.agents.utils.report_consistency import (
+    append_residual_conflict_warning,
+    format_quality_conflicts,
+)
 from tradingagents.agents.utils.run_budget import (
     budget_warning,
     incomplete_debate_notice,
@@ -45,6 +49,11 @@ def create_portfolio_manager(llm):
         )
         budget_notice = budget_warning(state)
         debate_notice = incomplete_debate_notice(state, scope="risk")
+        conflict_notice = format_quality_conflicts(
+            state.get("quality_conflicts", [])
+        )
+        if conflict_notice:
+            conflict_notice = "\n\n" + conflict_notice
 
         prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
 
@@ -115,7 +124,7 @@ replacement for the two analytical views.
 - Trader's transaction proposal: **{trader_plan}**
 - Market analyst report (relative strength evidence):
 {market_report}
-{lessons_line}{budget_notice}{debate_notice}
+{lessons_line}{budget_notice}{debate_notice}{conflict_notice}
 **Risk Analysts Debate History:**
 {history}
 
@@ -132,6 +141,9 @@ Be decisive and ground every conclusion in specific evidence from the analysts.{
         )
         if budget_notice:
             final_trade_decision = final_trade_decision.rstrip() + budget_notice
+        final_trade_decision = append_residual_conflict_warning(
+            final_trade_decision, state.get("quality_conflicts", [])
+        )
 
         new_risk_debate_state = {
             "judge_decision": final_trade_decision,

@@ -1,6 +1,12 @@
+import json
+import re
 from typing import Annotated
 
 from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.agents.utils.report_consistency import (
+    detect_quality_conflicts,
+    format_quality_conflicts,
+)
 from tradingagents.utils.prompt_safety import detect_injection, safety_instruction
 from tradingagents.dataflows.data_quality import FAILURE_MARKERS
 from tradingagents.dataflows.evidence import (
@@ -20,6 +26,78 @@ REPORT_FIELDS = {s["id"]: s["report_key"] for s in ANALYST_STAGES}
 ANALYST_NAMES = {s["id"]: s["quality_label"] for s in ANALYST_STAGES}
 
 MIN_REPORT_LENGTH = 200
+
+
+def _extract_llm_conflict_resolutions(review_text: str) -> list[dict]:
+    """Read the optional fenced JSON conflict-resolution block from LLM review."""
+    text = str(review_text or "")
+    blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    for raw in reversed(blocks):
+        try:
+            payload = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        items = payload.get("conflict_resolutions")
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)]
+    return []
+
+
+def _merge_llm_conflict_resolutions(
+    conflicts: list[dict], review_text: str
+) -> list[dict]:
+    """Attach optional structured LLM resolutions without dropping deterministic ones."""
+    items = _extract_llm_conflict_resolutions(review_text)
+    if not conflicts or not items:
+        return conflicts
+    merged = [dict(item) for item in conflicts]
+    used: set[int] = set()
+    for resolution in items:
+        target: int | None = None
+        metric = str(resolution.get("metric") or "").strip()
+        topic = str(resolution.get("topic") or "").strip()
+        index_value = resolution.get("index")
+        if isinstance(index_value, int) and 1 <= index_value <= len(merged):
+            candidate = index_value - 1
+            if candidate not in used:
+                target = candidate
+        if target is None and metric:
+            for index, item in enumerate(merged):
+                if index in used:
+                    continue
+                if str(item.get("metric") or "").strip() == metric:
+                    target = index
+                    break
+        if target is None and topic:
+            for index, item in enumerate(merged):
+                if index in used:
+                    continue
+                existing_topic = str(item.get("topic") or "")
+                if topic == existing_topic or topic in existing_topic or existing_topic in topic:
+                    target = index
+                    break
+        if target is None:
+            continue
+        decision = str(
+            resolution.get("resolution") or resolution.get("decision") or ""
+        ).strip()
+        if not decision:
+            continue
+        used.add(target)
+        decision = decision[:500]
+        merged[target]["llm_resolution"] = decision
+        base = str(merged[target].get("resolution") or "").strip()
+        merged[target]["resolution"] = (
+            f"{base} LLM复审裁决补充：{decision}" if base else decision
+        )
+        evidence_ids = resolution.get("evidence_ids")
+        if isinstance(evidence_ids, list):
+            merged[target]["llm_evidence_ids"] = [
+                str(item) for item in evidence_ids[:10] if str(item).strip()
+            ]
+    return merged
 
 
 def _hard_check_report(analyst_type: str, report: str) -> tuple:
@@ -56,7 +134,11 @@ def _hard_check_report(analyst_type: str, report: str) -> tuple:
 
 
 def _build_review_prompt(
-    reports: dict, trade_date: str, ticker: str, run_id: str = ""
+    reports: dict,
+    trade_date: str,
+    ticker: str,
+    run_id: str = "",
+    conflicts: list[dict] | None = None,
 ) -> str:
     """Build the LLM review prompt."""
     report_sections = []
@@ -82,6 +164,14 @@ def _build_review_prompt(
         + " 条"
         for row in count_rows[:40]
     ) or "（工具未给出条数统计头）"
+    conflict_text = format_quality_conflicts(conflicts)
+    conflict_block = (
+        "\n---\n\n确定性跨报告冲突（系统已检出；请核对证据并在 JSON 裁决中使用对应 metric）：\n"
+        + conflict_text
+        + "\n"
+        if conflict_text
+        else ""
+    )
 
     return f"""你是数据质量审核员。以下是 7 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
 
@@ -96,7 +186,7 @@ def _build_review_prompt(
 
 工具返回条数统计头（报告中的新闻/公告/政策/研报条数必须与此一致；不一致要在备注中指出）：
 {count_text}
-
+{conflict_block}
 ---
 
 请按以下格式输出审核结果（不要输出其他内容）：
@@ -129,6 +219,13 @@ def _build_review_prompt(
 **整体评级**: A/B/C/D/F
 **数据可信度**: 高/中/低
 **建议**: （如有数据缺失，提醒辩论阶段谨慎使用该报告，并指出哪些具体数据缺失影响哪类判断）
+
+**可选结构化冲突裁决（仅当发现跨报告/来源口径冲突时）**：
+可在报告末尾附加一个 ```json 代码块，仅写入已根据证据核实的裁决，例如：
+```json
+{{"conflict_resolutions": [{{"metric": "limit_up_count", "topic": "", "resolution": "以 get_limit_up_pool 的 50 只为权威口径", "evidence_ids": ["e12"]}}]}}
+```
+无法核实时不要输出该代码块；不要编造证据 id。
 
 评级标准：
 - A: 必采清单全部覆盖，数据时效匹配，有汇总表格
@@ -341,25 +438,45 @@ def create_quality_gate(llm):
                 "已按数据处理，未执行"
             )
         citation_summary_text = "\n".join(citation_lines)
-
+        quality_conflicts = detect_quality_conflicts(
+            {
+                analyst_type: str(reports.get(field) or "")
+                for analyst_type, field in REPORT_FIELDS.items()
+            },
+            evidence_records,
+            ANALYST_NAMES,
+        )
         llm_review = ""
         if fail_count < 4:
             try:
-                review_prompt = _build_review_prompt(reports, trade_date, ticker, run_id)
+                review_prompt = _build_review_prompt(
+                    reports, trade_date, ticker, run_id, quality_conflicts
+                )
                 response = llm.invoke(review_prompt)
                 llm_review = response.content
             except Exception as e:
                 llm_review = f"（LLM 复审失败: {type(e).__name__}: {e}）"
+        quality_conflicts = _merge_llm_conflict_resolutions(
+            quality_conflicts, str(llm_review or "")
+        )
+        quality_conflict_text = format_quality_conflicts(quality_conflicts)
 
+        conflict_section = (
+            f"{quality_conflict_text}\n\n" if quality_conflict_text else ""
+        )
         summary = (
             f"## 数据质量门控结果\n\n"
             f"**标的**: {ticker} | **交易日**: {trade_date}\n\n"
             f"### 硬检查结果\n{hard_summary}\n\n"
             f"### 证据引用\n{citation_summary_text}\n\n"
+            f"{conflict_section}"
             f"### LLM 复审\n"
             f"{llm_review if llm_review else '（跳过 — 多数报告未通过硬检查）'}\n"
         )
 
-        return {"data_quality_summary": summary}
+        return {
+            "data_quality_summary": summary,
+            "quality_conflicts": quality_conflicts,
+        }
 
     return quality_gate_node

@@ -67,6 +67,7 @@ class AgentState(MessagesState):
 
     # data quality gate
     data_quality_summary: Annotated[str, "Quality gate assessment of all analyst reports (hard checks + LLM review)"]
+    quality_conflicts: Annotated[list[dict], "Structured cross-report conflicts and resolutions"]
 
     # researcher team discussion step
     investment_debate_state: Annotated[
