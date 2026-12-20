@@ -262,13 +262,25 @@ def _render_analysis_controls(raw_ticker: str, trade_date_value: date) -> None:
             )
         st.rerun()
 
-    can_stop = tracker is not None or bool(raw_ticker.strip())
+    try:
+        from web.queue import is_queue_active, stop_queue
+
+        queue_active = is_queue_active()
+    except Exception:
+        queue_active = False
+    can_stop = tracker is not None or queue_active or bool(raw_ticker.strip())
     if stop_col.button(
         "停止",
         key="sidebar_stop_analysis",
         use_container_width=True,
         disabled=not can_stop,
     ):
+        if queue_active:
+            stop_queue()
+            st.session_state["tracker"] = None
+            st.session_state["viewing_history"] = None
+            st.success("已停止分析队列。")
+            st.rerun()
         target_ticker = tracker.ticker if tracker is not None and tracker.ticker else ""
         target_date = (
             tracker.trade_date
@@ -468,12 +480,28 @@ def render_sidebar() -> None:
     st.markdown("---")
     st.markdown("#### 新建分析")
 
-    ticker = st.text_input(
-        "股票代码",
-        placeholder="例: 300750 或 宁德时代",
-        key="input_ticker",
-        help="输入6位A股代码或中文股票全称",
+    batch_mode = st.checkbox(
+        "批量分析（多只股票排队）",
+        key="batch_mode",
+        help="勾选后可输入多只股票，分析完一只自动开始下一只。",
     )
+    ticker = ""
+    batch_raw = ""
+    if batch_mode:
+        batch_raw = st.text_area(
+            "股票代码/名称（每行或逗号分隔）",
+            key="input_tickers",
+            height=110,
+            placeholder="例：\n600050\n600519\n宁德时代",
+            help="支持 6 位 A 股代码或中文股票全称，每行一个或用逗号分隔。",
+        )
+    else:
+        ticker = st.text_input(
+            "股票代码",
+            placeholder="例: 300750 或 宁德时代",
+            key="input_ticker",
+            help="输入6位A股代码或中文股票全称",
+        )
 
     trade_date = st.date_input(
         "分析日期",
@@ -505,31 +533,69 @@ def render_sidebar() -> None:
         _render_llm_config()
 
     tracker = st.session_state.get("tracker")
-    is_busy = tracker is not None and tracker.is_running
-    is_stopping = is_busy and tracker.stop_requested
+    try:
+        from web.queue import get_queue_state, is_queue_active, resolve_batch_input
 
+        queue_active = is_queue_active()
+        queue_state = get_queue_state()
+    except Exception:
+        queue_active = False
+        queue_state = None
+    is_busy = (tracker is not None and tracker.is_running) or queue_active
+    is_stopping = is_busy and tracker is not None and tracker.stop_requested
+    has_input = bool(batch_raw.strip()) if batch_mode else bool(ticker)
+    button_label = (
+        "加入队列并开始分析"
+        if batch_mode
+        else "开始分析"
+    )
+    if is_busy:
+        button_label = "停止中..." if is_stopping else "分析进行中..."
     if st.button(
-        "开始分析" if not is_busy else "停止中..." if is_stopping else "分析进行中...",
+        button_label,
         use_container_width=True,
-        disabled=is_busy or not ticker,
+        disabled=is_busy or not has_input,
         type="primary",
     ):
         _save_llm_config()  # persist model choice before running
         model_err = validate_model_selection()
-        resolved_code, err = _resolve_user_input(ticker)
         if model_err:
             st.error(f"❌ {model_err}")
-        elif err:
-            st.error(f"❌ {err}")
+        elif batch_mode:
+            codes, errors = resolve_batch_input(batch_raw)
+            if errors:
+                st.error("❌ " + "；".join(errors[:5]))
+            elif not codes:
+                st.error("请至少输入一只有效的 A 股股票。")
+            else:
+                st.session_state["start_queue"] = {
+                    "tickers": codes,
+                    "trade_date": trade_date.strftime("%Y-%m-%d"),
+                    "fresh": True,
+                }
+                st.session_state["viewing_history"] = None
         else:
-            if resolved_code != ticker.strip():
-                st.success(f"✅ {ticker.strip()} → {resolved_code}")
-            st.session_state["start_analysis"] = {
-                "ticker": resolved_code,
-                "trade_date": trade_date.strftime("%Y-%m-%d"),
-                "fresh": True,
-            }
-            st.session_state["viewing_history"] = None
+            resolved_code, err = _resolve_user_input(ticker)
+            if err:
+                st.error(f"❌ {err}")
+            else:
+                if resolved_code != ticker.strip():
+                    st.success(f"✅ {ticker.strip()} → {resolved_code}")
+                st.session_state["start_analysis"] = {
+                    "ticker": resolved_code,
+                    "trade_date": trade_date.strftime("%Y-%m-%d"),
+                    "fresh": True,
+                }
+                st.session_state["viewing_history"] = None
+
+    if queue_active and queue_state:
+        done = sum(
+            1
+            for item in queue_state.get("items", [])
+            if item.get("status") in ("completed", "error", "cancelled")
+        )
+        total = len(queue_state.get("items", []))
+        st.caption(f"队列进行中：{done}/{total} 已完成")
 
     _render_analysis_controls(ticker, trade_date)
 

@@ -30,6 +30,10 @@ from tradingagents.plan import build_research_plan  # noqa: E402
 
 from web.components.plan_view import render_plan_confirmation  # noqa: E402
 from web.components.progress_panel import render_progress  # noqa: E402
+from web.components.queue_view import (
+    render_batch_plan_confirmation,
+    render_queue_panel,
+)  # noqa: E402
 from web.components.report_viewer import render_report  # noqa: E402
 from web.components.sidebar import (  # noqa: E402
     DEFAULT_WEB_MODEL,
@@ -40,6 +44,7 @@ from web.components.sidebar import (  # noqa: E402
 from web.history import clear_incomplete_task, extract_signal, load_analysis  # noqa: E402
 from web.progress import ProgressTracker  # noqa: E402
 from web.runner import get_active_tracker, run_analysis_in_thread  # noqa: E402
+from web.queue import get_queue_state, is_queue_active  # noqa: E402
 from web.runs import reconcile_stale_runs  # noqa: E402
 
 # ── Page config ──────────────────────────────────────────────────────────────
@@ -215,10 +220,12 @@ def _build_config() -> dict:
 
 reconcile_stale_runs()
 
-if st.session_state.get("tracker") is None:
-    # Page refresh keeps the Streamlit process alive but loses session_state.
-    # Reattach before the sidebar renders so "开始分析" is disabled for an
-    # already-running child process.
+# Reattach after page refresh, and also switch to the next queue item's tracker
+# when the previous item is already terminal.
+current_tracker = st.session_state.get("tracker")
+if current_tracker is None or (
+    is_queue_active() and not current_tracker.is_running
+):
     active_tracker = get_active_tracker()
     if active_tracker is not None:
         st.session_state["tracker"] = active_tracker
@@ -295,14 +302,69 @@ if launch_request is not None:
     _launch_analysis(*launch_request)
 
 
-# ── Main area state machine ─────────────────────────────────────────────────
+# ── Handle batch queue start ─────────────────────────────────────────────────
+
+queue_launch_request: tuple[dict, dict] | None = None
+start_queue_req = st.session_state.pop("start_queue", None)
+if start_queue_req:
+    config = _build_config()
+    model_error = validate_model_selection(config)
+    if model_error:
+        st.error(f"❌ {model_error}")
+    else:
+        preview = (
+            bool(start_queue_req.get("fresh"))
+            and bool(st.session_state.get("preview_plan", True))
+            and not start_queue_req.get("confirmed")
+        )
+        if preview:
+            tickers = list(start_queue_req.get("tickers") or [])
+            plan = build_research_plan(
+                ticker=tickers[0],
+                trade_date=start_queue_req["trade_date"],
+                analysts=list(
+                    config.get("selected_analysts") or ANALYST_STAGE_IDS
+                ),
+                config=config,
+            )
+            plan["tickers"] = tickers
+            st.session_state["pending_batch_plan"] = {
+                "request": start_queue_req,
+                "plan": plan,
+            }
+            st.rerun()
+        else:
+            queue_launch_request = (start_queue_req, config)
+
+if queue_launch_request is not None:
+    from web.queue import start_batch
+
+    request, config = queue_launch_request
+    try:
+        start_batch(
+            list(request.get("tickers") or []),
+            request["trade_date"],
+            config,
+        )
+        st.session_state["tracker"] = None
+        st.session_state["viewing_history"] = None
+        st.rerun()
+    except Exception as exc:
+        st.error(f"❌ 启动分析队列失败: {exc}")
+
+
+# ── Main area state machine ──────────────────────────────────────────────────
 
 viewing_history: str | None = st.session_state.get("viewing_history")
 pending_plan = st.session_state.get("pending_plan")
+pending_batch_plan = st.session_state.get("pending_batch_plan")
 if viewing_history and pending_plan:
     # Opening a history report should not leave a stale plan card behind.
     st.session_state.pop("pending_plan", None)
     pending_plan = None
+if viewing_history and pending_batch_plan:
+    st.session_state.pop("pending_batch_plan", None)
+    pending_batch_plan = None
 
 if pending_plan:
     def _confirm_plan() -> None:
@@ -321,7 +383,34 @@ if pending_plan:
     )
     st.stop()
 
+if pending_batch_plan:
+    def _confirm_batch_plan() -> None:
+        request = dict(pending_batch_plan["request"])
+        request["confirmed"] = True
+        st.session_state["start_queue"] = request
+        st.session_state.pop("pending_batch_plan", None)
+        st.rerun()
+
+    def _cancel_batch_plan() -> None:
+        st.session_state.pop("pending_batch_plan", None)
+        st.rerun()
+
+    render_batch_plan_confirmation(
+        pending_batch_plan["request"],
+        pending_batch_plan["plan"],
+        _confirm_batch_plan,
+        _cancel_batch_plan,
+    )
+    st.stop()
+
 tracker: ProgressTracker | None = st.session_state.get("tracker")
+queue_state = get_queue_state()
+queue_running = is_queue_active()
+
+# Queue panel is visible while a batch exists, including after completion so
+# the user can review per-stock statuses and reopen completed reports.
+if queue_state and not viewing_history:
+    render_queue_panel(queue_state)
 
 # State 1: Viewing a historical analysis
 if viewing_history:
@@ -334,10 +423,15 @@ if viewing_history:
     except Exception as exc:
         st.error(f"加载失败: {exc}")
 
-# State 2: Analysis running
+# State 2: Analysis running / queue waiting for next item
 elif tracker and tracker.is_running:
     render_progress(tracker)
     time.sleep(2)
+    st.rerun()
+
+elif queue_running:
+    st.caption("队列运行中，正在准备下一只股票...")
+    time.sleep(1)
     st.rerun()
 
 # State 3: Analysis complete

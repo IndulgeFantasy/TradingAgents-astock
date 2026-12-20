@@ -128,3 +128,42 @@ def test_stop_analysis_run_marks_tracker_and_clears_active(tmp_path, monkeypatch
         runner._ACTIVE_HANDLE = None
         if process.poll() is None:
             process.kill()
+
+
+def test_monitor_invokes_on_finished_callback(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        history, "_INCOMPLETE_TASKS_FILE", tmp_path / "incomplete_tasks.json"
+    )
+    status = tmp_path / "status.json"
+    write_json_atomic(
+        status,
+        {
+            "status": "complete",
+            "ticker": "600360",
+            "trade_date": "2026-12-14",
+            "is_running": False,
+            "is_complete": True,
+            "final_state": {"final_trade_decision": "Hold"},
+            "signal": "Hold",
+        },
+    )
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait(timeout=10)
+    tracker = ProgressTracker(ticker="600360", trade_date="2026-12-14")
+    tracker.is_running = True
+    finished = []
+    handle = RunHandle(
+        run_id="test-callback",
+        tracker=tracker,
+        process=process,
+        status_file=status,
+        session_id="",
+        data_cache_dir=str(tmp_path / "cache"),
+        on_finished=finished.append,
+    )
+    runner._ACTIVE_HANDLE = handle
+    try:
+        runner._monitor_run(handle)
+        assert finished == [handle]
+    finally:
+        runner._ACTIVE_HANDLE = None

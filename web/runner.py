@@ -17,7 +17,7 @@ import traceback
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from tradingagents.analysis_stages import (
     ANALYST_REPORT_KEYS,
@@ -306,6 +306,7 @@ class RunHandle:
     session_id: str
     data_cache_dir: str
     stopped: bool = False
+    on_finished: Callable[["RunHandle"], None] | None = None
 
 
 def _clear_checkpoint_safely(data_cache_dir: str, ticker: str, trade_date: str) -> None:
@@ -379,6 +380,12 @@ def _monitor_run(handle: RunHandle) -> None:
         with _RUN_LOCK:
             if _ACTIVE_HANDLE is handle:
                 _ACTIVE_HANDLE = None
+        callback = getattr(handle, "on_finished", None)
+        if callback is not None:
+            try:
+                callback(handle)
+            except Exception:
+                traceback.print_exc()
 
 
 def _handle_for(tracker: ProgressTracker | None) -> RunHandle | None:
@@ -463,6 +470,7 @@ def run_analysis_in_thread(
     config: dict,
     tracker: ProgressTracker,
     session_id: str | None = None,
+    on_finished: Callable[[RunHandle], None] | None = None,
 ) -> RunHandle:
     """Launch one analysis in a child process. Returns its run handle."""
     global _ACTIVE_HANDLE
@@ -609,6 +617,7 @@ def run_analysis_in_thread(
         status_file=status_file,
         session_id=tracker.session_id,
         data_cache_dir=str(config.get("data_cache_dir") or ""),
+        on_finished=on_finished,
     )
     with _RUN_LOCK:
         _ACTIVE_HANDLE = handle
