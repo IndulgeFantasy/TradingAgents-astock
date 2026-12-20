@@ -1671,10 +1671,21 @@ def test_cached_payload_does_not_cache_unavailable_and_self_heals(monkeypatch, t
     assert cached_payload["items"] == cached_again["items"]
     assert ok_calls["n"] == 1
 
-    # Corrupt the cache file: next call must discard it and reload.
-    files = list((tmp_path / "primary_sources" / "test").glob("*.json"))
-    assert files
-    files[0].write_text("{bad json", encoding="utf-8")
+    # Corrupt the stored SQLite value: next call must discard it and reload.
+    import sqlite3
+
+    from tradingagents.dataflows import cache_store
+
+    db_path = cache_store.ephemeral_db_path(tmp_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "UPDATE cache_entries SET value=? WHERE cache='primary' AND namespace='test'",
+            (sqlite3.Binary(b"{bad json"),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     healed = cache.cached_payload("test", ["ok"], 60, ok_loader)
     assert healed["status"] == "ok"
     assert ok_calls["n"] == 2

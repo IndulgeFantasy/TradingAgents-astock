@@ -37,110 +37,111 @@ logger = logging.getLogger(__name__)
 _F10_SNAPSHOT_CACHE: dict[tuple[str, str], tuple[str, dict]] = {}
 _F10_SNAPSHOT_LOCK = threading.Lock()
 _SEARCH_ENGINE_LOCK = threading.Lock()
-_SEARCH_ENGINE_FAILURES: dict[str, int] = {}
-_SEARCH_ENGINE_COOLDOWN_UNTIL: dict[str, float] = {}
 _SEARCH_ENGINE_FAILURE_THRESHOLD = 2
 _SEARCH_ENGINE_COOLDOWN_SECONDS = float(
     __import__("os").getenv("TRADINGAGENTS_SEARCH_ENGINE_COOLDOWN", "120")
 )
+_SEARCH_STATE_NAMESPACE = "search_engine"
+_SEARCH_STATE_KEY = "state"
 
 
-def _search_state_path():
-    from pathlib import Path
-
+def _search_state_cache_dir():
     from tradingagents.dataflows.config import get_data_cache_dir
 
-    return Path(get_data_cache_dir()) / "search_engine_state.json"
+    return get_data_cache_dir()
 
 
-def _read_search_state_file() -> tuple[dict[str, int], dict[str, float]]:
-    import json
+def _search_state_default() -> dict:
+    return {"version": 1, "failures": {}, "cooldown_until": {}}
 
-    try:
-        data = json.loads(_search_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return {}, {}
-    if not isinstance(data, dict):
-        return {}, {}
+
+def _normalize_search_state(value) -> dict:
+    if not isinstance(value, dict):
+        return _search_state_default()
     failures: dict[str, int] = {}
     cooldowns: dict[str, float] = {}
-    raw_failures = data.get("failures")
+    raw_failures = value.get("failures")
     if isinstance(raw_failures, dict):
-        for name, value in raw_failures.items():
+        for name, count in raw_failures.items():
             try:
-                failures[str(name)] = int(value)
+                failures[str(name)] = int(count)
             except (TypeError, ValueError):
                 continue
-    raw_cooldowns = data.get("cooldown_until")
+    raw_cooldowns = value.get("cooldown_until")
     if isinstance(raw_cooldowns, dict):
-        for name, value in raw_cooldowns.items():
+        for name, until in raw_cooldowns.items():
             try:
-                cooldowns[str(name)] = float(value)
+                cooldowns[str(name)] = float(until)
             except (TypeError, ValueError):
                 continue
-    return failures, cooldowns
+    return {"version": 1, "failures": failures, "cooldown_until": cooldowns}
 
 
-def _merge_search_state_from_disk_locked() -> None:
-    failures, cooldowns = _read_search_state_file()
-    for name, count in failures.items():
-        if not _SEARCH_ENGINE_FAILURES.get(name):
-            _SEARCH_ENGINE_FAILURES[name] = count
-    for name, until in cooldowns.items():
-        if until > _SEARCH_ENGINE_COOLDOWN_UNTIL.get(name, 0.0):
-            _SEARCH_ENGINE_COOLDOWN_UNTIL[name] = until
+def _read_search_state() -> dict:
+    from tradingagents.dataflows import cache_store
+
+    value = cache_store.state_get(
+        _search_state_cache_dir(),
+        _SEARCH_STATE_NAMESPACE,
+        _SEARCH_STATE_KEY,
+        _search_state_default(),
+    )
+    return _normalize_search_state(value)
 
 
-def _persist_search_state_locked() -> None:
-    import json
+def _mutate_search_state(mutator) -> dict:
+    from tradingagents.dataflows import cache_store
 
-    from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
+    def _apply(current):
+        return mutator(_normalize_search_state(current))
 
-    path = _search_state_path()
-    payload = {
-        "version": 1,
-        "failures": dict(_SEARCH_ENGINE_FAILURES),
-        "cooldown_until": dict(_SEARCH_ENGINE_COOLDOWN_UNTIL),
-    }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = temp_path_for(path)
-        tmp.write_text(
-            json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8"
-        )
-        replace_with_retry(tmp, path)
-    except OSError:
-        return
+    result = cache_store.state_mutate(
+        _search_state_cache_dir(),
+        _SEARCH_STATE_NAMESPACE,
+        _SEARCH_STATE_KEY,
+        _search_state_default(),
+        _apply,
+    )
+    return _normalize_search_state(result)
 
 
 def _search_engine_cooling(engine: str) -> bool:
     with _SEARCH_ENGINE_LOCK:
-        _merge_search_state_from_disk_locked()
-        return time.time() < _SEARCH_ENGINE_COOLDOWN_UNTIL.get(engine, 0.0)
+        state = _read_search_state()
+        until = float(state["cooldown_until"].get(engine, 0.0))
+        return time.time() < until
 
 
 def _mark_search_engine_failure(engine: str) -> None:
     with _SEARCH_ENGINE_LOCK:
-        _merge_search_state_from_disk_locked()
-        count = _SEARCH_ENGINE_FAILURES.get(engine, 0) + 1
-        _SEARCH_ENGINE_FAILURES[engine] = count
-        if count >= _SEARCH_ENGINE_FAILURE_THRESHOLD:
-            _SEARCH_ENGINE_COOLDOWN_UNTIL[engine] = (
-                time.time() + _SEARCH_ENGINE_COOLDOWN_SECONDS
-            )
-            _SEARCH_ENGINE_FAILURES[engine] = 0
-        _persist_search_state_locked()
+        now = time.time()
+
+        def _apply(state: dict) -> dict:
+            failures = dict(state["failures"])
+            cooldowns = dict(state["cooldown_until"])
+            count = int(failures.get(engine, 0)) + 1
+            if count >= _SEARCH_ENGINE_FAILURE_THRESHOLD:
+                cooldowns[engine] = now + _SEARCH_ENGINE_COOLDOWN_SECONDS
+                failures[engine] = 0
+            else:
+                failures[engine] = count
+            return {"version": 1, "failures": failures, "cooldown_until": cooldowns}
+
+        _mutate_search_state(_apply)
 
 
 def _mark_search_engine_success(engine: str) -> None:
     with _SEARCH_ENGINE_LOCK:
-        _merge_search_state_from_disk_locked()
-        changed = bool(
-            _SEARCH_ENGINE_FAILURES.pop(engine, 0)
-            or _SEARCH_ENGINE_COOLDOWN_UNTIL.pop(engine, None)
-        )
-        if changed:
-            _persist_search_state_locked()
+        def _apply(state: dict) -> dict:
+            failures = dict(state["failures"])
+            cooldowns = dict(state["cooldown_until"])
+            failures.pop(engine, None)
+            cooldowns.pop(engine, None)
+            return {"version": 1, "failures": failures, "cooldown_until": cooldowns}
+
+        _mutate_search_state(_apply)
+
+
 _F10_SNAPSHOT_PAGES = (
     "finance",
     "operate",

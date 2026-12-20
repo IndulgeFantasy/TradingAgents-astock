@@ -23,13 +23,14 @@ from typing import Any
 
 import pandas as pd
 
+from tradingagents.dataflows import cache_store
 from tradingagents.dataflows.config import get_data_cache_dir
-from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
 
 logger = logging.getLogger(__name__)
 
 # Bump when the cached payload or bar semantics change.
 QFQ_CONTRACT_VERSION = 1
+CACHE_KIND = "qfq"
 _DEFAULT_MIN_BARS = 300
 _MAX_FETCH_BARS = 5_000
 _TODAY_TTL_SECONDS = 300
@@ -103,6 +104,16 @@ def _lock_for(key: str) -> threading.RLock:
         return lock
 
 
+def _ttl_seconds(fetch_day: str, now: datetime) -> int:
+    if fetch_day == date.today().isoformat():
+        return (
+            _TODAY_TTL_SECONDS
+            if now.time() < time(15, 30)
+            else _AFTER_CLOSE_TTL_SECONDS
+        )
+    return _OLDER_TTL_SECONDS
+
+
 def _fresh(payload: dict[str, Any], fetch_day: str, now: datetime) -> bool:
     if payload.get("contract_version") != QFQ_CONTRACT_VERSION:
         return False
@@ -110,15 +121,7 @@ def _fresh(payload: dict[str, Any], fetch_day: str, now: datetime) -> bool:
         fetched = datetime.fromisoformat(str(payload.get("fetched_at")))
     except (TypeError, ValueError):
         return False
-    if fetch_day == date.today().isoformat():
-        ttl = (
-            _TODAY_TTL_SECONDS
-            if now.time() < time(15, 30)
-            else _AFTER_CLOSE_TTL_SECONDS
-        )
-    else:
-        ttl = _OLDER_TTL_SECONDS
-    return (now - fetched).total_seconds() < ttl
+    return (now - fetched).total_seconds() < _ttl_seconds(fetch_day, now)
 
 
 def _has_turnover(bars: list[dict[str, Any]]) -> bool:
@@ -267,9 +270,8 @@ def _read_cache(path: Path) -> dict[str, Any] | None:
     return payload
 
 
-def _write_cache(path: Path, series: QfqSeries) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+def _series_payload(series: QfqSeries) -> dict[str, Any]:
+    return {
         "contract_version": QFQ_CONTRACT_VERSION,
         "code": series.code,
         "source": series.source,
@@ -282,12 +284,70 @@ def _write_cache(path: Path, series: QfqSeries) -> None:
         "warning": series.warning,
         "bars": series.bars,
     }
-    tmp = temp_path_for(path)
-    tmp.write_text(
-        json.dumps(payload, ensure_ascii=False, default=str),
-        encoding="utf-8",
-    )
-    replace_with_retry(tmp, path)
+
+
+def _cache_limits() -> tuple[int, int, float]:
+    import os
+
+    try:
+        max_files = int(os.getenv("TRADINGAGENTS_QFQ_CACHE_MAX_FILES", "2000"))
+        max_bytes = int(
+            os.getenv("TRADINGAGENTS_QFQ_CACHE_MAX_BYTES", "500000000")
+        )
+        max_age_days = float(
+            os.getenv("TRADINGAGENTS_QFQ_CACHE_MAX_AGE_DAYS", "14")
+        )
+    except (TypeError, ValueError):
+        max_files, max_bytes, max_age_days = 2000, 500_000_000, 14.0
+    return max_files, max_bytes, max(0.0, max_age_days) * 86_400.0
+
+
+def migrate_legacy_cache(cache_dir: str | Path | None = None) -> int:
+    root = Path(cache_dir) if cache_dir is not None else Path(get_data_cache_dir())
+    base = root / "qfq"
+    if not base.exists():
+        return 0
+    max_files, max_bytes, max_age = _cache_limits()
+    migrated = 0
+    now = datetime.now()
+    for path in base.glob("*/*.json"):
+        if not path.is_file():
+            continue
+        payload = _read_cache(path)
+        if not payload or payload.get("contract_version") != QFQ_CONTRACT_VERSION:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        code = str(payload.get("code") or path.parent.name)
+        fetch_day = str(path.stem)[:10]
+        if not code or not fetch_day:
+            continue
+        if not _fresh(payload, fetch_day, now):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
+        try:
+            cache_store.cache_put(
+                root,
+                CACHE_KIND,
+                CACHE_KIND,
+                [code, fetch_day],
+                payload,
+                version=QFQ_CONTRACT_VERSION,
+                ttl_seconds=_ttl_seconds(fetch_day, now),
+                max_files=max_files,
+                max_bytes=max_bytes,
+                max_age_seconds=max_age,
+            )
+            path.unlink(missing_ok=True)
+            migrated += 1
+        except Exception:
+            continue
+    return migrated
 
 
 def _series_from_payload(payload: dict[str, Any]) -> QfqSeries | None:
@@ -334,17 +394,56 @@ def get_qfq_daily(
 
     fetch_day = _today()
     fetch_days = _fetch_days(curr_date, int(min_bars))
-    path = _cache_path(code, fetch_day)
+    cache_dir = get_data_cache_dir()
     key = f"{code}|{fetch_day}"
     now = datetime.now()
+    ttl = _ttl_seconds(fetch_day, now)
+    max_files, max_bytes, max_age = _cache_limits()
 
     with _lock_for(key):
-        payload = None if refresh else _read_cache(path)
+        payload = None
+        if not refresh:
+            hit = cache_store.cache_get(
+                cache_dir,
+                CACHE_KIND,
+                CACHE_KIND,
+                [code, fetch_day],
+                version=QFQ_CONTRACT_VERSION,
+                ttl_seconds=ttl,
+            )
+            if hit is not None and isinstance(hit.value, dict):
+                payload = hit.value
+            else:
+                legacy_path = _cache_path(code, fetch_day)
+                if legacy_path.exists():
+                    legacy = _read_cache(legacy_path)
+                    if legacy and _fresh(legacy, fetch_day, now):
+                        payload = legacy
+                        try:
+                            fetched_ts = datetime.fromisoformat(
+                                str(legacy.get("fetched_at"))
+                            ).timestamp()
+                            cache_store.cache_put(
+                                cache_dir,
+                                CACHE_KIND,
+                                CACHE_KIND,
+                                [code, fetch_day],
+                                legacy,
+                                version=QFQ_CONTRACT_VERSION,
+                                ttl_seconds=ttl,
+                                fetched_at=fetched_ts,
+                                max_files=max_files,
+                                max_bytes=max_bytes,
+                                max_age_seconds=max_age,
+                            )
+                            legacy_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
         series = _series_from_payload(payload) if payload else None
         usable = bool(
             series
             and payload
-            and _fresh(payload, fetch_day, now)
+            and payload.get("contract_version") == QFQ_CONTRACT_VERSION
             and len(series.bars) >= int(min_bars)
             and (not require_turnover or _has_turnover(series.bars))
         )
@@ -354,7 +453,21 @@ def get_qfq_daily(
                 series = _from_tencent(code, fetch_days)
             if series is None:
                 return None
-            _write_cache(path, series)
+            try:
+                cache_store.cache_put(
+                    cache_dir,
+                    CACHE_KIND,
+                    CACHE_KIND,
+                    [code, fetch_day],
+                    _series_payload(series),
+                    version=QFQ_CONTRACT_VERSION,
+                    ttl_seconds=ttl,
+                    max_files=max_files,
+                    max_bytes=max_bytes,
+                    max_age_seconds=max_age,
+                )
+            except Exception:
+                pass
 
         if series is None:
             return None

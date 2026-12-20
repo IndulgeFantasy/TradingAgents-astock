@@ -8,7 +8,7 @@ from datetime import date, datetime
 import pytest
 
 from tradingagents.dataflows import config as data_config
-from tradingagents.dataflows import f10_cache
+from tradingagents.dataflows import cache_store, f10_cache
 
 
 @pytest.fixture(autouse=True)
@@ -127,8 +127,17 @@ def test_poisoned_company_events_cache_is_ignored_and_replaced():
     assert first["success"] is True
     assert "executive_changes" in first["data"]
     assert second.get("cache_hit") is True
-    stored = json.loads(path.read_text(encoding="utf-8"))
-    assert "shareholder_changes" in stored["payload"]["data"]
+    hit = cache_store.cache_get(
+        data_config.get_data_cache_dir(),
+        "f10",
+        "company_events",
+        ["600360", date.today().isoformat()],
+        version=f10_cache.F10_CACHE_VERSION,
+        ttl_seconds=f10_cache.F10_CACHE_TTL_SECONDS,
+    )
+    assert hit is not None
+    assert "shareholder_changes" in hit.value["payload"]["data"]
+    assert not path.exists()
 
 
 def test_invalid_company_events_result_is_not_cached():
@@ -163,3 +172,62 @@ def test_invalid_cached_payload_is_deleted_even_if_loader_fails():
     assert result["success"] is False
     assert "service down" in result["error"]
     assert not path.exists()
+
+
+def test_f10_cache_prunes_old_entries_and_enforces_quota(monkeypatch, tmp_path):
+    from tradingagents.dataflows import cache_store
+
+    monkeypatch.setenv("TRADINGAGENTS_F10_CACHE_MAX_FILES", "1")
+    monkeypatch.setenv("TRADINGAGENTS_F10_CACHE_MAX_BYTES", "0")
+    monkeypatch.setenv("TRADINGAGENTS_F10_CACHE_MAX_AGE_DAYS", "7")
+    for code in ("600519", "600520", "600521"):
+        f10_cache.cached_f10(
+            "stock_basic",
+            code,
+            lambda c=code: {"success": True, "data": {"name": c}},
+        )
+    stats = cache_store.ephemeral_stats(tmp_path)
+    ns = next(
+        item
+        for item in stats["namespaces"]
+        if item["cache"] == "f10" and item["namespace"] == "stock_basic"
+    )
+    assert ns["entries"] == 1
+    assert cache_store.cache_get(
+        tmp_path,
+        "f10",
+        "stock_basic",
+        ["600521", date.today().isoformat()],
+        version=f10_cache.F10_CACHE_VERSION,
+        ttl_seconds=f10_cache.F10_CACHE_TTL_SECONDS,
+    ) is not None
+
+    # A stale row older than max age is removed on the next write even if its
+    # explicit TTL were absent.
+    old_time = datetime.now().timestamp() - 8 * 86_400
+    cache_store.cache_put(
+        tmp_path,
+        "f10",
+        "stock_basic",
+        ["600522", date.today().isoformat()],
+        {
+            "source": "test",
+            "as_of": date.today().isoformat(),
+            "payload": {"success": True, "data": {"name": "old"}},
+        },
+        version=f10_cache.F10_CACHE_VERSION,
+        fetched_at=old_time,
+    )
+    f10_cache.cached_f10(
+        "stock_basic",
+        "600523",
+        lambda: {"success": True, "data": {"name": "new"}},
+    )
+    assert cache_store.cache_get(
+        tmp_path,
+        "f10",
+        "stock_basic",
+        ["600522", date.today().isoformat()],
+        version=f10_cache.F10_CACHE_VERSION,
+        ttl_seconds=f10_cache.F10_CACHE_TTL_SECONDS,
+    ) is None

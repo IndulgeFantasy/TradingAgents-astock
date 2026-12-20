@@ -52,6 +52,9 @@ app = typer.Typer(
 sessions_app = typer.Typer(help="Inspect and manage archived analysis sessions.")
 app.add_typer(sessions_app, name="sessions")
 
+cache_app = typer.Typer(help="Inspect, migrate and prune local caches.")
+app.add_typer(cache_app, name="cache")
+
 
 # Create a deque to store recent messages with a maximum length
 message_buffer = MessageBuffer()
@@ -1183,6 +1186,84 @@ def sessions_delete(
         console.print(f"[red]Session not found: {session_id}[/red]")
         raise typer.Exit(code=1)
     console.print(f"[green]Deleted {session_id}[/green]")
+
+
+
+
+@cache_app.command("stats")
+def cache_stats_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Print raw JSON."),
+):
+    """Show SQLite cache/checkpoint/legacy-file statistics."""
+    import json as _json
+
+    from tradingagents.dataflows.cache_admin import (
+        cache_stats,
+        format_cache_stats,
+    )
+
+    stats = cache_stats()
+    if json_out:
+        console.print_json(_json.dumps(stats, ensure_ascii=False))
+        return
+    console.print(format_cache_stats(stats))
+
+
+@cache_app.command("prune")
+def cache_prune_cmd(
+    lifecycle: str = typer.Option(
+        "all", "--lifecycle", help="all | ephemeral | pit | checkpoints"
+    ),
+    namespace: Optional[str] = typer.Option(
+        None, "--namespace", help="Optional ephemeral/PIT namespace filter."
+    ),
+    max_age_days: Optional[float] = typer.Option(
+        None, "--max-age-days", help="Maximum age in days for cleanup."
+    ),
+    max_files: Optional[int] = typer.Option(
+        None, "--max-files", help="Max entries per ephemeral namespace."
+    ),
+    max_bytes: Optional[int] = typer.Option(
+        None, "--max-bytes", help="Max bytes per ephemeral namespace."
+    ),
+    vacuum: bool = typer.Option(
+        False, "--vacuum", help="VACUUM SQLite cache databases after cleanup."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Print raw JSON."),
+):
+    """Prune expired cache entries and maintain checkpoint databases."""
+    import json as _json
+
+    from tradingagents.dataflows.cache_admin import prune_caches
+
+    result = prune_caches(
+        lifecycle=lifecycle,
+        namespace=namespace,
+        max_age_days=max_age_days,
+        max_files=max_files,
+        max_bytes=max_bytes,
+        vacuum=vacuum,
+    )
+    if json_out:
+        console.print_json(_json.dumps(result, ensure_ascii=False))
+        return
+    console.print(result)
+
+
+@cache_app.command("migrate")
+def cache_migrate_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Print raw JSON."),
+):
+    """Import legacy JSON cache files into the SQLite stores."""
+    import json as _json
+
+    from tradingagents.dataflows.cache_admin import migrate_legacy_caches
+
+    result = migrate_legacy_caches()
+    if json_out:
+        console.print_json(_json.dumps(result, ensure_ascii=False))
+        return
+    console.print(result)
 
 
 if __name__ == "__main__":

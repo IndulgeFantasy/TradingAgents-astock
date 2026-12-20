@@ -135,7 +135,9 @@ def test_market_context_historical_reconstructs_from_index_kline(monkeypatch, tm
     assert "3619.74" not in text
 
 
-def test_primary_cache_prunes_files_when_over_quota(monkeypatch, tmp_path):
+def test_primary_cache_prunes_entries_when_over_quota(monkeypatch, tmp_path):
+    from tradingagents.dataflows import cache_store
+
     monkeypatch.setattr(cache, "get_data_cache_dir", lambda: tmp_path)
     monkeypatch.setenv("TRADINGAGENTS_PRIMARY_CACHE_MAX_FILES", "2")
     monkeypatch.setenv("TRADINGAGENTS_PRIMARY_CACHE_MAX_BYTES", "0")
@@ -146,53 +148,134 @@ def test_primary_cache_prunes_files_when_over_quota(monkeypatch, tmp_path):
             60,
             lambda i=index: {"status": "ok", "items": [i]},
         )
-    directory = Path(tmp_path) / "primary_sources" / "quota-test"
-    files = list(directory.glob("*.json"))
-    assert len(files) == 2
+    stats = cache_store.ephemeral_stats(tmp_path)
+    ns = next(
+        item
+        for item in stats["namespaces"]
+        if item["cache"] == "primary" and item["namespace"] == "quota-test"
+    )
+    assert ns["entries"] == 2
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "quota-test",
+        [3],
+        version=cache.CACHE_VERSION,
+        ttl_seconds=60,
+    ) is not None
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "quota-test",
+        [0],
+        version=cache.CACHE_VERSION,
+        ttl_seconds=60,
+    ) is None
 
 
 def test_primary_cache_cleans_expired_entries_on_write(monkeypatch, tmp_path):
+    import time
+
+    from tradingagents.dataflows import cache_store
+
     monkeypatch.setattr(cache, "get_data_cache_dir", lambda: tmp_path)
     monkeypatch.setenv("TRADINGAGENTS_PRIMARY_CACHE_MAX_FILES", "0")
     monkeypatch.setenv("TRADINGAGENTS_PRIMARY_CACHE_MAX_BYTES", "0")
-    expired = cache._path("expired-test", [0])
-    expired.parent.mkdir(parents=True, exist_ok=True)
-    expired.write_text(
-        json.dumps(
-            {
-                "contract_version": cache.CACHE_VERSION,
-                "namespace": "expired-test",
-                "key": [0],
-                "fetched_at": "2020-01-01T00:00:00",
-                "expires_at": "2020-01-02T00:00:00",
-                "value": {"status": "ok"},
-            }
-        ),
-        encoding="utf-8",
+    now = time.time()
+    cache_store.cache_put(
+        tmp_path,
+        "primary",
+        "expired-test",
+        [0],
+        {"status": "ok", "items": [0]},
+        version=cache.CACHE_VERSION,
+        expires_at=now - 10,
+        fetched_at=now - 20,
     )
-    fresh = cache._path("expired-test", [1])
-    fresh.parent.mkdir(parents=True, exist_ok=True)
-    fresh.write_text(
+    cache_store.cache_put(
+        tmp_path,
+        "primary",
+        "expired-test",
+        [1],
+        {"status": "ok", "items": [1]},
+        version=cache.CACHE_VERSION,
+        ttl_seconds=600,
+    )
+    cache.cached_payload(
+        "expired-test",
+        [2],
+        60,
+        lambda: {"status": "ok", "items": [2]},
+    )
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "expired-test",
+        [0],
+        version=cache.CACHE_VERSION,
+    ) is None
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "expired-test",
+        [1],
+        version=cache.CACHE_VERSION,
+        ttl_seconds=600,
+    ) is not None
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "expired-test",
+        [2],
+        version=cache.CACHE_VERSION,
+        ttl_seconds=60,
+    ) is not None
+
+
+def test_primary_cache_migrates_legacy_json_file(monkeypatch, tmp_path):
+    from tradingagents.dataflows import cache_store
+
+    monkeypatch.setattr(cache, "get_data_cache_dir", lambda: tmp_path)
+    legacy = cache._path("legacy-test", [1])
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text(
         json.dumps(
             {
                 "contract_version": cache.CACHE_VERSION,
-                "namespace": "expired-test",
+                "namespace": "legacy-test",
                 "key": [1],
                 "fetched_at": "2099-01-01T00:00:00",
                 "expires_at": "2099-01-02T00:00:00",
-                "value": {"status": "ok"},
+                "value": {"status": "ok", "items": [1]},
             }
         ),
         encoding="utf-8",
     )
-    new_path = cache._path("expired-test", [2])
-    cache._write(new_path, "expired-test", [2], {"status": "ok"})
-    assert not expired.exists()
-    assert fresh.exists()
-    assert new_path.exists()
+    calls = {"n": 0}
+
+    def loader():
+        calls["n"] += 1
+        return {"status": "ok", "items": [99]}
+
+    result = cache.cached_payload("legacy-test", [1], 60, loader)
+    assert result == {"status": "ok", "items": [1]}
+    assert calls["n"] == 0
+    assert not legacy.exists()
+    assert cache_store.cache_get(
+        tmp_path,
+        "primary",
+        "legacy-test",
+        [1],
+        version=cache.CACHE_VERSION,
+        ttl_seconds=60,
+    ) is not None
 
 
 def test_primary_cache_compresses_large_payloads_transparently(monkeypatch, tmp_path):
+    import sqlite3
+
+    from tradingagents.dataflows import cache_store
+
     monkeypatch.setattr(cache, "get_data_cache_dir", lambda: tmp_path)
     value = {
         "status": "ok",
@@ -203,12 +286,17 @@ def test_primary_cache_compresses_large_payloads_transparently(monkeypatch, tmp_
     }
     first = cache.cached_payload("compressed", ["doc"], 60, lambda: value)
     assert first == value
-    path = cache._path("compressed", ["doc"])
-    envelope = json.loads(path.read_text(encoding="utf-8"))
-    assert envelope["value_encoding"] == "gzip"
-    assert len(path.read_bytes()) < len(
-        json.dumps(value, ensure_ascii=False).encode("utf-8")
-    ) // 4
+    db_path = cache_store.ephemeral_db_path(tmp_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        encoding, stored_size, raw_size = conn.execute(
+            "SELECT encoding, size, raw_size FROM cache_entries "
+            "WHERE cache='primary' AND namespace='compressed'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert encoding == "gzip"
+    assert stored_size < raw_size // 4
     calls = {"n": 0}
 
     def loader():

@@ -3,6 +3,7 @@ F10 sanity guards, dividend ratio wording, lockup tools)."""
 
 from __future__ import annotations
 
+import time
 from datetime import date
 
 import pytest
@@ -106,9 +107,7 @@ def test_web_search_falls_back_from_quark_to_bing(monkeypatch, tmp_path):
         "get_config",
         lambda: {"search_engine": "quark"},
     )
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
-    monkeypatch.setattr(pt, "_search_state_path", lambda: tmp_path / "search.json")
+    monkeypatch.setattr(pt, "_search_state_cache_dir", lambda: tmp_path)
 
     class FakeClient:
         def search_quark(self, query, count):
@@ -147,13 +146,19 @@ def test_web_search_respects_quark_circuit_breaker(monkeypatch, tmp_path):
     monkeypatch.setattr(
         data_config, "get_config", lambda: {"search_engine": "quark"}
     )
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
-    monkeypatch.setattr(
-        pt,
-        "_SEARCH_ENGINE_COOLDOWN_UNTIL",
-        {"quark": time.time() + 60},
+    from tradingagents.dataflows import cache_store
+
+    monkeypatch.setattr(pt, "_search_state_cache_dir", lambda: tmp_path)
+    cache_store.state_set(
+        tmp_path,
+        "search_engine",
+        "state",
+        {
+            "version": 1,
+            "failures": {},
+            "cooldown_until": {"quark": time.time() + 60},
+        },
     )
-    monkeypatch.setattr(pt, "_search_state_path", lambda: tmp_path / "search.json")
     calls = {"quark": 0}
 
     class FakeClient:
@@ -184,21 +189,18 @@ def test_web_search_respects_quark_circuit_breaker(monkeypatch, tmp_path):
 
 
 def test_search_engine_cooldown_persists_across_process_state(monkeypatch, tmp_path):
-    state_file = tmp_path / "search_engine_state.json"
-    monkeypatch.setattr(pt, "_search_state_path", lambda: state_file)
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
+    from tradingagents.dataflows import cache_store
+
+    monkeypatch.setattr(pt, "_search_state_cache_dir", lambda: tmp_path)
     pt._mark_search_engine_failure("quark")
-    assert state_file.exists()
-    # Simulate a new process with empty in-memory counters.
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
-    assert "quark" in state_file.read_text(encoding="utf-8")
+    assert cache_store.state_db_path(tmp_path).exists()
+    state = cache_store.state_get(tmp_path, "search_engine", "state", {})
+    assert state["failures"]["quark"] == 1
     monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURE_THRESHOLD", 1)
     pt._mark_search_engine_failure("quark")
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
-    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
     assert pt._search_engine_cooling("quark") is True
+    # A second independent reader (simulating another process) sees the cooldown.
+    assert pt._read_search_state()["cooldown_until"]["quark"] > time.time()
 
 
 def test_market_context_surfaces_partial_missing_indices(monkeypatch):

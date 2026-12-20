@@ -339,13 +339,11 @@ _TOOL_CACHE_VERSION = 2
 
 
 class ToolResultCache:
-    """Content-addressed cache for data tool results during an evaluation.
+    """Content-addressed SQLite cache for evaluation tool results.
 
-    Keyed by cache version + tool name + normalized args, so a re-run of the
-    same as-of question does not re-fetch F10/K-line data, while a change to a
-    tool's output contract invalidates old entries.  It must stay opt-in (the
-    evaluation runner sets ``TRADINGAGENTS_TOOL_CACHE_DIR``); live analyses
-    need fresh data.
+    Opt-in via ``TRADINGAGENTS_TOOL_CACHE_DIR``; live analyses need fresh data.
+    Entries live in ``<dir>/sqlite/ephemeral.sqlite3`` with version, age and
+    size limits so repeated evaluations cannot grow without bound.
     """
 
     def __init__(self, root: Path):
@@ -356,29 +354,39 @@ class ToolResultCache:
         raw = os.environ.get(_TOOL_CACHE_ENV, "").strip()
         return cls(Path(raw).expanduser()) if raw else None
 
-    def _path(self, tool_name: str, args: dict[str, Any]) -> Path:
-        payload = json.dumps(
-            {
-                "version": _TOOL_CACHE_VERSION,
-                "tool": tool_name,
-                "args": args,
-            },
-            sort_keys=True,
-            ensure_ascii=False,
-            default=str,
-        )
-        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-        return self.root / f"{digest}.json"
+    def _limits(self) -> tuple[int, int, int]:
+        try:
+            max_files = int(
+                os.environ.get("TRADINGAGENTS_TOOL_CACHE_MAX_FILES", "5000")
+            )
+            max_bytes = int(
+                os.environ.get(
+                    "TRADINGAGENTS_TOOL_CACHE_MAX_BYTES", "200000000"
+                )
+            )
+            max_age_days = int(
+                os.environ.get("TRADINGAGENTS_TOOL_CACHE_MAX_AGE_DAYS", "30")
+            )
+        except (TypeError, ValueError):
+            max_files, max_bytes, max_age_days = 5000, 200_000_000, 30
+        return max_files, max_bytes, max(0, max_age_days)
 
     def get(self, tool_name: str, args: dict[str, Any]) -> str | None:
-        path = self._path(tool_name, args)
-        if not path.exists():
-            return None
+        from tradingagents.dataflows import cache_store
+
         try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            hit = cache_store.cache_get(
+                self.root,
+                "tool",
+                "tool_result",
+                [str(tool_name), args],
+                version=_TOOL_CACHE_VERSION,
+            )
+        except Exception:
             return None
-        content = value.get("content")
+        if hit is None or not isinstance(hit.value, dict):
+            return None
+        content = hit.value.get("content")
         return str(content) if content is not None else None
 
     def set(
@@ -388,23 +396,30 @@ class ToolResultCache:
         content: Any,
         status: str = "success",
     ) -> None:
-        path = self._path(tool_name, args)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = temp_path_for(path)
-        tmp.write_text(
-            json.dumps(
+        from tradingagents.dataflows import cache_store
+
+        max_files, max_bytes, max_age_days = self._limits()
+        max_age_seconds = max_age_days * 86_400 if max_age_days > 0 else 0
+        try:
+            cache_store.cache_put(
+                self.root,
+                "tool",
+                "tool_result",
+                [str(tool_name), args],
                 {
-                    "tool": tool_name,
+                    "tool": str(tool_name),
                     "args": args,
                     "content": "" if content is None else str(content),
                     "status": status,
                 },
-                ensure_ascii=False,
-                default=str,
-            ),
-            encoding="utf-8",
-        )
-        replace_with_retry(tmp, path)
+                version=_TOOL_CACHE_VERSION,
+                ttl_seconds=max_age_days * 86_400 if max_age_days > 0 else None,
+                max_files=max_files,
+                max_bytes=max_bytes,
+                max_age_seconds=max_age_seconds,
+            )
+        except Exception:
+            return
 
 
 def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str, Any], str, str]:

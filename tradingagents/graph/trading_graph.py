@@ -50,7 +50,13 @@ from tradingagents.dataflows.evidence import (
 # Analyst tool sets are the single source of truth for bind_tools and ToolNode.
 from tradingagents.agents.utils.agent_utils import ANALYST_TOOLSETS
 
-from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
+from .checkpointer import (
+    checkpoint_step,
+    clear_checkpoint,
+    get_checkpointer,
+    maintenance_checkpoints,
+    thread_id,
+)
 from .conditional_logic import ConditionalLogic
 from .setup import DEEP_ROLES, ROLE_KEYS, GraphSetup
 from .propagation import Propagator
@@ -974,6 +980,10 @@ class TradingAgentsGraph:
 
         # Recompile with a checkpointer if the user opted in.
         if checkpoint_enabled:
+            try:
+                maintenance_checkpoints(self.config["data_cache_dir"])
+            except Exception:
+                pass
             self._checkpointer_ctx = get_checkpointer(
                 self.config["data_cache_dir"], company_name
             )
@@ -1085,6 +1095,16 @@ class TradingAgentsGraph:
                 model=str(self.config.get("deep_think_llm") or ""),
                 position_ratings=parsed.get("position_ratings"),
             )
+
+        # Close the checkpointer connection before deleting its DB; on Windows
+        # an open SQLite handle blocks unlinking an empty checkpoint file.
+        if self._checkpointer_ctx is not None:
+            try:
+                self._checkpointer_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+            self._checkpointer_ctx = None
+            self.graph = self.workflow.compile()
 
         # Clear checkpoint on successful completion to avoid stale state.
         if self.config.get("checkpoint_enabled"):
