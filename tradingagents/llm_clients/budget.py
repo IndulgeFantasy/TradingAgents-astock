@@ -144,105 +144,107 @@ class ContextBudget:
             return messages
 
         result = list(messages)
-
-        def _share(indices: list[int]) -> int:
-            count = max(1, len(indices))
-            return max(MIN_TRUNCATED_CHARS, target // count)
-
-        # Pass 1: shorten old tool output.  Keep the most recent tool result
-        # intact for as long as possible; it is usually the data the model
-        # asked for.  Each message gets a fair share of the window instead of
-        # the 240-char floor: a 300k-char request must not collapse to 6k just
-        # because every tool message was cut to the minimum.
-        last_tool = max(
-            (index for index, message in enumerate(result) if isinstance(message, ToolMessage)),
-            default=-1,
-        )
-        old_tools = [
-            index
-            for index, message in enumerate(result)
-            if isinstance(message, ToolMessage) and index != last_tool
-        ]
-        tool_limit = _share(old_tools)
-        for index in old_tools:
-            if estimate_chars(result) <= target:
-                break
-            message = result[index]
-            text = _content_text(message)
-            if len(text) > tool_limit:
-                result[index] = _with_content(
-                    message,
-                    _shorten(
-                        text,
-                        "\n[older tool result shortened to fit the context window]",
-                        tool_limit,
-                    ),
-                )
-
-        # Pass 2: shorten old assistant/user prose, keeping the latest human
-        # message intact (it carries the actual request).
         last_human = max(
             (index for index, message in enumerate(result) if isinstance(message, HumanMessage)),
             default=-1,
         )
-        prose = [
-            index
-            for index, message in enumerate(result)
-            if not isinstance(message, (SystemMessage, ToolMessage))
-            and index != last_human
-        ]
-        prose_limit = _share(prose)
-        for index in prose:
-            if estimate_chars(result) <= target:
-                break
-            message = result[index]
+        last_tool = max(
+            (index for index, message in enumerate(result) if isinstance(message, ToolMessage)),
+            default=-1,
+        )
+
+        # Protect the system prompt and the current request; all other
+        # messages participate in water-filling.  The latest tool result gets
+        # a higher weight because it is usually the data just requested.
+        candidates: list[int] = []
+        weights: dict[int, float] = {}
+        texts: dict[int, str] = {}
+        for index, message in enumerate(result):
+            if isinstance(message, SystemMessage) or index == last_human:
+                continue
             text = _content_text(message)
-            if len(text) > prose_limit:
-                result[index] = _with_content(
-                    message,
-                    _shorten(
-                        text,
-                        "\n[older message shortened to fit the context window]",
-                        prose_limit,
-                    ),
-                )
+            if not text:
+                continue
+            candidates.append(index)
+            texts[index] = text
+            if isinstance(message, ToolMessage):
+                weights[index] = 2.0 if index == last_tool else 1.0
+            else:
+                weights[index] = 0.75
 
-        # Pass 3: last resort for every remaining oversized message.  Allocate
-        # the room left after fixed (small/system) messages evenly, so one huge
-        # tool result cannot starve the rest down to the 240-char floor.
-        if estimate_chars(result) > target:
-            oversized = [
-                index
-                for index, message in enumerate(result)
-                if not isinstance(message, SystemMessage)
-                and len(_content_text(message)) > MIN_TRUNCATED_CHARS
-            ]
-            fixed = estimate_chars(result) - sum(
-                _message_chars(result[index]) for index in oversized
-            )
-            available = max(0, target - fixed)
-            per_message = max(
-                MIN_TRUNCATED_CHARS, available // max(1, len(oversized))
-            )
-            for index in oversized:
-                if estimate_chars(result) <= target:
+        if not candidates:
+            return result
+
+        def _marker_for(index: int) -> str:
+            if isinstance(result[index], ToolMessage):
+                if index != last_tool:
+                    return "\n[older tool result shortened to fit the context window]"
+            elif index != last_human:
+                return "\n[older message shortened to fit the context window]"
+            return "\n[message shortened to fit the context window]"
+
+        def _waterfill(budget: int) -> dict[int, int]:
+            caps: dict[int, int] = {}
+            active = set(candidates)
+            remaining = float(budget)
+            while active:
+                weight_total = sum(weights[index] for index in active)
+                unit = remaining / weight_total if weight_total > 0 else 0.0
+                keep = [
+                    index for index in active
+                    if len(texts[index]) <= unit * weights[index]
+                ]
+                if not keep:
+                    for index in active:
+                        caps[index] = max(0, int(unit * weights[index]))
                     break
-                message = result[index]
-                text = _content_text(message)
-                if len(text) > per_message:
-                    result[index] = _with_content(
-                        message,
-                        _shorten(
-                            text,
-                            "\n[message shortened to fit the context window]",
-                            per_message,
-                        ),
-                    )
+                for index in keep:
+                    caps[index] = len(texts[index])
+                    remaining -= len(texts[index])
+                    active.remove(index)
+            return caps
 
-        # Final safety: if the fair-share passes still do not fit, trim only
-        # enough from each message to close the gap.  A fixed 240-char cut here
-        # would throw away a whole tool result for a few dozen characters of
-        # marker overhead.
+        fixed_chars = estimate_chars(result) - sum(
+            _message_chars(result[index]) for index in candidates
+        )
+        overhead_total = sum(
+            _message_chars(result[index]) - len(texts[index])
+            for index in candidates
+        )
+        text_budget = max(0, target - fixed_chars - overhead_total)
+
+        # Water-fill: small messages keep their full text; the remaining
+        # budget goes to the few oversized ones.  Reserve marker bytes for
+        # messages that will actually be shortened and redistribute once.
+        caps = _waterfill(text_budget)
+        markers = {
+            index: _marker_for(index)
+            for index in candidates
+            if len(texts[index]) > caps.get(index, 0)
+        }
+        marker_budget = sum(
+            len(marker) + _MARKER_ALLOWANCE for marker in markers.values()
+        )
+        if marker_budget:
+            caps = _waterfill(max(0, text_budget - marker_budget))
+            markers = {
+                index: _marker_for(index)
+                for index in candidates
+                if len(texts[index]) > caps.get(index, 0)
+            }
+
+        for index in sorted(candidates):
+            cap = caps.get(index, len(texts[index]))
+            if len(texts[index]) <= cap:
+                continue
+            marker = markers.get(index) or _marker_for(index)
+            result[index] = _with_content(
+                result[index],
+                _shorten(texts[index], marker, max(1, cap)),
+            )
+
+        # Final safety for pathological cases (e.g. a giant system prompt
+        # leaving no room for candidates): trim only the overflow amount.
         if estimate_chars(result) > target:
             for index, message in enumerate(result):
                 if estimate_chars(result) <= target:
@@ -252,7 +254,7 @@ class ContextBudget:
                 text = _content_text(message)
                 other = estimate_chars(result) - _message_chars(message)
                 limit = max(
-                    MIN_TRUNCATED_CHARS, target - other - _MARKER_ALLOWANCE
+                    1, target - other - _MARKER_ALLOWANCE
                 )
                 if len(text) > limit:
                     result[index] = _with_content(

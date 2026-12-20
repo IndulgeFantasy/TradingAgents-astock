@@ -92,6 +92,152 @@ def test_quarterly_changes_render_grouped_real_periods():
     assert annual_pos < text.index("1460.34亿")
 
 
+def test_web_search_falls_back_from_quark_to_bing(monkeypatch, tmp_path):
+    from tradingagents.dataflows import text_cache as tc
+    from tradingagents.dataflows import config as data_config
+
+    monkeypatch.setattr(
+        tc,
+        "cached_text",
+        lambda namespace, key, ttl, loader: loader(),
+    )
+    monkeypatch.setattr(
+        data_config,
+        "get_config",
+        lambda: {"search_engine": "quark"},
+    )
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
+    monkeypatch.setattr(pt, "_search_state_path", lambda: tmp_path / "search.json")
+
+    class FakeClient:
+        def search_quark(self, query, count):
+            return {"success": False, "error": "夸克未返回结果(风控)"}
+
+        def search_bing(self, query, count, freshness):
+            return {
+                "success": True,
+                "results": [
+                    {"title": "结果", "url": "https://example.com/a", "publish_time": "2026-12-18"}
+                ],
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: FakeClient())
+    text = pt.get_web_search.invoke(
+        {
+            "curr_date": date.today().isoformat(),
+            "query": "测试",
+            "count": 5,
+        }
+    )
+    assert "Bing (cn)" in text
+    assert "引擎回退" in text
+    assert "结果" in text
+
+
+def test_web_search_respects_quark_circuit_breaker(monkeypatch, tmp_path):
+    import time
+
+    from tradingagents.dataflows import config as data_config
+    from tradingagents.dataflows import text_cache as tc
+
+    monkeypatch.setattr(
+        tc, "cached_text", lambda namespace, key, ttl, loader: loader()
+    )
+    monkeypatch.setattr(
+        data_config, "get_config", lambda: {"search_engine": "quark"}
+    )
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
+    monkeypatch.setattr(
+        pt,
+        "_SEARCH_ENGINE_COOLDOWN_UNTIL",
+        {"quark": time.time() + 60},
+    )
+    monkeypatch.setattr(pt, "_search_state_path", lambda: tmp_path / "search.json")
+    calls = {"quark": 0}
+
+    class FakeClient:
+        def search_quark(self, query, count):
+            calls["quark"] += 1
+            return {"success": True, "results": []}
+
+        def search_bing(self, query, count, freshness):
+            return {
+                "success": True,
+                "results": [
+                    {
+                        "title": "Bing结果",
+                        "url": "https://example.com/b",
+                        "publish_time": date.today().isoformat(),
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: FakeClient())
+    text = pt.get_web_search.invoke(
+        {"curr_date": date.today().isoformat(), "query": "测试", "count": 5}
+    )
+    assert calls["quark"] == 0
+    assert "熔断冷却期" in text
+    assert "Bing (cn)" in text
+    assert "Bing结果" in text
+
+
+def test_search_engine_cooldown_persists_across_process_state(monkeypatch, tmp_path):
+    state_file = tmp_path / "search_engine_state.json"
+    monkeypatch.setattr(pt, "_search_state_path", lambda: state_file)
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
+    pt._mark_search_engine_failure("quark")
+    assert state_file.exists()
+    # Simulate a new process with empty in-memory counters.
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
+    assert "quark" in state_file.read_text(encoding="utf-8")
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURE_THRESHOLD", 1)
+    pt._mark_search_engine_failure("quark")
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_FAILURES", {})
+    monkeypatch.setattr(pt, "_SEARCH_ENGINE_COOLDOWN_UNTIL", {})
+    assert pt._search_engine_cooling("quark") is True
+
+
+def test_market_context_surfaces_partial_missing_indices(monkeypatch):
+    from tradingagents.dataflows import text_cache as tc
+
+    monkeypatch.setattr(
+        tc,
+        "cached_text",
+        lambda namespace, key, ttl, loader: loader(),
+    )
+
+    class FakeClient:
+        def market_overview(self, timeout=120):
+            return {
+                "success": True,
+                "partial": True,
+                "missing_indices": ["000688:科创50", "000905:中证500"],
+                "details": [
+                    "000688: TimeoutError: timeout",
+                    "000905: 无K线数据",
+                ],
+                "data": {
+                    "上证指数": {
+                        "最新": 3619.74,
+                        "涨跌幅": 0.1,
+                        "近60日涨跌幅": 1.2,
+                    }
+                },
+                "extra": {},
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: FakeClient())
+    text = pt.get_market_context.invoke({"curr_date": date.today().isoformat()})
+    assert "数据不完整: 指数覆盖 1/7" in text
+    assert "来源状态: partial" in text
+    assert "[数据缺失: 大盘指数 000688:科创50、000905:中证500]" in text
+    assert "上证指数" in text
+
+
 # ── get_market_context: margin balance / leading sectors ──
 
 
@@ -822,6 +968,67 @@ def test_f10_metrics_period_filter_expands_detection_window(monkeypatch):
     assert "# 报告期过滤: 2022-12-31" in text
     assert "- 2022-12-31: 3549.44亿" in text
     assert "- 2026-06-30:" not in text
+
+
+def test_f10_lazy_finance_validation_retries_after_transient_failure(monkeypatch):
+    operate_snapshot = {
+        "success": True,
+        "code": "600050",
+        "page": "operate",
+        "fetched_at": "2026-12-16T20:00:00",
+        "tabs": [
+            {
+                "label": "累计值",
+                "rows": [
+                    ["业务名称", "2026-06-30"],
+                    ["算力业务营业收入(元)", "2000.00亿"],
+                ],
+            }
+        ],
+        "responses": [],
+    }
+    finance_snapshot = {
+        "success": True,
+        "code": "600050",
+        "page": "finance",
+        "fetched_at": "2026-12-16T20:00:00",
+        "tabs": [
+            {
+                "label": "主要指标",
+                "rows": [
+                    ["科目\\年度", "2026-06-30"],
+                    ["营业总收入(元)", "1000.00亿"],
+                ],
+            }
+        ],
+        "responses": [],
+    }
+    calls = {"finance": 0}
+
+    def fake_snapshot(code, page="finance"):
+        if page == "finance":
+            calls["finance"] += 1
+            if calls["finance"] == 1:
+                return {"success": False, "error": "transient timeout"}
+            return finance_snapshot
+        return operate_snapshot
+
+    monkeypatch.setattr(pt, "_f10_snapshot", fake_snapshot)
+    args = {
+        "code": "600050",
+        "curr_date": date.today().isoformat(),
+        "query": "算力业务营业收入",
+        "page": "operate",
+    }
+    first = pt.get_f10_metrics.invoke(args)
+    assert calls["finance"] == 1
+    assert "F10 跨表口径矛盾" not in first
+
+    # A transient finance failure must not disable later cross-page validation
+    # for the same ticker/date.
+    second = pt.get_f10_metrics.invoke(args)
+    assert calls["finance"] == 2
+    assert "F10 跨表口径矛盾" in second
 
 
 if __name__ == "__main__":  # pragma: no cover

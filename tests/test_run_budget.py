@@ -38,7 +38,7 @@ def _expired_budget() -> dict:
 
 def test_new_budget_defaults():
     budget = new_analysis_budget({})
-    assert budget["max_tool_rounds"] == 8
+    assert budget["max_tool_rounds"] == 12
     assert budget["timeout_seconds"] is None
     assert budget["token_budget"] is None
     assert budget["cost_budget_usd"] is None
@@ -133,7 +133,7 @@ def test_budget_exhausted_reason_steps():
 
 def test_old_state_without_budget_gets_defaults():
     budget = ensure_analysis_budget({"messages": []})
-    assert budget["max_tool_rounds"] == 8
+    assert budget["max_tool_rounds"] == 12
     assert budget["limits_hit"] == []
 
 
@@ -267,6 +267,121 @@ def test_budget_warning_lists_limits():
     assert "分析预算告警" in warning
     assert "时间预算" in warning
     assert budget_warning({"analysis_budget": new_analysis_budget({})}) == ""
+
+
+def test_default_tool_round_budget_allows_eight_rounds_and_stops_at_twelve():
+    budget = new_analysis_budget({})
+
+    def _rounds(count):
+        return [
+            AIMessage(content="", tool_calls=[_tool_call(str(i))])
+            for i in range(count)
+        ]
+
+    assert budget_exhausted_reason({"analysis_budget": budget}, _rounds(8)) is None
+    assert budget_exhausted_reason({"analysis_budget": budget}, _rounds(11)) is None
+    assert budget_exhausted_reason({"analysis_budget": budget}, _rounds(12)) == "steps"
+
+
+def test_news_analyst_does_not_force_partial_at_eight_rounds():
+    from tradingagents.agents.analysts import news_analyst as module
+
+    class FakeNewsLLM:
+        def __init__(self):
+            self.bound_tools = []
+
+        def bind_tools(self, tools, **kwargs):
+            self.bound_tools.append([tool.name for tool in tools])
+            return RunnableLambda(
+                lambda value: AIMessage(content="正常新闻分析报告")
+            )
+
+        def __call__(self, value):
+            return AIMessage(content="部分报告正文")
+
+    llm = FakeNewsLLM()
+    node = module.create_news_analyst(llm)
+    messages = [
+        AIMessage(content="", tool_calls=[_tool_call(str(i))])
+        for i in range(8)
+    ]
+    state = {
+        "trade_date": "2026-12-08",
+        "company_of_interest": "600519",
+        "messages": messages,
+        "analysis_budget": new_analysis_budget({}),
+    }
+    result = node(state)
+    assert llm.bound_tools, "8 rounds under default budget should bind tools normally"
+    assert result["news_report"] == "正常新闻分析报告"
+    assert not result["news_report"].startswith(PARTIAL_REPORT_MARKER)
+
+
+def test_news_analyst_marks_partial_at_default_twelve_rounds():
+    from tradingagents.agents.analysts import news_analyst as module
+
+    class FakeNewsLLM:
+        def bind_tools(self, tools, **kwargs):
+            raise AssertionError("budget exhausted path must not bind tools")
+
+        def __call__(self, value):
+            return AIMessage(content="部分报告正文")
+
+    node = module.create_news_analyst(FakeNewsLLM())
+    messages = [
+        AIMessage(content="", tool_calls=[_tool_call(str(i))])
+        for i in range(12)
+    ]
+    state = {
+        "trade_date": "2026-12-08",
+        "company_of_interest": "600519",
+        "messages": messages,
+        "analysis_budget": new_analysis_budget({}),
+    }
+    result = node(state)
+    assert result["news_report"].startswith(PARTIAL_REPORT_MARKER)
+    assert result["analysis_budget"]["limits_hit"] == ["steps"]
+    assert result["analysis_budget"]["partial_reports"] == ["news"]
+
+
+def test_news_search_cap_forces_report_without_tools():
+    from tradingagents.agents.analysts import news_analyst as module
+
+    class FakeNewsLLM:
+        def __init__(self):
+            self.called = 0
+
+        def __call__(self, value):
+            self.called += 1
+            return AIMessage(content="达上限后的完整报告")
+
+    llm = FakeNewsLLM()
+    node = module.create_news_analyst(llm)
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_web_search",
+                    "args": {},
+                    "id": f"s{i}",
+                    "type": "tool_call",
+                }
+            ],
+        )
+        for i in range(module._NEWS_TOOL_CAP)
+    ]
+    state = {
+        "trade_date": "2026-12-08",
+        "company_of_interest": "600519",
+        "messages": messages,
+        "analysis_budget": new_analysis_budget(
+            {"max_analyst_tool_rounds": 50}
+        ),
+    }
+    result = node(state)
+    assert llm.called == 1
+    assert result["news_report"] == "达上限后的完整报告"
 
 
 def test_prepare_graph_run_creates_run_budget(monkeypatch, tmp_path):

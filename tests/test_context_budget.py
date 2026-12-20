@@ -116,6 +116,28 @@ def test_fit_messages_keeps_more_than_240_chars_per_tool_result():
     assert sum(len(str(m.content)) for m in fitted) < 20_000
 
 
+def test_fit_messages_waterfill_keeps_close_to_target_for_one_huge_tool():
+    budget = ContextBudget(
+        context_window=128_000, max_output_tokens=32_768, reserve_tokens=2_048
+    )
+    huge = "[e1] get_financial_quarterly | as of 2026-12-18\n" + (
+        "row | value | note\n" * 40_000
+    )
+    small = "[e2] get_stock_holder | as of 2026-12-18\n" + ("small data\n" * 50)
+    messages = [
+        SystemMessage(content="system instructions"),
+        ToolMessage(content=huge, tool_call_id="c1"),
+        ToolMessage(content=small, tool_call_id="c2"),
+        HumanMessage(content="latest question"),
+    ]
+    fitted = budget.fit_messages(messages)
+    total = sum(len(str(message.content)) for message in fitted)
+    assert total >= int(budget.target_chars() * 0.75)
+    assert fitted[1].content.startswith("[e1] get_financial_quarterly")
+    assert fitted[2].content == small
+    assert len(fitted[1].content) > 100_000
+
+
 def test_budget_without_window_returns_input_unchanged():
     budget = ContextBudget(context_window=None)
     messages = _messages()

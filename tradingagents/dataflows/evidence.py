@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from tradingagents.config.paths import resolve_paths
-from tradingagents.contracts.limits import EVIDENCE_MAX_CONTENT_CHARS
+from tradingagents.contracts.limits import (
+    EVIDENCE_MAX_CONTENT_CHARS,
+    EVIDENCE_MAX_FULL_CONTENT_CHARS,
+)
 from tradingagents.contracts.tools import Provenance, ToolResult
 from tradingagents.dataflows.evidence_citations import (
     audit_report_citations,
@@ -32,6 +35,7 @@ _EVIDENCE_LOCK = threading.RLock()
 _EVIDENCE_CACHE: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
 
 _MAX_CONTENT = EVIDENCE_MAX_CONTENT_CHARS
+_MAX_FULL_CONTENT = EVIDENCE_MAX_FULL_CONTENT_CHARS
 _MEDIA_REPORT_TOOLS = frozenset(
     {
         "get_news",
@@ -201,7 +205,33 @@ def record_tool_evidence(
     source_level, source_status = _normalize_source_fields(
         metadata, artifact, tool_name=tool_name, status=status
     )
-    injection_flags = detect_injection(text)
+    # Structured artifact payload wins over text-regex parsing for fields the
+    # tool emitted explicitly (e.g. announcement body statuses).
+    payload = _artifact_payload(artifact)
+    if payload:
+        for key in (
+            "anomalies",
+            "anomaly_count",
+            "suspicious_count",
+            "body_statuses",
+            "announcement_count",
+            "body_extracted_count",
+            "body_missing_count",
+            "full_text_mode",
+        ):
+            if key in payload:
+                metadata[key] = payload[key]
+    # Source-side slimming tools may send a compact model-facing text while
+    # attaching the complete rendered output in payload.full_content.  Keep
+    # that complete output in the audit ledger (up to a larger explicit cap).
+    full_content = payload.get("full_content")
+    stored_text = (
+        full_content
+        if isinstance(full_content, str) and full_content.strip()
+        else text
+    )
+    stored_limit = _MAX_FULL_CONTENT if stored_text is not text else _MAX_CONTENT
+    injection_flags = detect_injection(stored_text)
     with _EVIDENCE_LOCK:
         records = _load_unlocked(ticker, trade_date, run_id)
         next_id = 1
@@ -235,9 +265,9 @@ def record_tool_evidence(
             "body_extracted_count": int(metadata.get("body_extracted_count") or 0),
             "body_missing_count": int(metadata.get("body_missing_count") or 0),
             "injection_flags": injection_flags,
-            "chars": len(text),
-            "preview": re.sub(r"\s+", " ", text).strip()[:500],
-            "content": text[:_MAX_CONTENT],
+            "chars": len(stored_text),
+            "preview": re.sub(r"\s+", " ", stored_text).strip()[:500],
+            "content": stored_text[:stored_limit],
             "created_at": time.time(),
         }
         records.append(record)

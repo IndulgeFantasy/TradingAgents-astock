@@ -222,6 +222,52 @@ def test_stock_position_historical_filters_summary_and_omits_detail(fake_f10):
     assert "历史分析已略去" in text
 
 
+def test_date_le_accepts_chinese_report_period_labels():
+    assert pt._date_le("2026三季报", "2026-12-18")
+    assert pt._date_le("2025年报", "2026-01-02")
+    assert not pt._date_le("2026三季报", "2026-09-01")
+    assert not pt._date_le("2026中报", "2026-06-01")
+
+
+def test_stock_position_historical_keeps_detail_when_period_within_cutoff(monkeypatch):
+    class ClientWithDetailPeriod:
+        def stock_position(self, code):
+            return {
+                "success": True,
+                "data": {
+                    "institutionSummary": [
+                        {
+                            "period": "2025-12-31",
+                            "label": "机构数量(家)",
+                            "value": "10",
+                        },
+                        {
+                            "period": "2026-06-30",
+                            "label": "机构数量(家)",
+                            "value": "12",
+                        },
+                    ],
+                    "institutionDetail": [
+                        {
+                            "name": "基金A",
+                            "shares": "1亿",
+                            "ratio": "2%",
+                            "change": "新进",
+                        }
+                    ],
+                    "institutionDetailPeriod": "2025-12-31",
+                },
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: ClientWithDetailPeriod())
+    text = pt.get_stock_position.invoke(
+        {"code": "600519", "curr_date": HISTORICAL}
+    )
+    assert "2025-12-31" in text
+    assert "基金A" in text
+    assert "2026-06-30" not in text
+
+
 def test_fundamentals_historical_returns_notice_only():
     text = a_stock.get_fundamentals("600519", HISTORICAL)
     assert "PE (TTM)" not in text

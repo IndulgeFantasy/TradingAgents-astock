@@ -7,6 +7,7 @@ from tradingagents.contracts.limits import (
     DEFAULT_LLM_TIMEOUT_SECONDS,
     DEFAULT_MAX_RECUR_LIMIT,
     DEFAULT_MAX_TOOL_ROUNDS,
+    MODEL_TOOL_MESSAGE_MAX_CHARS,
 )
 
 _PATHS = resolve_paths()
@@ -27,6 +28,9 @@ DEFAULT_CONFIG = {
     "memory_recall_chars": 6000,
     # Memoize identical tool calls within one run (never across runs).
     "tool_memoization_enabled": True,
+    # Graph ToolNode soft cap for model-facing tool text; full result stays in the
+    # evidence ledger. 0 disables the cap.
+    "tool_message_max_chars": MODEL_TOOL_MESSAGE_MAX_CHARS,
     # Optional cap on the number of resolved memory log entries. When set,
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.

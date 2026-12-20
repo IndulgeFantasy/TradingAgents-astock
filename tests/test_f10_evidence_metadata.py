@@ -76,6 +76,60 @@ def test_company_announcements_parser_extracts_body_statuses():
     assert metadata["body_missing_count"] == 1
 
 
+def test_evidence_artifact_payload_overrides_text_parsed_body_statuses(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(evidence, "_EVIDENCE_DIR", tmp_path / "evidence")
+    evidence._EVIDENCE_CACHE.clear()
+    evidence.reset_evidence_for_run("600050", "2026-12-16")
+    artifact = evidence.ToolResult(
+        text="ignored",
+        payload={
+            "status": "ok",
+            "body_statuses": {"ok": 2, "skipped_limit": 1},
+            "body_extracted_count": 2,
+            "body_missing_count": 0,
+            "full_text_mode": "auto",
+        },
+    )
+    record = evidence.record_tool_evidence(
+        ticker="600050",
+        trade_date="2026-12-16",
+        stage="policy",
+        tool_name="get_company_announcements",
+        args={},
+        content=ANNOUNCEMENTS_TEXT,
+        artifact=artifact,
+    )
+    assert record["body_statuses"] == {"ok": 2, "skipped_limit": 1}
+    assert record["body_extracted_count"] == 2
+    assert record["body_missing_count"] == 0
+
+
+def test_evidence_artifact_full_content_overrides_short_model_text(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(evidence, "_EVIDENCE_DIR", tmp_path / "evidence")
+    evidence._EVIDENCE_CACHE.clear()
+    evidence.reset_evidence_for_run("600050", "2026-12-16")
+    full_text = "全量财务数据\n" + ("row | value\n" * 30_000)
+    artifact = evidence.ToolResult(
+        text="滑块摘要文本",
+        payload={"full_content": full_text, "full_content_chars": len(full_text)},
+    )
+    record = evidence.record_tool_evidence(
+        ticker="600050",
+        trade_date="2026-12-16",
+        stage="fundamentals",
+        tool_name="get_financial_quarterly",
+        args={},
+        content="滑块摘要文本",
+        artifact=artifact,
+    )
+    assert record["chars"] == len(full_text)
+    assert record["content"] == full_text
+
+
 def test_company_announcements_skipped_limit_is_not_missing():
     text = ANNOUNCEMENTS_TEXT.replace(
         "  正文提取: scanned（未抽取到文本）",

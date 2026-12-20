@@ -24,7 +24,9 @@ RESERVE_TOKENS = 2_048
 MIN_TRUNCATED_CHARS = 240
 
 # A normal analyst run: one round is one assistant message carrying tool calls.
-DEFAULT_MAX_TOOL_ROUNDS = 8
+# News/policy analysts may need several multi-tool research rounds; 12 leaves
+# headroom after the initial collection rounds.
+DEFAULT_MAX_TOOL_ROUNDS = 12
 
 # Of a wall-clock analysis budget, what is kept for writing the final report:
 # the smaller of this many seconds and this share of the budget.
@@ -33,6 +35,14 @@ ANALYSIS_RESERVE_SHARE = 0.25
 
 # Evidence ledger: the most characters of one tool result kept for audit.
 EVIDENCE_MAX_CONTENT_CHARS = 200_000
+# Explicit full content supplied in a structured artifact payload may be larger
+# than the regular text cap so source-side slimming never loses audit data.
+EVIDENCE_MAX_FULL_CONTENT_CHARS = 500_000
+
+# Graph ToolNode soft cap for model-facing ToolMessage content.  The evidence
+# ledger keeps the full result; the model gets a truncated preview with a
+# pointer to the evidence id.  0 disables the cap.
+MODEL_TOOL_MESSAGE_MAX_CHARS = 60_000
 
 # Market-data sources.
 EM_MIN_INTERVAL_SECONDS = 1.0

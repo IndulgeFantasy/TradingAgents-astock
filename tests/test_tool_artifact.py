@@ -256,3 +256,100 @@ def test_evidence_still_parses_text_without_an_artifact(tmp_path, monkeypatch):
     assert record is not None
     assert record["source"] == "东财push2his"
     assert record["as_of"] == "2026-01-05"
+
+
+def test_financial_quarterly_slims_model_text_but_keeps_full_artifact(monkeypatch):
+    from datetime import date
+
+    periods = [
+        "2024-12-31", "2024-09-30", "2024-06-30", "2024-03-31",
+        "2023-12-31", "2023-09-30", "2023-06-30", "2022-12-31",
+        "2022-09-30", "2022-06-30", "2022-03-31", "2021-12-31",
+        "2021-09-30", "2021-06-30", "2021-03-31", "2020-12-31",
+        "2020-09-30", "2020-06-30", "2020-03-31", "2019-12-31",
+    ]
+    period = {
+        "period": "2024Q4",
+        "report_date": "2024-12-31",
+        "YOYNI_label": "10.0%",
+        "YOYRevenue_label": "5.0%",
+        "YOYCoreProfit_label": "8.0%",
+        "ROE_label": "12.0%",
+        "GrossMargin_label": "30.0%",
+        "NetMargin_label": "15.0%",
+        "DebtRatio_label": "40.0%",
+        "ROEDiluted_label": "11.5%",
+        "EPS": 1.23,
+        "CFOToNP": 1.1,
+        "Revenue": 100.0,
+        "NetProfit": 15.0,
+        "CoreProfit": 14.0,
+        "BPS": 8.0,
+        "CapitalReserve": 2.0,
+        "RetainedEarning": 3.0,
+        "CFPS": 1.05,
+        "OperatingCycle": 120.0,
+        "InventoryTurnover": 5.0,
+        "InventoryDays": 72.0,
+        "ReceivableDays": 48.0,
+        "CurrentRatio": 1.8,
+        "QuickRatio": 1.2,
+        "ConservativeQuickRatio": 1.0,
+        "EquityRatio": 0.6,
+    }
+    statement = {
+        "periods": periods,
+        "items": {
+            "货币资金": [f"{i}.00" for i in range(len(periods))],
+            "存货": [f"{i * 2}.00" for i in range(len(periods))],
+        },
+        "yoy": {"货币资金": [f"{i}%" for i in range(len(periods))]},
+    }
+
+    class _Client:
+        def financial_quarterly(self, code):
+            return {
+                "success": True,
+                "data": [period],
+                "changes": [],
+                "audit": [],
+                "assets": [],
+                "liabilities": [],
+                "balance_sheet": statement,
+                "income_statement": {},
+                "cash_flow": {},
+            }
+
+    monkeypatch.setattr(pt, "_get_client", lambda: _Client())
+    message = pt.get_financial_quarterly.invoke(
+        {
+            "name": "get_financial_quarterly",
+            "args": {"code": "688017", "curr_date": date.today().isoformat()},
+            "id": "call_q_slim",
+            "type": "tool_call",
+        }
+    )
+    text = message.content
+    assert "显示第 1-8 期" in text
+    assert "2024-12-31" in text
+    assert "2022-09-30" not in text
+    assert "2019-12-31" not in text
+    artifact = message.artifact
+    assert isinstance(artifact, ToolResult)
+    assert "2022-09-30" in artifact.payload["full_content"]
+    assert "2019-12-31" in artifact.payload["full_content"]
+    assert artifact.payload["full_content_chars"] > len(text)
+    paged = pt.get_financial_quarterly.invoke(
+        {
+            "name": "get_financial_quarterly",
+            "args": {
+                "code": "688017",
+                "curr_date": date.today().isoformat(),
+                "statement_offset": 8,
+            },
+            "id": "call_q_page2",
+            "type": "tool_call",
+        }
+    )
+    assert "显示第 9-16 期" in paged.content
+    assert "2022-09-30" in paged.content

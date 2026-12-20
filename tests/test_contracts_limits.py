@@ -11,8 +11,10 @@ def test_engineering_bounds_are_the_documented_values():
     assert limits.DEFAULT_OUTPUT_TOKENS == 8_192
     assert limits.RESERVE_TOKENS == 2_048
     assert limits.MIN_TRUNCATED_CHARS == 240
-    assert limits.DEFAULT_MAX_TOOL_ROUNDS == 8
+    assert limits.DEFAULT_MAX_TOOL_ROUNDS == 12
     assert limits.EVIDENCE_MAX_CONTENT_CHARS == 200_000
+    assert limits.EVIDENCE_MAX_FULL_CONTENT_CHARS == 500_000
+    assert limits.MODEL_TOOL_MESSAGE_MAX_CHARS == 60_000
     assert limits.EM_MIN_INTERVAL_SECONDS == 1.0
     assert limits.MOOTDX_RETRY_AFTER_SECONDS == 300.0
     assert limits.DEFAULT_MAX_RECUR_LIMIT == 150
@@ -26,6 +28,10 @@ def test_default_config_reads_the_contract():
     assert (
         DEFAULT_CONFIG["max_analyst_tool_rounds"]
         == limits.DEFAULT_MAX_TOOL_ROUNDS
+    )
+    assert (
+        DEFAULT_CONFIG["tool_message_max_chars"]
+        == limits.MODEL_TOOL_MESSAGE_MAX_CHARS
     )
     assert DEFAULT_CONFIG["llm_timeout"] == limits.DEFAULT_LLM_TIMEOUT_SECONDS
     assert DEFAULT_CONFIG["llm_max_retries"] == limits.DEFAULT_LLM_MAX_RETRIES

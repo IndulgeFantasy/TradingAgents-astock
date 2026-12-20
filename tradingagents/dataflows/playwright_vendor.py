@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from typing import Annotated
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,105 @@ def get_fund_flow_playwright(
         return f"[资金流] 获取异常: {e}"
 
 
+def _normalize_report_date(value) -> str | None:
+    text = str(value or "").strip()
+    match = re.match(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", text)
+    if not match:
+        return None
+    year, month, day = match.groups()
+    return f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+
+
+def _render_historical_profit_forecast_samples(
+    data: dict, ticker: str, curr_date: str
+) -> str | None:
+    """Render only dated research-report samples as a historical fallback.
+
+    Consensus aggregates (eps_summary/np_summary/rating_distribution/summaries)
+    have no historical version and must never leak into a historical run.  Only
+    report rows whose own report date is on/before the analysis date are used.
+    """
+    cutoff = str(curr_date)[:10]
+    rating_rows = []
+    for row in data.get("rating_details") or []:
+        if not isinstance(row, dict):
+            continue
+        day = _normalize_report_date(row.get("date"))
+        if day and day <= cutoff:
+            rating_rows.append({**row, "_report_date": day})
+    forecast_rows = []
+    for row in data.get("institution_forecasts") or []:
+        if not isinstance(row, dict):
+            continue
+        day = _normalize_report_date(row.get("report_date") or row.get("date"))
+        if day and day <= cutoff:
+            forecast_rows.append({**row, "_report_date": day})
+    if not rating_rows and not forecast_rows:
+        return None
+    rating_rows.sort(key=lambda item: item["_report_date"], reverse=True)
+    forecast_rows.sort(key=lambda item: item["_report_date"], reverse=True)
+
+    lines = [
+        f"# 机构盈利预测历史降级: {ticker} | 分析日 {cutoff}",
+        "# 数据源: 同花顺F10 历史研报样本（按报告日期截断）",
+        "# ⚠️ 非一致预期：以下仅为截至分析日可确认发布日期的历史研报样本统计；",
+        "# 当前 EPS/净利润一致预期、前向估值、聚合评级分布和研报摘要没有历史版本，已全部略去。",
+        "",
+    ]
+    if rating_rows:
+        counts: dict[str, int] = {}
+        for row in rating_rows:
+            rating = str(row.get("rating") or "未标注").strip() or "未标注"
+            counts[rating] = counts.get(rating, 0) + 1
+        summary = "，".join(f"{name}={count}" for name, count in counts.items())
+        lines.append(
+            f"## 历史研报评级样本 ({len(rating_rows)} 条；样本统计，非一致预期)"
+        )
+        lines.append(f"  样本评级分布: {summary}")
+        lines.append(f"  {'评级':<6} {'机构':<16} {'报告日期':<12} {'标题'}")
+        lines.append("  " + "-" * 80)
+        for row in rating_rows[:20]:
+            lines.append(
+                f"  {str(row.get('rating') or ''):<6} "
+                f"{str(row.get('institution') or '')[:14]:<16} "
+                f"{row['_report_date']:<12} "
+                f"{str(row.get('title') or '')[:50]}"
+            )
+        if len(rating_rows) > 20:
+            lines.append(f"  ... (共 {len(rating_rows)} 条，仅显示前 20 条)")
+    if forecast_rows:
+        eps_keys = [
+            key
+            for key in ("eps_2026E", "eps_2027E", "eps_2028E")
+            if any(str(row.get(key) or "").strip() for row in forecast_rows)
+        ]
+        np_keys = [
+            key
+            for key in ("np_2026E", "np_2027E", "np_2028E")
+            if any(str(row.get(key) or "").strip() for row in forecast_rows)
+        ]
+        if rating_rows:
+            lines.append("")
+        lines.append(
+            f"## 历史机构预测样本明细 ({len(forecast_rows)} 条；样本，非一致预期)"
+        )
+        header = ["机构", "研究员", *eps_keys, *np_keys, "报告日期"]
+        lines.append("  " + " | ".join(header))
+        lines.append("  " + "-" * 90)
+        for row in forecast_rows[:20]:
+            cells = [
+                str(row.get("institution") or "")[:14],
+                str(row.get("analyst") or "")[:8],
+                *[str(row.get(key) or "")[:10] for key in eps_keys],
+                *[str(row.get(key) or "")[:10] for key in np_keys],
+                row["_report_date"],
+            ]
+            lines.append("  " + " | ".join(cells))
+        if len(forecast_rows) > 20:
+            lines.append(f"  ... (共 {len(forecast_rows)} 条，仅显示前 20 条)")
+    return "\n".join(lines)
+
+
 def get_profit_forecast_playwright(
     ticker: Annotated[str, "A-stock code (e.g. 688017)"],
     curr_date: Annotated[str, "Analysis date in YYYY-MM-DD format"] = None,
@@ -299,10 +399,44 @@ def get_profit_forecast_playwright(
         from tradingagents.dataflows.a_stock import _is_historical, _snapshot_notice
 
         if _is_historical(curr_date):
+            from tradingagents.dataflows.pit_store import load_snapshot
+
+            snapshot = load_snapshot(
+                f"eps_forecast_{str(ticker).strip()}", str(curr_date)[:10]
+            )
+            payload = (snapshot or {}).get("payload") or {}
+            snapshot_text = str(payload.get("text") or "").strip()
+            if snapshot and snapshot_text:
+                return (
+                    f"# 机构盈利预测历史 PIT 快照: {ticker} | 分析日 {str(curr_date)[:10]} | "
+                    f"采集日 {snapshot.get('trade_date', '')}\n"
+                    f"# 来源: 同花顺F10（本地历史快照，采集日期不晚于分析日）\n\n"
+                    f"{snapshot_text}"
+                )
+            try:
+                client = _get_client()
+                result = client.eps_forecast(ticker)
+                if result.get("success"):
+                    sample_text = _render_historical_profit_forecast_samples(
+                        result.get("data") or {}, str(ticker), str(curr_date)[:10]
+                    )
+                    if sample_text:
+                        return (
+                            _snapshot_notice(curr_date, "分析师一致预期")
+                            + "\n"
+                            + sample_text
+                        )
+            except Exception as exc:
+                logger.warning(
+                    "Historical research-report sample fallback failed for %s: %s",
+                    ticker,
+                    exc,
+                )
             return (
                 _snapshot_notice(curr_date, "分析师一致预期")
                 + "\n（当前 EPS/净利润一致预期、前向估值、机构评级与研报列表均为"
-                "此刻快照，已略去；历史分析没有该时点的一致预期版本。）"
+                "此刻快照，已略去；历史分析没有该时点的一致预期版本，"
+                "本地尚无该日期的历史快照，且未找到截至分析日可确认发布日期的历史研报样本。）"
             )
 
     try:
@@ -479,6 +613,20 @@ def get_profit_forecast_playwright(
 
         if not valid_insts and not indicators and not summaries and not rating_dist and not rating_details:
             lines.append("暂无盈利预测数据")
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        try:
+            from datetime import date as _date
+
+            from tradingagents.dataflows.pit_store import save_snapshot
+
+            save_snapshot(
+                f"eps_forecast_{str(ticker).strip()}",
+                _date.today().isoformat(),
+                {"text": text},
+                source="同花顺F10",
+            )
+        except Exception:
+            pass
+        return text
     except Exception as e:
         return f"[数据获取失败] EPS预测获取异常: {e}"

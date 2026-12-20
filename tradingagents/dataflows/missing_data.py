@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from functools import wraps
@@ -20,6 +21,7 @@ from langchain_core.messages import ToolMessage
 
 from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.config.paths import resolve_paths
+from tradingagents.contracts.limits import MODEL_TOOL_MESSAGE_MAX_CHARS
 from tradingagents.dataflows.config import get_results_dir
 from tradingagents.dataflows.evidence import (
     evidence_header,
@@ -417,16 +419,81 @@ def _request_context(stage: str, request: Any) -> tuple[str, str, str, dict[str,
     return ticker, trade_date, tool_name, _normalize_args(args), tool_call_id, run_id
 
 
+def _model_tool_message_cap() -> int:
+    raw = os.environ.get("TRADINGAGENTS_TOOL_MESSAGE_MAX_CHARS", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    try:
+        from tradingagents.dataflows.config import get_config
+
+        value = get_config().get(
+            "tool_message_max_chars", MODEL_TOOL_MESSAGE_MAX_CHARS
+        )
+        if value is None:
+            return MODEL_TOOL_MESSAGE_MAX_CHARS
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return MODEL_TOOL_MESSAGE_MAX_CHARS
+
+
+def _cap_model_tool_content(
+    text: str, max_chars: int, record: dict[str, Any] | None = None
+) -> str:
+    """Soft-cap the model-facing ToolMessage while the ledger keeps full text."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    evidence_id = str((record or {}).get("id") or "")
+    ref = f"证据记录 [{evidence_id}]" if evidence_id else "证据记录"
+    marker = (
+        f"\n[... 模型侧输出已截断：完整内容共 {len(text)} 字符，"
+        f"已保存在{ref}；仅发送前段内容给模型 ...]"
+    )
+    lines = text.split("\n")
+    has_header = bool(lines and re.match(r"^\[e\d+\]", lines[0]))
+    header = lines[0] if has_header else ""
+    body_lines = lines[1:] if has_header else lines
+    prefix_len = (len(header) + 1) if has_header else 0
+    budget = max(1, max_chars - prefix_len - len(marker))
+    if len(body_lines) <= 1:
+        body = body_lines[0] if body_lines else ""
+        cut = body[:budget]
+        return (f"{header}\n" if has_header else "") + cut + marker
+    kept: list[str] = []
+    used = 0
+    for line in body_lines:
+        cost = len(line) + (1 if kept else 0)
+        if not kept and cost > budget:
+            kept.append(line[:budget])
+            break
+        if used + cost > budget:
+            break
+        kept.append(line)
+        used += cost
+    omitted = len(body_lines) - len(kept)
+    suffix = f"\n[... 另有 {omitted} 行未发送]"
+    joined = "\n".join(kept) + suffix + marker
+    return (f"{header}\n" if has_header else "") + joined
+
+
 def make_tool_call_recorder(stage: str):
     """Create a ToolNode wrapper that records evidence and missing data."""
 
     def _prefix(item: Any, record: dict[str, Any] | None) -> Any:
-        if record is None or not isinstance(item, ToolMessage):
+        if not isinstance(item, ToolMessage):
             return item
         try:
-            return item.model_copy(
-                update={"content": evidence_header(record, content=str(item.content or ""))}
+            content = str(item.content or "")
+            if record is not None:
+                content = evidence_header(record, content=content)
+            content = _cap_model_tool_content(
+                content, _model_tool_message_cap(), record
             )
+            if content == str(item.content or ""):
+                return item
+            return item.model_copy(update={"content": content})
         except Exception:
             return item
 
@@ -461,17 +528,13 @@ def make_tool_call_recorder(stage: str):
                 )
             except Exception:
                 record = None
-            content = (
-                evidence_header(record, content=str(value))
-                if record is not None
-                else str(value)
-            )
-            return ToolMessage(
-                content=content,
+            message = ToolMessage(
+                content=str(value),
                 name=tool_name,
                 tool_call_id=tool_call_id,
                 status="success",
             )
+            return _prefix(message, record)
 
         def _memo_response(value: Any, artifact: Any) -> Any:
             # A memo hit is still a successful call for the run: record it so
@@ -505,18 +568,14 @@ def make_tool_call_recorder(stage: str):
                 )
             except Exception:
                 record = None
-            content = (
-                evidence_header(record, content=str(value))
-                if record is not None
-                else str(value)
-            )
-            return ToolMessage(
-                content=content,
+            message = ToolMessage(
+                content=str(value),
                 name=tool_name,
                 tool_call_id=tool_call_id,
                 status="success",
                 artifact=artifact,
             )
+            return _prefix(message, record)
 
         cached = (
             cached_retry_output(

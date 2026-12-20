@@ -36,8 +36,111 @@ logger = logging.getLogger(__name__)
 
 _F10_SNAPSHOT_CACHE: dict[tuple[str, str], tuple[str, dict]] = {}
 _F10_SNAPSHOT_LOCK = threading.Lock()
-_F10_VALIDATION_FAIL_CACHE: dict[tuple[str, str], float] = {}
-_F10_VALIDATION_FAIL_TTL = 300.0
+_SEARCH_ENGINE_LOCK = threading.Lock()
+_SEARCH_ENGINE_FAILURES: dict[str, int] = {}
+_SEARCH_ENGINE_COOLDOWN_UNTIL: dict[str, float] = {}
+_SEARCH_ENGINE_FAILURE_THRESHOLD = 2
+_SEARCH_ENGINE_COOLDOWN_SECONDS = float(
+    __import__("os").getenv("TRADINGAGENTS_SEARCH_ENGINE_COOLDOWN", "120")
+)
+
+
+def _search_state_path():
+    from pathlib import Path
+
+    from tradingagents.dataflows.config import get_data_cache_dir
+
+    return Path(get_data_cache_dir()) / "search_engine_state.json"
+
+
+def _read_search_state_file() -> tuple[dict[str, int], dict[str, float]]:
+    import json
+
+    try:
+        data = json.loads(_search_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    failures: dict[str, int] = {}
+    cooldowns: dict[str, float] = {}
+    raw_failures = data.get("failures")
+    if isinstance(raw_failures, dict):
+        for name, value in raw_failures.items():
+            try:
+                failures[str(name)] = int(value)
+            except (TypeError, ValueError):
+                continue
+    raw_cooldowns = data.get("cooldown_until")
+    if isinstance(raw_cooldowns, dict):
+        for name, value in raw_cooldowns.items():
+            try:
+                cooldowns[str(name)] = float(value)
+            except (TypeError, ValueError):
+                continue
+    return failures, cooldowns
+
+
+def _merge_search_state_from_disk_locked() -> None:
+    failures, cooldowns = _read_search_state_file()
+    for name, count in failures.items():
+        if not _SEARCH_ENGINE_FAILURES.get(name):
+            _SEARCH_ENGINE_FAILURES[name] = count
+    for name, until in cooldowns.items():
+        if until > _SEARCH_ENGINE_COOLDOWN_UNTIL.get(name, 0.0):
+            _SEARCH_ENGINE_COOLDOWN_UNTIL[name] = until
+
+
+def _persist_search_state_locked() -> None:
+    import json
+
+    from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
+
+    path = _search_state_path()
+    payload = {
+        "version": 1,
+        "failures": dict(_SEARCH_ENGINE_FAILURES),
+        "cooldown_until": dict(_SEARCH_ENGINE_COOLDOWN_UNTIL),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = temp_path_for(path)
+        tmp.write_text(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True), encoding="utf-8"
+        )
+        replace_with_retry(tmp, path)
+    except OSError:
+        return
+
+
+def _search_engine_cooling(engine: str) -> bool:
+    with _SEARCH_ENGINE_LOCK:
+        _merge_search_state_from_disk_locked()
+        return time.time() < _SEARCH_ENGINE_COOLDOWN_UNTIL.get(engine, 0.0)
+
+
+def _mark_search_engine_failure(engine: str) -> None:
+    with _SEARCH_ENGINE_LOCK:
+        _merge_search_state_from_disk_locked()
+        count = _SEARCH_ENGINE_FAILURES.get(engine, 0) + 1
+        _SEARCH_ENGINE_FAILURES[engine] = count
+        if count >= _SEARCH_ENGINE_FAILURE_THRESHOLD:
+            _SEARCH_ENGINE_COOLDOWN_UNTIL[engine] = (
+                time.time() + _SEARCH_ENGINE_COOLDOWN_SECONDS
+            )
+            _SEARCH_ENGINE_FAILURES[engine] = 0
+        _persist_search_state_locked()
+
+
+def _mark_search_engine_success(engine: str) -> None:
+    with _SEARCH_ENGINE_LOCK:
+        _merge_search_state_from_disk_locked()
+        changed = bool(
+            _SEARCH_ENGINE_FAILURES.pop(engine, 0)
+            or _SEARCH_ENGINE_COOLDOWN_UNTIL.pop(engine, None)
+        )
+        if changed:
+            _persist_search_state_locked()
 _F10_SNAPSHOT_PAGES = (
     "finance",
     "operate",
@@ -112,15 +215,39 @@ def _get_client():
     return _client
 
 
+_CN_PERIOD_ENDS = {
+    "一季报": "03-31",
+    "中报": "06-30",
+    "三季报": "09-30",
+    "年报": "12-31",
+    "Q1": "03-31",
+    "Q2": "06-30",
+    "Q3": "09-30",
+    "Q4": "12-31",
+}
+
+
 def _date_le(value, cutoff: str) -> bool:
-    """True when a source date is a real YYYY-MM-DD not after ``cutoff``."""
-    text = str(value or "")[:10]
-    return (
+    """True when a source date is a real YYYY-MM-DD not after ``cutoff``.
+
+    Also accepts Chinese report-period labels such as ``2026三季报`` used by
+    the F10 stock-position table and normalizes them to quarter end.
+    """
+    raw = str(value or "").strip()
+    text = raw[:10]
+    if not (
         len(text) == 10
         and text[4] == "-"
         and text[7] == "-"
-        and text <= str(cutoff)[:10]
-    )
+    ):
+        match = re.match(r"^(\d{4})\s*年?\s*(一季报|中报|三季报|年报|Q[1-4])$", raw)
+        if not match:
+            return False
+        suffix = _CN_PERIOD_ENDS.get(match.group(2))
+        if not suffix:
+            return False
+        text = f"{match.group(1)}-{suffix}"
+    return text <= str(cutoff)[:10]
 
 
 def _current_text_ttl(
@@ -881,8 +1008,11 @@ def get_stock_position(
                 s for s in data.get("institutionSummary", [])
                 if _date_le(s.get("period"), cutoff)
             ]
-            # The detail rows carry no report date in the payload.
-            data["institutionDetail"] = []
+            detail_period = str(data.get("institutionDetailPeriod") or "")
+            if not detail_period or not _date_le(detail_period, cutoff):
+                # Only omit detail when its report period is unknown or later
+                # than the analysis date.
+                data["institutionDetail"] = []
         lines = [
             f"# 主力持仓: {code}",
             f"# 数据源: 同花顺F10",
@@ -897,9 +1027,9 @@ def get_stock_position(
                 vals = [f"{s.get('period','')}={s.get('value','')}" for s in sm if s.get("label") == label]
                 if vals:
                     lines.append(f"  {label}: {' -> '.join(vals[:5])}")
-        if notice:
-            lines.append("\n（机构持股明细无报告期，历史分析已略去。）")
         dt = data.get("institutionDetail", [])
+        if notice and not dt:
+            lines.append("\n（机构持股明细无分析日可确认的报告期，历史分析已略去。）")
         if dt:
             lines.append(f"\n机构持股明细 ({len(dt)} 家):")
             for d in dt[:8]:
@@ -919,6 +1049,200 @@ def get_stock_position(
         return f"[主力持仓] 获取异常: {e}"
 
 
+_MARKET_INDEX_SPECS = (
+    ("上证指数", "000001", "sh"),
+    ("沪深300", "000300", "sh"),
+    ("深证成指", "399001", "sz"),
+    ("创业板指", "399006", "sz"),
+    ("科创50", "000688", "sh"),
+    ("中证500", "000905", "sh"),
+    ("国证2000", "399303", "sz"),
+)
+
+
+def _ema_series(values: list[float], span: int) -> list[float]:
+    alpha = 2.0 / (span + 1.0)
+    out: list[float] = []
+    previous: float | None = None
+    for value in values:
+        previous = value if previous is None else alpha * value + (1.0 - alpha) * previous
+        out.append(previous)
+    return out
+
+
+def _load_index_kline_for_reconstruction(
+    code: str, prefix: str, cutoff: str
+) -> list[dict]:
+    """Fetch index daily bars up to cutoff (Tencent qfq first, Sina fallback)."""
+    from tradingagents.dataflows import a_stock
+
+    frame = None
+    for loader in (
+        lambda: a_stock._tencent_qfq_kline(
+            code, end_date=cutoff, prefix=prefix, datalen=120
+        ),
+        lambda: a_stock._sina_kline_fallback(
+            code, end_date=cutoff, prefix=prefix, datalen=120
+        ),
+    ):
+        try:
+            candidate = loader()
+        except Exception:
+            continue
+        if candidate is not None and not getattr(candidate, "empty", True):
+            frame = candidate
+            break
+    if frame is None:
+        return []
+    try:
+        raw_rows = frame.to_dict("records")
+    except Exception:
+        return []
+    records: list[dict] = []
+    seen: set[str] = set()
+    for row in raw_rows:
+        try:
+            day = str(row.get("Date", row.get("date", "")))[:10]
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day > cutoff:
+                continue
+            if day in seen:
+                continue
+            close = float(row.get("Close", row.get("close")))
+            open_ = float(row.get("Open", row.get("open", close)))
+            high = float(row.get("High", row.get("high", close)))
+            low = float(row.get("Low", row.get("low", close)))
+            volume_raw = row.get("Volume", row.get("volume", 0)) or 0
+            volume = float(volume_raw)
+        except (TypeError, ValueError):
+            continue
+        seen.add(day)
+        records.append(
+            {
+                "date": day,
+                "open": open_,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": volume,
+            }
+        )
+    records.sort(key=lambda item: item["date"])
+    return records
+
+
+def _reconstruct_historical_market_context(curr_date: str) -> str | None:
+    """Rebuild historical market context from index K-lines up to curr_date.
+
+    Fields available from daily OHLCV are reconstructed deterministically; fields
+    that require an intraday/full-market snapshot are explicitly listed as
+    missing instead of being filled with today's values.
+    """
+    cutoff = str(curr_date)[:10]
+    index_lines: list[str] = []
+    covered = 0
+    missing_indices: list[str] = []
+    for name, code, prefix in _MARKET_INDEX_SPECS:
+        try:
+            records = _load_index_kline_for_reconstruction(code, prefix, cutoff)
+        except Exception:
+            records = []
+        if len(records) < 2:
+            missing_indices.append(f"{code}:{name}")
+            continue
+        covered += 1
+        closes = [item["close"] for item in records]
+        last = records[-1]
+        prev_close = records[-2]["close"]
+        day_chg = (last["close"] / prev_close - 1.0) * 100.0 if prev_close else None
+        ret_60 = (
+            (last["close"] / records[-61]["close"] - 1.0) * 100.0
+            if len(records) > 60 and records[-61]["close"]
+            else None
+        )
+        ma = {
+            label: (
+                sum(closes[-sessions:]) / sessions
+                if len(closes) >= sessions
+                else None
+            )
+            for label, sessions in (
+                ("MA5", 5),
+                ("MA10", 10),
+                ("MA20", 20),
+                ("MA60", 60),
+            )
+        }
+        if all(ma[key] is not None for key in ("MA5", "MA10", "MA20", "MA60")):
+            if ma["MA5"] > ma["MA10"] > ma["MA20"] > ma["MA60"]:
+                arrangement = "多头排列"
+            elif ma["MA5"] < ma["MA10"] < ma["MA20"] < ma["MA60"]:
+                arrangement = "空头排列"
+            else:
+                arrangement = "均线交织"
+            ma_text = (
+                f" MA5={ma['MA5']:.2f} MA10={ma['MA10']:.2f} "
+                f"MA20={ma['MA20']:.2f} MA60={ma['MA60']:.2f} ({arrangement})"
+            )
+        else:
+            ma_text = " " + " ".join(
+                f"{label}={'N/A' if value is None else f'{value:.2f}'}"
+                for label, value in ma.items()
+            ) + " (样本不足)"
+        ema12 = _ema_series(closes, 12)
+        ema26 = _ema_series(closes, 26)
+        dif = [fast - slow for fast, slow in zip(ema12, ema26)]
+        dea = _ema_series(dif, 9)
+        macd_hist = (dif[-1] - dea[-1]) * 2.0
+        chg_text = "N/A" if day_chg is None else f"{day_chg:+.2f}%"
+        ret_text = "N/A" if ret_60 is None else f"{ret_60:+.2f}%"
+        index_lines.append(
+            f"  {name} ({code}): {last['close']:.2f} "
+            f"(当日{chg_text}, 近60日{ret_text}){ma_text} "
+            f"MACD(DIF={dif[-1]:.3f},DEA={dea[-1]:.3f},柱={macd_hist:.3f})"
+        )
+        index_lines.append("    近5日K线（由指数日K重建）:")
+        index_lines.append(
+            f"      {'日期':<12} {'开盘':<10} {'收盘':<10} {'最高':<10} "
+            f"{'最低':<10} {'涨跌幅':<8} {'成交量(源单位)':<14}"
+        )
+        index_lines.append("      " + "-" * 92)
+        start_index = max(1, len(records) - 5)
+        for i in range(start_index, len(records)):
+            item = records[i]
+            previous = records[i - 1]["close"]
+            pct = (item["close"] / previous - 1.0) * 100.0 if previous else None
+            pct_text = "N/A" if pct is None else f"{pct:+.2f}%"
+            index_lines.append(
+                f"      {item['date']:<12} {item['open']:<10.2f} "
+                f"{item['close']:<10.2f} {item['high']:<10.2f} "
+                f"{item['low']:<10.2f} {pct_text:<8} {item['volume']:<14.0f}"
+            )
+    if not covered:
+        return None
+    lines = [
+        "# ⚠️ 历史大盘环境（基于指数日K线重建，非当时完整快照）",
+        f"# 分析日: {cutoff} | 数据截止: 不晚于分析日 | 指数覆盖: {covered}/7",
+        "# 来源状态: reconstructed_from_index_kline",
+        "# 说明: 指数点位/涨跌幅/均线/MACD/近5日K线由截至分析日的指数日K线重建；"
+        "换手率、两市成交额、涨跌家数、北向南向资金、融资余额、领涨板块无法从指数日K重建，"
+        "已明确列为缺失，不得用当前快照补造。",
+    ]
+    if missing_indices:
+        lines.append(f"[数据缺失: 大盘指数 {'、'.join(missing_indices)}]")
+    lines.append("")
+    lines.extend(index_lines)
+    lines.extend(
+        [
+            "",
+            "## 数据缺失（无法由指数日K重建）",
+            "  [数据缺失: 两市成交额、涨跌家数、换手率、北向/南向资金、融资余额、领涨板块]",
+            "  # 北向净买入自 2024-08-16 起已停止发布；历史分析不得用当前快照填补。",
+            "  # 可另用 get_benchmark_context(code, curr_date) 获取沪深300相对强弱与均线。",
+        ]
+    )
+    return "\n".join(lines)
+
+
 @tool("get_market_context")
 @text_cache_decorator(
     "market_context",
@@ -935,10 +1259,26 @@ def get_market_context(curr_date: str) -> str:
         return f"[大盘数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     notice = _historical_notice(curr_date, "大盘环境")
     if notice:
+        from tradingagents.dataflows.pit_store import load_snapshot
+
+        snapshot = load_snapshot("market_overview", curr_date)
+        payload = (snapshot or {}).get("payload") or {}
+        snapshot_text = str(payload.get("text") or "").strip()
+        if snapshot and snapshot_text:
+            return (
+                f"# 大盘环境历史 PIT 快照 | 分析日 {str(curr_date)[:10]} | "
+                f"采集日 {snapshot.get('trade_date', '')}\n"
+                f"{snapshot_text}\n\n"
+                "# 说明: 使用本地历史快照（采集日期不晚于分析日），非当前实时数据。"
+            )
+        reconstructed = _reconstruct_historical_market_context(curr_date)
+        if reconstructed:
+            return reconstructed
         return (
             notice
             + "\n（当前大盘快照已略去：均线/MACD/近5日K线/资金流均为今天的数据，"
-            "不能作为分析日当天的事实。历史复盘请改用 get_news / get_global_news "
+            "不能作为分析日当天的事实；本地尚无该日期的历史快照，"
+            "指数日K重建也不可用。历史复盘请改用 get_news / get_global_news "
             "检索当日宏观与市场新闻。）"
         )
     try:
@@ -956,8 +1296,25 @@ def get_market_context(curr_date: str) -> str:
             if details:
                 return f"[大盘数据] 获取失败:\n" + "\n".join(f"  {d}" for d in details)
             return f"[大盘数据] 获取失败: {result.get('error', '')}"
-        lines = ["# 大盘环境参考 (东财行情)", ""]
-        for name, info in result.get("data", {}).items():
+        data = result.get("data", {}) or {}
+        partial = bool(result.get("partial"))
+        missing_indices = [str(item) for item in (result.get("missing_indices") or [])]
+        details = result.get("details") or []
+        lines = []
+        if partial:
+            lines.append(
+                "# ⚠️ 数据不完整: 指数覆盖 "
+                f"{len(data)}/7"
+                + (f"，缺失: {', '.join(missing_indices)}" if missing_indices else "")
+            )
+            lines.append("# 来源状态: partial")
+        lines.extend(["# 大盘环境参考 (东财行情)", ""])
+        if partial and missing_indices:
+            lines.append(f"[数据缺失: 大盘指数 {'、'.join(missing_indices)}]")
+            lines.append("")
+        if details:
+            lines.append("# 抓取详情: " + "; ".join(str(item) for item in details[:8]))
+        for name, info in data.items():
             latest = info.get("最新")
             chg = info.get("涨跌幅")
             period = info.get("近60日涨跌幅")
@@ -1025,7 +1382,19 @@ def get_market_context(curr_date: str) -> str:
                         lines.append(f"  {k}: {', '.join(str(x) for x in v)}")
                     else:
                         lines.append(f"  {k}: {v}")
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        try:
+            from tradingagents.dataflows.pit_store import save_snapshot
+
+            save_snapshot(
+                "market_overview",
+                date.today().isoformat(),
+                {"text": text},
+                source="东财行情",
+            )
+        except Exception:
+            pass
+        return text
     except Exception as e:
         return f"[大盘数据] 获取异常: {e}"
 
@@ -3469,21 +3838,14 @@ def get_f10_metrics(
         metrics, cutoff, historical
     )
     validation_metrics: list[dict] = []
-    validation_fail_key = (code, str(curr_date)[:10])
-    now_mono = time.monotonic()
-    with _F10_SNAPSHOT_LOCK:
-        failed_at = _F10_VALIDATION_FAIL_CACHE.get(validation_fail_key)
-        if failed_at is not None and now_mono - failed_at > _F10_VALIDATION_FAIL_TTL:
-            _F10_VALIDATION_FAIL_CACHE.pop(validation_fail_key, None)
-            failed_at = None
     if (
         str(query or "").strip()
         and "finance" not in pages
         and _f10_needs_finance_validation(filtered)
-        and failed_at is None
     ):
         # Lazy cross-page hydration: segment revenue / statement items need
-        # finance context.  Failure is non-fatal and negatively cached briefly.
+        # finance context.  Failure is non-fatal; later queries retry finance
+        # instead of inheriting a stock-level negative cache.
         try:
             finance_snapshot = _f10_snapshots(code, ["finance"]).get("finance") or {}
             if finance_snapshot.get("success"):
@@ -3494,15 +3856,8 @@ def get_f10_metrics(
                     finance_metrics, cutoff, historical
                 )
                 validation_metrics = finance_filtered
-                with _F10_SNAPSHOT_LOCK:
-                    _F10_VALIDATION_FAIL_CACHE.pop(validation_fail_key, None)
-            else:
-                with _F10_SNAPSHOT_LOCK:
-                    _F10_VALIDATION_FAIL_CACHE[validation_fail_key] = time.monotonic()
         except Exception:
             validation_metrics = []
-            with _F10_SNAPSHOT_LOCK:
-                _F10_VALIDATION_FAIL_CACHE[validation_fail_key] = time.monotonic()
     max_anomaly_periods = 64 if period_filter else 8
     anomalies = _f10_anomaly_flags(
         filtered + validation_metrics,
@@ -4085,12 +4440,24 @@ def get_financial_quarterly(
         str,
         "分析日期 yyyy-mm-dd；必须传当前分析日期。历史分析只保留该日之前已披露的报告期",
     ],
+    statement_periods: Annotated[
+        int,
+        "三大报表默认展示最近多少期（默认 8；0=全部）；完整历史保存在证据记录",
+    ] = 8,
+    statement_offset: Annotated[
+        int,
+        "三大报表分页偏移（跳过最近 N 期，默认 0）",
+    ] = 0,
 ) -> tuple[str, ToolResult | None]:
     """获取财务综合数据（8期财务指标矩阵+指标变动说明+审计意见+资产负债构成）。数据源: 同花顺F10 finance.html
 
     curr_date 必须传当前分析日期；历史复盘时按法定披露截止日保守截断，
     不返回分析日之后才披露的财务数据。保险 EV/NBV、银行专项等固定矩阵之外的
     指标请用 get_f10_metrics(code, curr_date, query=...) 动态查询。
+
+    三大报表默认只展示最近 8 期以控制上下文，可用 statement_periods /
+    statement_offset 分页；同花顺返回的完整报表保留在 ToolResult.payload
+    并由 Graph ToolNode 写入证据记录，不丢失。
     """
     if not (curr_date or "").strip():
         return "[季频数据] 缺少 curr_date：请传当前分析日期（yyyy-mm-dd）后重试。", None
@@ -4098,6 +4465,16 @@ def get_financial_quarterly(
     if cutoff_date is None:
         return f"[季频数据] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd", None
     try:
+        try:
+            period_limit_raw = int(statement_periods)
+        except (TypeError, ValueError):
+            period_limit_raw = 8
+        try:
+            period_offset = max(0, int(statement_offset))
+        except (TypeError, ValueError):
+            period_offset = 0
+        period_limit = None if period_limit_raw <= 0 else period_limit_raw
+
         client = _get_client()
         result = client.financial_quarterly(code)
         if not result.get("success"):
@@ -4111,7 +4488,7 @@ def get_financial_quarterly(
             )
         historical = str(curr_date)[:10] < date.today().isoformat()
         latest = data[0]
-        lines = [
+        base_lines = [
             f"# 财务综合数据 {code} (同花顺F10)",
             f"# 分析日: {str(curr_date)[:10]} | 仅保留法定披露截止日早于该日的报告期（保守截断）",
             "",
@@ -4144,11 +4521,11 @@ def get_financial_quarterly(
             ret = _fmt_num(entry.get("RetainedEarning"), '.2f')
             cfps = _fmt_num(entry.get("CFPS"), '.2f')
             cfonp = _fmt_num(entry.get("CFOToNP"), '.2f')
-            lines.append(f"  {period:<10} {rev:<10} {revyoy:<10} {ni:<10} {yoyni:<10} {kj:<10} {kjyoy:<10} {eps:<8} {bps:<8} {cap:<8} {ret:<8} {cfps:<8} {cfonp:<8}")
+            base_lines.append(f"  {period:<10} {rev:<10} {revyoy:<10} {ni:<10} {yoyni:<10} {kj:<10} {kjyoy:<10} {eps:<8} {bps:<8} {cap:<8} {ret:<8} {cfps:<8} {cfonp:<8}")
 
-        lines.append(f"\n## 财务指标矩阵 - 盈利/运营/偿债 ({len(data)} 期)")
-        lines.append(f"  {'期间':<10} {'毛利率':<8} {'净利率':<8} {'ROE':<8} {'ROE摊薄':<8} {'营业周期':<8} {'存货周转':<8} {'存货天数':<8} {'应收天数':<8} {'流动比':<8} {'速动比':<8} {'保守速动':<8} {'产权比':<8} {'负债率':<8}")
-        lines.append("  " + "-" * 140)
+        base_lines.append(f"\n## 财务指标矩阵 - 盈利/运营/偿债 ({len(data)} 期)")
+        base_lines.append(f"  {'期间':<10} {'毛利率':<8} {'净利率':<8} {'ROE':<8} {'ROE摊薄':<8} {'营业周期':<8} {'存货周转':<8} {'存货天数':<8} {'应收天数':<8} {'流动比':<8} {'速动比':<8} {'保守速动':<8} {'产权比':<8} {'负债率':<8}")
+        base_lines.append("  " + "-" * 140)
         for entry in data:
             period = entry.get("period", "")
             gm = entry.get("GrossMargin_label", "N/A")
@@ -4164,12 +4541,12 @@ def get_financial_quarterly(
             cqr = _fmt_num(entry.get("ConservativeQuickRatio"), '.2f')
             er = _fmt_num(entry.get("EquityRatio"), '.2f')
             dr = entry.get("DebtRatio_label", "N/A")
-            lines.append(f"  {period:<10} {gm:<8} {nm:<8} {roe:<8} {roed:<8} {oc:<8} {inv:<8} {invd:<8} {recd:<8} {cr:<8} {qr:<8} {cqr:<8} {er:<8} {dr:<8}")
+            base_lines.append(f"  {period:<10} {gm:<8} {nm:<8} {roe:<8} {roed:<8} {oc:<8} {inv:<8} {invd:<8} {recd:<8} {cr:<8} {qr:<8} {cqr:<8} {er:<8} {dr:<8}")
 
         # 指标变动说明（来自当前快照，历史分析不得使用）
         if historical:
-            lines.append("\n## 指标变动说明")
-            lines.append("  [历史分析已略去：该说明来自当前快照，不是分析日可见信息]")
+            base_lines.append("\n## 指标变动说明")
+            base_lines.append("  [历史分析已略去：该说明来自当前快照，不是分析日可见信息]")
         else:
             changes = result.get("changes", [])
             if changes:
@@ -4183,7 +4560,7 @@ def get_financial_quarterly(
                     )
                 ]
                 if visible_changes:
-                    lines.extend(_render_financial_changes(visible_changes))
+                    base_lines.extend(_render_financial_changes(visible_changes))
 
         # 审计意见；历史分析只保留截止日早于分析日的年报
         audit = result.get("audit", [])
@@ -4196,61 +4573,108 @@ def get_financial_quarterly(
                 )
             ]
         if audit:
-            lines.append(f"\n## 年报审计意见 ({len(audit)} 年)")
-            lines.append(f"  {'年份':<8} {'审计意见'}")
-            lines.append("  " + "-" * 30)
+            base_lines.append(f"\n## 年报审计意见 ({len(audit)} 年)")
+            base_lines.append(f"  {'年份':<8} {'审计意见'}")
+            base_lines.append("  " + "-" * 30)
             for a in audit:
                 opinion = a.get("opinion", "--")
                 if opinion and opinion != "--":
-                    lines.append(f"  {a.get('year',''):<8} {opinion}")
+                    base_lines.append(f"  {a.get('year',''):<8} {opinion}")
 
         # 资产负债构成（当前快照；历史分析略去）
         if historical:
-            lines.append("\n## 资产负债构成")
-            lines.append("  [历史分析已略去：该构成是当前快照，请用三张财报表的 point-in-time 数据]")
+            base_lines.append("\n## 资产负债构成")
+            base_lines.append("  [历史分析已略去：该构成是当前快照，请用三张财报表的 point-in-time 数据]")
         else:
             assets = result.get("assets", [])
             liabilities = result.get("liabilities", [])
             if assets or liabilities:
-                lines.append(f"\n## 资产负债构成（最新一期）")
+                base_lines.append("\n## 资产负债构成（最新一期）")
                 if assets:
-                    lines.append("  资产:")
+                    base_lines.append("  资产:")
                     for a in assets:
-                        lines.append(f"    {a.get('name',''):<16} {a.get('value','')}")
+                        base_lines.append(f"    {a.get('name',''):<16} {a.get('value','')}")
                 if liabilities:
-                    lines.append("  负债:")
+                    base_lines.append("  负债:")
                     for l in liabilities:
-                        lines.append(f"    {l.get('name',''):<16} {l.get('value','')}")
+                        base_lines.append(f"    {l.get('name',''):<16} {l.get('value','')}")
 
-        # 三大报表全量科目明细（同花顺F10, 单位: 亿元）
-        for key, label in [("balance_sheet", "资产负债表"),
-                           ("income_statement", "利润表"),
-                           ("cash_flow", "现金流量表")]:
-            st = _filter_statement_periods_as_of(result.get(key) or {}, curr_date)
-            periods = st.get("periods") or []
-            items = st.get("items") or {}
-            yoy = st.get("yoy") or {}
-            if not periods or not items:
-                continue
-            lines.append(f"\n## {label} (全量 {len(items)} 科目 × {len(periods)} 期, 单位: 亿元, 报告期由新到旧)")
-            if not items:
-                lines.append(f"  [数据缺失: {label}]")
-                continue
-            lines.append("  报告期: " + ", ".join(periods))
-            for name, vals in items.items():
-                if isinstance(vals, list) and vals:
-                    row = f"  {name}: " + ", ".join(
-                        "--" if v is False or v is None else str(v) for v in vals
+        def _statement_sections(limit: int | None, offset: int) -> list[str]:
+            section_lines: list[str] = []
+            for key, label in [
+                ("balance_sheet", "资产负债表"),
+                ("income_statement", "利润表"),
+                ("cash_flow", "现金流量表"),
+            ]:
+                st = _filter_statement_periods_as_of(result.get(key) or {}, curr_date)
+                periods = st.get("periods") or []
+                items = st.get("items") or {}
+                yoy = st.get("yoy") or {}
+                if not periods or not items:
+                    continue
+                total = len(periods)
+                sel_offset = max(0, int(offset or 0))
+                if limit is None:
+                    indices = list(range(sel_offset, total))
+                else:
+                    indices = list(
+                        range(sel_offset, min(total, sel_offset + max(1, int(limit))))
+                    )
+                if not indices:
+                    section_lines.append(
+                        f"\n## {label} (共 {total} 期, 单位: 亿元, 报告期由新到旧)"
+                    )
+                    section_lines.append(
+                        f"  [所选分页超出范围: offset={sel_offset}; 共 {total} 期]"
+                    )
+                    continue
+                selected = [periods[i] for i in indices]
+                if len(indices) == total:
+                    section_lines.append(
+                        f"\n## {label} (全量 {len(items)} 科目 × {total} 期, 单位: 亿元, 报告期由新到旧)"
                     )
                 else:
-                    row = f"  {name}: {vals}"
-                if yoy.get(name):
-                    row += f"  | 同比: " + ", ".join(
-                        "--" if v is False or v is None else str(v) for v in yoy[name]
+                    section_lines.append(
+                        f"\n## {label} (全量 {len(items)} 科目 × {total} 期，"
+                        f"显示第 {sel_offset + 1}-{sel_offset + len(indices)} 期，"
+                        "单位: 亿元，报告期由新到旧)"
                     )
-                lines.append(row)
+                    section_lines.append(
+                        "  # 仅展示所选期数以控制上下文；其余期数可用 statement_offset "
+                        "分页查看，完整报表保留在本次证据记录。"
+                    )
+                section_lines.append("  报告期: " + ", ".join(selected))
+                for name, vals in items.items():
+                    if isinstance(vals, list):
+                        vals_sel = (
+                            [vals[i] for i in indices]
+                            if len(vals) == total
+                            else vals
+                        )
+                        if vals_sel:
+                            row = f"  {name}: " + ", ".join(
+                                "--" if v is False or v is None else str(v)
+                                for v in vals_sel
+                            )
+                        else:
+                            row = f"  {name}: {vals_sel}"
+                    else:
+                        row = f"  {name}: {vals}"
+                    yoy_vals = yoy.get(name)
+                    if isinstance(yoy_vals, list) and len(yoy_vals) == total:
+                        yoy_vals = [yoy_vals[i] for i in indices]
+                    if yoy_vals:
+                        row += "  | 同比: " + ", ".join(
+                            "--" if v is False or v is None else str(v)
+                            for v in yoy_vals
+                        )
+                    section_lines.append(row)
+            return section_lines
 
-        text = "\n".join(lines)
+        full_statement_lines = _statement_sections(None, 0)
+        model_statement_lines = _statement_sections(period_limit, period_offset)
+        full_text = "\n".join(base_lines + full_statement_lines)
+        text = "\n".join(base_lines + model_statement_lines)
         provenance = Provenance(
             source="同花顺F10",
             as_of=str(curr_date)[:10],
@@ -4268,6 +4692,10 @@ def get_financial_quarterly(
             "assets": result.get("assets", []),
             "liabilities": result.get("liabilities", []),
         }
+        if full_text != text:
+            payload["full_content"] = full_text
+            payload["full_content_chars"] = len(full_text)
+            payload["model_content_chars"] = len(text)
         return text, ToolResult(text=text, provenance=provenance, payload=payload)
     except Exception as e:
         return f"[季频数据] 获取异常: {e}", None
@@ -4357,10 +4785,27 @@ def get_industry_hotmap(
         return f"[行业热力] curr_date 格式错误: {curr_date!r}，应为 yyyy-mm-dd"
     notice = _historical_notice(curr_date, "行业热力图")
     if notice:
+        from tradingagents.dataflows.pit_store import load_snapshot
+
+        snapshot = load_snapshot("industry_hotmap", curr_date)
+        payload = (snapshot or {}).get("payload") or {}
+        snapshot_text = str(payload.get("text") or "").strip()
+        if (
+            snapshot
+            and snapshot_text
+            and str(payload.get("level") or level) == str(level)
+            and str(payload.get("ticker") or ticker) == str(ticker)
+        ):
+            return (
+                f"# 行业热力历史 PIT 快照 | 分析日 {str(curr_date)[:10]} | "
+                f"采集日 {snapshot.get('trade_date', '')}\n"
+                f"{snapshot_text}\n\n"
+                "# 说明: 使用本地历史快照（采集日期不晚于分析日），非当前实时数据。"
+            )
         return (
             notice
-            + "\n（当前行业热力快照已略去；历史复盘请用 get_industry_comparison"
-            "(ticker, curr_date) 或当日新闻判断板块轮动。）"
+            + "\n（当前行业热力快照已略去；本地尚无匹配的历史快照。历史复盘请用 "
+            "get_industry_comparison(ticker, curr_date) 或当日新闻判断板块轮动。）"
         )
     try:
         client = _get_client()
@@ -4417,7 +4862,19 @@ def get_industry_hotmap(
                 )
         if len(lines) <= 4:
             return "[行业热力] 无数据"
-        return "\n".join(lines)
+        text = "\n".join(lines)
+        try:
+            from tradingagents.dataflows.pit_store import save_snapshot
+
+            save_snapshot(
+                "industry_hotmap",
+                date.today().isoformat(),
+                {"text": text, "level": level, "ticker": ticker},
+                source="东财大盘星图",
+            )
+        except Exception:
+            pass
+        return text
     except Exception as e:
         return f"[行业热力] 获取异常: {e}"
 
@@ -4463,15 +4920,59 @@ def get_web_search(
 
         engine = (get_config().get("search_engine") or "quark").strip().lower()
         client = _get_client()
-        if engine == "bing":
+        fallback_reason = ""
+        primary_label = ""
+
+        def _run_quark():
+            return client.search_quark(query, min(count, 20))
+
+        def _run_bing():
             # "week" is relative to today; for a historical analysis it would
             # only return current pages, so search without a freshness filter
             # and let the publication-date filter below do the cut.
-            result = client.search_bing(query, count, "" if historical else freshness)
-            engine_label = "Bing (cn)"
+            return client.search_bing(
+                query, count, "" if historical else freshness
+            )
+
+        engine_order = (
+            ["bing", "quark"] if engine == "bing" else ["quark", "bing"]
+        )
+        labels = {"quark": "夸克 AI", "bing": "Bing (cn)"}
+        primary_engine = engine_order[0]
+        primary_label = labels[primary_engine]
+        engine_label = primary_label
+        fallback_reason = ""
+        attempts: list[str] = []
+        result: dict = {"success": False, "error": ""}
+        for index, candidate in enumerate(engine_order):
+            if _search_engine_cooling(candidate):
+                reason = f"{labels[candidate]} 处于熔断冷却期"
+                attempts.append(f"{labels[candidate]}: {reason}")
+                if index == 0:
+                    fallback_reason = reason
+                continue
+            try:
+                current = _run_quark() if candidate == "quark" else _run_bing()
+            except Exception as exc:
+                current = {
+                    "success": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            if current.get("success"):
+                _mark_search_engine_success(candidate)
+                result = current
+                engine_label = labels[candidate]
+                break
+            err = str(current.get("error") or f"{labels[candidate]} 搜索失败")
+            _mark_search_engine_failure(candidate)
+            attempts.append(f"{labels[candidate]}: {err}")
+            if index == 0:
+                fallback_reason = err
         else:
-            result = client.search_quark(query, min(count, 20))
-            engine_label = "夸克 AI"
+            result = {
+                "success": False,
+                "error": "; ".join(attempts) or "搜索失败",
+            }
         if not result.get("success"):
             return f"[搜索] {query}: {result.get('error', '')}"
         results = result.get("results", [])
@@ -4499,6 +5000,11 @@ def get_web_search(
             f"# 网页搜索: {query} | 共 {total_label} 条（工具返回条数）",
             f"# 数据源: {engine_label}",
         ]
+        if fallback_reason and engine_label != primary_label:
+            lines.append(
+                f"# 引擎回退: {primary_label} 失败后自动切换 "
+                f"{engine_label}（原因: {fallback_reason[:120]}）"
+            )
         if historical:
             lines.append(
                 f"# 分析日: {curr_date} | 仅保留该日及之前发布的结果"

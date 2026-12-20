@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Mapping
 from urllib.parse import urlparse
 
+from tradingagents.contracts.limits import DEFAULT_MAX_TOOL_ROUNDS
 from tradingagents.llm_clients.registry import get_provider_spec
 
 Severity = Literal["error", "warning"]
@@ -84,7 +85,9 @@ def validate_config(config: Mapping[str, Any]) -> list[ConfigIssue]:
         if not _positive_int(config.get(field)):
             issues.append(ConfigIssue(field, "must be a positive integer"))
 
-    if not _positive_int(config.get("max_analyst_tool_rounds", 8)):
+    if not _positive_int(
+        config.get("max_analyst_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS)
+    ):
         issues.append(
             ConfigIssue("max_analyst_tool_rounds", "must be a positive integer")
         )
@@ -126,6 +129,15 @@ def validate_config(config: Mapping[str, Any]) -> list[ConfigIssue]:
             issues.append(
                 ConfigIssue(field, "must be a non-negative integer or null")
             )
+
+    tool_cap = config.get("tool_message_max_chars")
+    if tool_cap is not None and not _non_negative_int(tool_cap):
+        issues.append(
+            ConfigIssue(
+                "tool_message_max_chars",
+                "must be a non-negative integer or null",
+            )
+        )
 
     token_budget = config.get("analysis_token_budget")
     if token_budget is not None and not _positive_int(token_budget):

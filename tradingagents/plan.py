@@ -13,6 +13,7 @@ import re
 from typing import Any, Iterable
 
 from tradingagents.analysis_stages import ANALYST_STAGES, PIPELINE_STAGES
+from tradingagents.contracts.limits import DEFAULT_MAX_TOOL_ROUNDS
 
 
 def _analyst_rows(analysts: Iterable[str]) -> list[dict[str, str]]:
@@ -88,7 +89,9 @@ def build_research_plan(
             "output_language": config.get("output_language", "Chinese"),
         },
         "budget": {
-            "max_analyst_tool_rounds": config.get("max_analyst_tool_rounds", 8),
+            "max_analyst_tool_rounds": config.get(
+                "max_analyst_tool_rounds", DEFAULT_MAX_TOOL_ROUNDS
+            ),
             "analysis_timeout_seconds": config.get("analysis_timeout"),
             "analysis_reserve_seconds": config.get("analysis_reserve_seconds"),
             "analysis_token_budget": config.get("analysis_token_budget"),
