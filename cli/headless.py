@@ -195,7 +195,10 @@ def run_headless(
             console.print(format_plan_text(plan))
         return 0
 
-    if resolved.id and resolved.path and resolved.path.exists():
+    resumed_existing = bool(
+        resolved.id and resolved.path and resolved.path.exists()
+    )
+    if resumed_existing:
         # Resuming an existing archive: keep its events and continue at next_seq.
         pass
     elif resolved.id:
@@ -222,6 +225,15 @@ def run_headless(
             config=config,
         )
 
+    stage_projection = (
+        store.project_stages(resolved.id)
+        if resumed_existing
+        else {
+            "completed_stages": [],
+            "active_stage": "",
+            "last_seq": 0,
+        }
+    )
     emitter = EventEmitter(
         resolved.id,
         store=store,
@@ -231,18 +243,34 @@ def run_headless(
     )
     config["evidence_run_id"] = resolved.id
     config["evidence_append"] = bool(resume or session_id)
-    emitter.emit(EventType.PLAN_UPDATED, plan=plan)
-    emitter.emit(
-        EventType.ANALYSIS_STARTED,
-        ticker=resolved_ticker,
-        trade_date=resolved_date,
-        analysts=resolved_analysts,
-        provider=config["llm_provider"],
-        quick_model=config["quick_think_llm"],
-        deep_model=config["deep_think_llm"],
-        depth=depth,
-        session=resolved.id,
-    )
+    if resumed_existing:
+        emitter.emit(
+            EventType.ANALYSIS_RESUMED,
+            ticker=resolved_ticker,
+            trade_date=resolved_date,
+            analysts=resolved_analysts,
+            provider=config["llm_provider"],
+            quick_model=config["quick_think_llm"],
+            deep_model=config["deep_think_llm"],
+            depth=depth,
+            session=resolved.id,
+            resume_from_seq=stage_projection.get("last_seq", 0),
+            completed_stages=stage_projection.get("completed_stages", []),
+            active_stage=stage_projection.get("active_stage", ""),
+        )
+    else:
+        emitter.emit(EventType.PLAN_UPDATED, plan=plan)
+        emitter.emit(
+            EventType.ANALYSIS_STARTED,
+            ticker=resolved_ticker,
+            trade_date=resolved_date,
+            analysts=resolved_analysts,
+            provider=config["llm_provider"],
+            quick_model=config["quick_think_llm"],
+            deep_model=config["deep_think_llm"],
+            depth=depth,
+            session=resolved.id,
+        )
 
     issues = validate_config(config)
     if issues:
@@ -262,14 +290,22 @@ def run_headless(
 
     stats = StatsCallbackHandler()
     graph = None
-    seen_stages: set[str] = set()
-    announced: set[str] = set()
+    seen_stages: set[str] = set(stage_projection.get("completed_stages", []))
+    active_stage = str(stage_projection.get("active_stage") or "")
+    announced: set[str] = set(seen_stages)
+    if active_stage:
+        announced.add(active_stage)
     usage_snapshot = (0, 0, 0, 0)
 
     def announce_next_stage() -> None:
+        nonlocal active_stage
+        if active_stage and active_stage not in seen_stages:
+            return
+        active_stage = ""
         for stage in PIPELINE_STAGES:
-            if stage["id"] in seen_stages or stage["id"] in announced:
+            if stage["id"] in seen_stages:
                 continue
+            active_stage = stage["id"]
             announced.add(stage["id"])
             emitter.emit(
                 EventType.STAGE_STARTED,
@@ -292,15 +328,23 @@ def run_headless(
             callbacks=[stats],
         )
 
-        # Emit the first pending stage; subsequent stages are announced when
-        # the previous one completes.
+        # Emit the first pending stage; subsequent stages are announced only
+        # after the previous stage actually completes.
         announce_next_stage()
+
+        def _advance_completed(events: list[dict[str, Any]]) -> None:
+            nonlocal active_stage
+            for _event in events:
+                if active_stage and active_stage in seen_stages:
+                    active_stage = ""
+                announce_next_stage()
 
         trace: list[dict[str, Any]] = []
         for chunk in graph.graph.stream(init_state, **args):
             trace.append(chunk)
-            emitter.emit_stage_updates(chunk, seen_stages)
-            announce_next_stage()
+            updates = emitter.emit_stage_updates(chunk, seen_stages)
+            if updates:
+                _advance_completed(updates)
 
             current = stats.get_stats()
             snapshot = (
@@ -319,8 +363,11 @@ def run_headless(
         final_state = trace[-1]
         # Drain stages that only became complete in the final snapshot so a
         # skipped intermediate tool-call chunk never leaves a missing event.
-        emitter.emit_stage_updates(final_state, seen_stages, final=True)
-        announce_next_stage()
+        final_updates = emitter.emit_stage_updates(
+            final_state, seen_stages, final=True
+        )
+        if final_updates:
+            _advance_completed(final_updates)
         signal = graph.finalize_graph_run(resolved_ticker, resolved_date, final_state)
         reports = {
             stage["report_key"]: str(final_state.get(stage["report_key"], "") or "")

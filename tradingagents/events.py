@@ -25,6 +25,7 @@ class EventType:
     SESSION_STARTED = "session.started"
     PLAN_UPDATED = "plan.updated"
     ANALYSIS_STARTED = "analysis.started"
+    ANALYSIS_RESUMED = "analysis.resumed"
     STAGE_STARTED = "stage.started"
     STAGE_COMPLETED = "stage.completed"
     REPORT_UPDATED = "report.updated"

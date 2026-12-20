@@ -66,6 +66,27 @@ def test_resume_uses_existing_archive_not_a_new_started_event(tmp_path):
     assert event["seq"] == 3
 
 
+def test_project_stages_reports_completed_and_active_for_resume(tmp_path):
+    store = SessionStore(tmp_path)
+    info = store.create("600519", "2026-12-08", analysts=["market", "news"])
+    emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
+    emitter.emit(EventType.STAGE_STARTED, id="market", name="技术分析", icon="x")
+    emitter.emit(
+        EventType.STAGE_COMPLETED,
+        id="market",
+        name="技术分析",
+        icon="x",
+        report_key="market_report",
+        report="m",
+        chars=1,
+    )
+    emitter.emit(EventType.STAGE_STARTED, id="social", name="情绪分析", icon="x")
+    projection = store.project_stages(info.id)
+    assert projection["completed_stages"] == ["market"]
+    assert projection["active_stage"] == "social"
+    assert projection["last_seq"] == 4
+
+
 def test_invalid_session_id_is_rejected(tmp_path):
     store = SessionStore(tmp_path)
     with pytest.raises(ValueError):

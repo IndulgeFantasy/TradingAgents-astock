@@ -180,6 +180,61 @@ class SessionStore:
                     handle.flush()
                     os.fsync(handle.fileno())
 
+    def project_stages(self, session_id: str) -> dict[str, Any]:
+        """Return the idempotent stage projection for an existing archive.
+
+        Used by resume paths so already-completed stages are not re-emitted.
+        Also tolerates legacy archives that contain duplicate starts/completions.
+        """
+        from tradingagents.analysis_stages import PIPELINE_STAGES
+
+        events = self.load(session_id)
+        completed: set[str] = set()
+        started: set[str] = set()
+        last_seq = 0
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            try:
+                last_seq = max(last_seq, int(event.get("seq") or 0))
+            except (TypeError, ValueError):
+                pass
+            event_type = str(event.get("type") or "")
+            payload = event.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            stage_id = str(payload.get("id") or "")
+            if not stage_id:
+                continue
+            if event_type == EventType.STAGE_COMPLETED:
+                completed.add(stage_id)
+            elif event_type == EventType.STAGE_STARTED:
+                started.add(stage_id)
+        ordered_completed = [
+            stage["id"]
+            for stage in PIPELINE_STAGES
+            if stage["id"] in completed
+        ]
+        active = ""
+        for stage in PIPELINE_STAGES:
+            stage_id = stage["id"]
+            if stage_id in completed:
+                continue
+            if stage_id in started:
+                active = stage_id
+            break
+        return {
+            "completed_stages": ordered_completed,
+            "active_stage": active,
+            "started_stages": [
+                stage["id"]
+                for stage in PIPELINE_STAGES
+                if stage["id"] in started
+            ],
+            "last_seq": last_seq,
+            "event_count": len(events),
+        }
+
     def load(self, session_id: str) -> list[dict[str, Any]]:
         path = self.path(session_id)
         if not path.exists():
