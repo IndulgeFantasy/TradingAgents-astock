@@ -263,7 +263,7 @@ def _render_analysis_controls(raw_ticker: str, trade_date_value: date) -> None:
         st.rerun()
 
     try:
-        from web.queue import is_queue_active, stop_queue
+        from web.analysis_queue import is_queue_active, stop_queue
 
         queue_active = is_queue_active()
     except Exception:
@@ -534,7 +534,7 @@ def render_sidebar() -> None:
 
     tracker = st.session_state.get("tracker")
     try:
-        from web.queue import get_queue_state, is_queue_active, resolve_batch_input
+        from web.analysis_queue import get_queue_state, is_queue_active, resolve_batch_input
 
         queue_active = is_queue_active()
         queue_state = get_queue_state()

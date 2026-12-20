@@ -62,7 +62,7 @@ def render_queue_panel(
     """Render queue status/actions and per-item controls."""
     if not state or not state.get("items"):
         return
-    from web.queue import (
+    from web.analysis_queue import (
         cancel_item,
         is_queue_active,
         resume_queue,

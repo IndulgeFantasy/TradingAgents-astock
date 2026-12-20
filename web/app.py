@@ -44,7 +44,7 @@ from web.components.sidebar import (  # noqa: E402
 from web.history import clear_incomplete_task, extract_signal, load_analysis  # noqa: E402
 from web.progress import ProgressTracker  # noqa: E402
 from web.runner import get_active_tracker, run_analysis_in_thread  # noqa: E402
-from web.queue import get_queue_state, is_queue_active  # noqa: E402
+from web.analysis_queue import get_queue_state, is_queue_active  # noqa: E402
 from web.runs import reconcile_stale_runs  # noqa: E402
 
 # ── Page config ──────────────────────────────────────────────────────────────
@@ -337,7 +337,7 @@ if start_queue_req:
             queue_launch_request = (start_queue_req, config)
 
 if queue_launch_request is not None:
-    from web.queue import start_batch
+    from web.analysis_queue import start_batch
 
     request, config = queue_launch_request
     try:

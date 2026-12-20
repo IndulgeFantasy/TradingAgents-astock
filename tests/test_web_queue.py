@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from web import queue
+from web import analysis_queue as queue
 from web.progress import ProgressTracker
 
 
@@ -290,3 +291,11 @@ def test_queue_reconciles_stale_running_and_resume(tmp_path, monkeypatch):
     _wait_until(lambda: (controller.get_state() or {}).get("status") == "completed")
     assert calls == ["600519"]
     assert controller.get_state()["items"][1]["status"] == "completed"
+
+
+def test_web_package_does_not_shadow_stdlib_queue():
+    """Streamlit adds web/ to sys.path; a web/queue.py would break stdlib queue."""
+    import web
+
+    assert not (Path(web.__file__).resolve().parent / "queue.py").exists()
+    assert (Path(web.__file__).resolve().parent / "analysis_queue.py").exists()
