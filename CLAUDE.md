@@ -5,7 +5,7 @@
 
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
-- **Python**: >=3.10
+- **Python**: >=3.12
 - **当前版本**: 0.5.31（2026-12-15）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
@@ -438,7 +438,7 @@ golden 文件锁定迁移前文本；有意修改提示词后需同步更新 `te
 
 ### 分析预算与部分报告（v0.5.23）
 `tradingagents/agents/utils/run_budget.py` + `AgentState.analysis_budget` 实现运行级预算：
-`max_analyst_tool_rounds`（默认 8）按「带 tool_calls 的 assistant 消息」计轮，
+`max_analyst_tool_rounds`（默认 12）按「带 tool_calls 的 assistant 消息」计轮，
 `analysis_timeout`（秒，None 关闭）从 `prepare_graph_run` 开始计时，并分两段：
 `reserve_seconds = min(120, timeout * 0.25)` 留给最终报告；到达研究截止
 （`timeout - reserve`）后停止开新工具轮/辩论，写部分报告，硬墙仍是 `timeout`。

@@ -153,7 +153,7 @@
 ### 1. 环境准备
 
 ```bash
-# Python >= 3.10
+# Python >= 3.12
 git clone https://github.com/simonlin1212/tradingagents-astock.git
 cd tradingagents-astock
 pip install -e .
@@ -304,7 +304,7 @@ Web 侧栏默认勾选「开始前预览研究计划」。新建分析时先显�
 模型适配层会在已知模型的上下文窗口时，调用前自动缩短旧工具结果和旧对话文本；
 未知窗口不猜。Web 侧栏新增「归档会话」，可打开最近的会话继续追加事件。
 
-单次分析还支持运行级预算：`max_analyst_tool_rounds`（默认 8，按工具轮数计）限制
+单次分析还支持运行级预算：`max_analyst_tool_rounds`（默认 12，按工具轮数计）限制
 单个分析师的工具循环，`analysis_timeout`（秒，默认关闭）限制整次分析。超限时分析师
 不再调用工具，改为基于已有数据写部分报告并带 `> ⚠️ 分析预算已用尽` 标记；多空/风控
 辩论提前进入 judge，最终决策附带预算告警。字段级缺失仍按 `[数据缺失: xxx]` 标注。
@@ -482,7 +482,7 @@ config = {
 **Q: 想接一个 OpenAI 兼容的第三方网关/中继（9Router、AI Router、自建代理），自定义 base_url + model？**
 用 **「OpenAI 兼容（自定义 base_url）」** 这一档（v0.2.20 新增）。Web 侧栏「LLM 供应商」选它 →「快速/深度思考模型 ID」手动填你网关支持的 model 名 →「API Base URL」填你的网关地址（如 `https://your-relay.example/v1`）→ `.env` 里设 `OPENAI_COMPATIBLE_API_KEY=你的key`（也接受 `OPENAI_API_KEY`）。CLI 方式选 `OpenAI-Compatible` 后会提示输入 Base URL。它走标准 Chat Completions（非 OpenAI Responses API，兼容性最好），model 名自由填、不受内置清单限制。配置方式等价：`llm_provider="openai_compatible"` + `backend_url="<你的网关>"` + `deep_think_llm/quick_think_llm="<你的model>"`。
 
-**Q: 明明装了 Python 3.12/3.14，`pip install -e .` 却报 `requires a different Python: 3.9.6 not in '>=3.10'`？**
+**Q: 明明装了 Python 3.12/3.14，`pip install -e .` 却报 `requires a different Python: 3.9.6 not in '>=3.12'`？**
 报错里的 **3.9.6 就是当前这个 `pip` 绑定的解释器版本**——你装的新版本没被它用上（macOS 自带的 `pip3` 常指向系统 3.9）。先确认是哪个解释器在跑：
 
 ```bash

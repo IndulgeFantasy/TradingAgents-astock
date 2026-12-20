@@ -424,8 +424,8 @@ class TestParseRatingWordBoundary:
 def test_rating_regex_stays_python310_compatible():
     """评级正则不能用 Python 3.11+ 才有的原子组 / 占有量词。
 
-    pyproject 声明 `requires-python = ">=3.10"`，用 `(?>...)` 或 `*+` 会让 3.10
-    用户在**导入时**就 re.error——比逻辑 bug 更硬的破坏。
+    pyproject 当前声明 `requires-python = ">=3.12"`，仍保留不依赖 3.11+ 原子组 /
+    占有量词的写法，避免正则语法意外倒退破坏兼容性。
     """
     import re
 
