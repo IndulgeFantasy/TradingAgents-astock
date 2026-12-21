@@ -276,10 +276,12 @@ def _render_analysis_controls(raw_ticker: str, trade_date_value: date) -> None:
         disabled=not can_stop,
     ):
         if queue_active:
-            stop_queue()
-            st.session_state["tracker"] = None
-            st.session_state["viewing_history"] = None
-            st.success("已停止分析队列。")
+            if stop_queue():
+                st.session_state["tracker"] = None
+                st.session_state["viewing_history"] = None
+                st.success("已停止分析队列。")
+            else:
+                st.warning("停止队列失败：队列可能仍在运行，请稍后重试。")
             st.rerun()
         target_ticker = tracker.ticker if tracker is not None and tracker.ticker else ""
         target_date = (

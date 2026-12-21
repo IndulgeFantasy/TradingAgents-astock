@@ -221,31 +221,88 @@ class QueueController:
             pass
 
     def _reconcile_locked(self) -> None:
+        """Recover queue state when its scheduler/worker is no longer alive.
+
+        Runs on every ``get_state`` so a worker that exits *after* a Web
+        restart (or a stale persisted ``running`` entry) cannot keep the queue
+        stuck in the active state forever.
+        """
         if self._state is None:
             return
         scheduler_alive = bool(self._scheduler and self._scheduler.is_alive())
-        if self._state.get("status") != "running" or scheduler_alive or self._active_handle is not None:
+        if self._active_handle is not None or scheduler_alive:
+            return
+        items = self._state["items"]
+        has_running = any(item.get("status") == "running" for item in items)
+        if self._state.get("status") != "running" and not has_running:
             return
         changed = False
-        for item in self._state["items"]:
+        now = time.time()
+        for item in items:
             if item.get("status") != "running":
                 continue
             run_id = str(item.get("run_id") or "")
-            alive = False
+            run_data: dict[str, Any] = {}
             if run_id:
                 try:
-                    data = read_json(status_path(run_id))
-                    alive = pid_alive(int(data.get("pid") or 0))
+                    run_data = read_json(status_path(run_id))
                 except Exception:
-                    alive = False
+                    run_data = {}
+            run_status = str(run_data.get("status") or "")
+            if run_status == "complete":
+                item["status"] = "completed"
+                item["signal"] = str(run_data.get("signal") or item.get("signal") or "")
+                item["session_id"] = str(
+                    run_data.get("session_id") or item.get("session_id") or ""
+                )
+                item["result_path"] = _result_path_for(
+                    str(item.get("ticker") or ""), str(item.get("trade_date") or "")
+                )
+                item["finished_at"] = item.get("finished_at") or now
+                changed = True
+                continue
+            if run_status == "error":
+                item["status"] = "error"
+                item["error"] = str(
+                    run_data.get("error")
+                    or "队列中断：分析进程已退出，可重试或继续队列。"
+                )
+                item["finished_at"] = item.get("finished_at") or now
+                changed = True
+                continue
+            if run_status == "stopped":
+                item["status"] = "cancelled"
+                item["error"] = str(item.get("error") or "用户停止")
+                item["finished_at"] = item.get("finished_at") or now
+                changed = True
+                continue
+            pid = 0
+            try:
+                pid = int(run_data.get("pid") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+            alive = bool(pid > 0 and pid_alive(pid))
             if alive:
+                try:
+                    from web.runs import terminate_pid_tree
+
+                    terminate_pid_tree(pid)
+                except Exception:
+                    pass
+                item["status"] = "error"
+                item["error"] = "队列中断：残留分析进程已终止，可重试或继续队列。"
+                item["finished_at"] = now
+                changed = True
                 continue
             item["status"] = "error"
             item["error"] = "队列中断：分析进程已退出，可重试或继续队列。"
-            item["finished_at"] = time.time()
+            item["finished_at"] = now
             changed = True
-        if changed:
-            self._state["status"] = "stopped"
+        if changed or self._state.get("status") == "running":
+            has_active = any(
+                item.get("status") in ("pending", "running") for item in items
+            )
+            self._state["status"] = "stopped" if has_active else "completed"
             self._save_locked()
 
     def _ensure_loaded_locked(self) -> None:
@@ -258,6 +315,7 @@ class QueueController:
     def get_state(self) -> dict[str, Any] | None:
         with self._lock:
             self._ensure_loaded_locked()
+            self._reconcile_locked()
             return copy.deepcopy(self._state) if self._state is not None else None
 
     # ── public controls ──────────────────────────────────────────────────
@@ -338,7 +396,22 @@ class QueueController:
                 return False
             handle = self._active_handle
             if handle is None:
-                return False
+                if self._scheduler and self._scheduler.is_alive():
+                    return False
+                now = time.time()
+                changed = False
+                for item in self._state["items"]:
+                    if item.get("status") == "running":
+                        item["status"] = "cancelled"
+                        item["error"] = "用户停止"
+                        item["finished_at"] = now
+                        changed = True
+                if not continue_next:
+                    self._stop_all = True
+                    self._cancel_pending_locked()
+                self._state["status"] = "stopped"
+                self._save_locked()
+                return changed or not continue_next
             self._stop_current_only = True
             if not continue_next:
                 self._stop_all = True
@@ -352,11 +425,15 @@ class QueueController:
         return True
 
     def stop_queue(self) -> bool:
+        orphan_run_ids: list[str] = []
         with self._lock:
             self._ensure_loaded_locked()
             if self._state is None:
                 return False
-            if self._state.get("status") not in ("running", "paused"):
+            has_running = any(
+                item.get("status") == "running" for item in self._state["items"]
+            )
+            if self._state.get("status") not in ("running", "paused") and not has_running:
                 return False
             self._stop_all = True
             self._stop_current_only = False
@@ -364,6 +441,15 @@ class QueueController:
             handle = self._active_handle
             tracker = getattr(handle, "tracker", None) if handle else None
             if handle is None:
+                now = time.time()
+                for item in self._state["items"]:
+                    if item.get("status") == "running":
+                        item["status"] = "cancelled"
+                        item["error"] = "用户停止"
+                        item["finished_at"] = now
+                        run_id = str(item.get("run_id") or "")
+                        if run_id:
+                            orphan_run_ids.append(run_id)
                 self._state["status"] = "stopped"
                 self._save_locked()
                 self._notify_summary_locked()
@@ -372,7 +458,45 @@ class QueueController:
                 self._stop_worker(tracker)
             except Exception:
                 pass
+        else:
+            for run_id in orphan_run_ids:
+                try:
+                    data = read_json(status_path(run_id))
+                    pid = int(data.get("pid") or 0)
+                    if pid > 0 and pid_alive(pid):
+                        from web.runs import terminate_pid_tree
+
+                        terminate_pid_tree(pid)
+                except Exception:
+                    pass
         return True
+
+    def clear_queue(self) -> bool:
+        """Remove a finished/stopped queue so the Web panel disappears."""
+        with self._lock:
+            self._ensure_loaded_locked()
+            self._reconcile_locked()
+            if self._state is None:
+                return False
+            if self._scheduler and self._scheduler.is_alive():
+                return False
+            if self._active_handle is not None:
+                return False
+            if self._state.get("status") == "running" or any(
+                item.get("status") == "running" for item in self._state["items"]
+            ):
+                return False
+            try:
+                self.queue_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._state = None
+            self._loaded = True
+            self._active_item_id = None
+            self._stop_all = False
+            self._stop_current_only = False
+            self._summary_notified_id = ""
+            return True
 
     def retry_item(self, item_id: str) -> bool:
         with self._lock:
@@ -386,6 +510,11 @@ class QueueController:
                     break
             if target is None:
                 return False
+            starting_new_run = self._state.get("status") != "running"
+            if starting_new_run and (
+                self._active_handle is not None or _single_run_active()
+            ):
+                return False
             target.update(
                 {
                     "status": "pending",
@@ -398,7 +527,7 @@ class QueueController:
                     "finished_at": None,
                 }
             )
-            if self._state.get("status") != "running":
+            if starting_new_run:
                 self._state["status"] = "running"
                 self._stop_all = False
                 self._stop_current_only = False
@@ -654,10 +783,15 @@ def cancel_item(item_id: str) -> bool:
     return get_controller().cancel_item(item_id)
 
 
+def clear_queue() -> bool:
+    return get_controller().clear_queue()
+
+
 __all__ = [
     "MAX_BATCH_TICKERS",
     "QueueController",
     "cancel_item",
+    "clear_queue",
     "get_controller",
     "get_queue_state",
     "is_queue_active",

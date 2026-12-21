@@ -178,6 +178,34 @@ def terminate_process_tree(proc: subprocess.Popen, timeout: float = 5.0) -> None
             pass
 
 
+def terminate_pid_tree(pid: int, timeout: float = 5.0) -> bool:
+    """Terminate a process tree by PID (used for orphaned queue workers)."""
+    pid = int(pid or 0)
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=max(1.0, timeout),
+                check=False,
+            )
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    try:
+        os.killpg(os.getpgid(pid), 15)
+        return True
+    except OSError:
+        try:
+            os.kill(pid, 15)
+            return True
+        except OSError:
+            return False
+
+
 def post_run_event(session_id: str, event_type: str, **payload) -> None:
     """Append a terminal event if the worker did not get to write it."""
     if not session_id:

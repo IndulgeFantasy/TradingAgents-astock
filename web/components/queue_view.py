@@ -20,6 +20,12 @@ _STATUS_ICON = {
     "error": "❌",
     "cancelled": "⏹️",
 }
+_QUEUE_STATUS_LABEL = {
+    "running": "运行中",
+    "completed": "已完成",
+    "stopped": "已停止",
+    "paused": "已暂停",
+}
 
 
 def render_batch_plan_confirmation(
@@ -64,6 +70,7 @@ def render_queue_panel(
         return
     from web.analysis_queue import (
         cancel_item,
+        clear_queue,
         is_queue_active,
         resume_queue,
         retry_item,
@@ -78,11 +85,13 @@ def render_queue_panel(
         for item in items
         if item.get("status") in ("completed", "error", "cancelled")
     )
+    has_running_item = any(item.get("status") == "running" for item in items)
     status = str(state.get("status") or "")
     st.markdown("## 📋 分析队列")
-    st.caption(f"队列状态：{status} · 进度 {done}/{total}")
+    status_label = _QUEUE_STATUS_LABEL.get(status, status)
+    st.caption(f"队列状态：{status_label} · 进度 {done}/{total}")
     if total:
-        st.progress(done / total, text=f"{done}/{total} 已完成")
+        st.progress(done / total, text=f"{done}/{total} 已结束")
 
     active = is_queue_active()
     if active:
@@ -92,26 +101,39 @@ def render_queue_panel(
                 "停止当前并继续下一只",
                 key="queue_stop_current",
                 use_container_width=True,
+                disabled=not has_running_item,
             ):
-                stop_current(continue_next=True)
-                st.rerun()
+                if stop_current(continue_next=True):
+                    st.rerun()
+                st.warning("当前没有正在运行的分析，无法停止当前项。")
         with c2:
             if st.button(
                 "停止整个队列",
                 key="queue_stop_all",
                 use_container_width=True,
             ):
-                stop_queue()
-                st.rerun()
-    elif any(item.get("status") == "pending" for item in items):
+                if stop_queue():
+                    st.rerun()
+                st.warning("停止队列失败，请稍后重试。")
+    else:
+        if any(item.get("status") == "pending" for item in items):
+            if st.button(
+                "继续队列",
+                key="queue_resume",
+                type="primary",
+                use_container_width=True,
+            ):
+                if resume_queue():
+                    st.rerun()
+                st.warning("继续队列失败：可能有其他分析正在运行。")
         if st.button(
-            "继续队列",
-            key="queue_resume",
-            type="primary",
+            "清除队列",
+            key="queue_clear",
             use_container_width=True,
         ):
-            resume_queue()
-            st.rerun()
+            if clear_queue():
+                st.rerun()
+            st.warning("无法清除队列：队列可能仍在运行。")
 
     for item in items:
         item_id = str(item.get("id") or "")
@@ -137,10 +159,11 @@ def render_queue_panel(
                     st.session_state["viewing_history"] = path
                     st.session_state["start_analysis"] = None
                     st.rerun()
-        elif item_status in ("error", "cancelled"):
+        elif item_status == "error":
             if cols[1].button("重试", key=f"queue_retry_{item_id}"):
-                retry_item(item_id)
-                st.rerun()
+                if retry_item(item_id):
+                    st.rerun()
+                st.warning("重试失败：可能有其他分析正在运行。")
         elif item_status == "pending":
             if cols[1].button("移除", key=f"queue_remove_{item_id}"):
                 cancel_item(item_id)

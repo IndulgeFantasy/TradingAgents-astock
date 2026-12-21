@@ -414,6 +414,10 @@ if queue_state and not viewing_history:
 
 # State 1: Viewing a historical analysis
 if viewing_history:
+    if queue_state:
+        if st.button("← 返回分析队列", key="back_to_queue"):
+            st.session_state["viewing_history"] = None
+            st.rerun()
     try:
         state = load_analysis(viewing_history)
         signal = extract_signal(state)
