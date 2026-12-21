@@ -283,3 +283,72 @@ def test_quality_gate_prompt_includes_deterministic_conflicts(monkeypatch):
     assert "确定性跨报告冲突" in prompt
     assert "metric=limit_up_count" in prompt
     assert "50" in prompt and "57" in prompt
+
+
+def test_valuation_rules_ignore_historical_trend_and_target_ranges():
+    # Real 002479 wording: PE year suffix and historical PB trend must not be
+    # treated as current valuation conflicts.
+    reports_002479 = {
+        "fundamentals": (
+            "PE(TTM) 10.37、PB 0.99，TTM EPS 0.50元、BPS 5.22元。\n"
+            "历史估值变化：PE(TTM) 2025年末20.85→2026Q1 24.69→"
+            "Q2 10.78→当前10.37；PB 1.02→0.83→0.99；当前PB低于2025年末的1.02。"
+        ),
+        "lockup": "分析日破净（PB 0.99），价格 5.19 元低于 BPS 5.22 元。",
+    }
+    conflicts_002479 = detect_quality_conflicts(
+        reports_002479,
+        [],
+        {"fundamentals": "基本面分析师", "lockup": "解禁监控师"},
+    )
+    assert [
+        item for item in conflicts_002479 if item["kind"] == "metric_conflict"
+    ] == []
+
+    # Real 600360 wording: target/valuation-range PB is not the current PB.
+    reports_600360 = {
+        "fundamentals": (
+            "现价 9.84 元对应 PE(TTM) 51.39x、PB 2.66x。\n"
+            "合理区间 6.5–8.0 元（对应 PB 1.76–2.16x、扣非 TTM PE 48–60x），"
+            "较 9.84 元有 19%–34% 下行。"
+        ),
+        "lockup": "分析日未复权收盘价 9.84 元，PE(TTM) 51.39、PB 2.66、BPS 3.70。",
+    }
+    conflicts_600360 = detect_quality_conflicts(
+        reports_600360,
+        [],
+        {"fundamentals": "基本面分析师", "lockup": "解禁监控师"},
+    )
+    assert [
+        item for item in conflicts_600360 if item["kind"] == "metric_conflict"
+    ] == []
+
+
+def test_valuation_rules_still_detect_real_current_pe_pb_conflict():
+    conflicts = detect_quality_conflicts(
+        {
+            "fundamentals": "当前 PE(TTM) 10.37、PB 0.99。",
+            "lockup": "当前 PE(TTM) 15.20、PB 1.30。",
+        },
+        [],
+        {"fundamentals": "基本面分析师", "lockup": "解禁监控师"},
+    )
+    by_metric = {
+        item["metric"]: item
+        for item in conflicts
+        if item["kind"] == "metric_conflict"
+    }
+    assert by_metric["pe_ttm"]["values"] == [10.37, 15.2]
+    assert by_metric["pb"]["values"] == [0.99, 1.3]
+
+
+def test_valuation_rules_do_not_extract_period_numbers_as_pe_pb():
+    from tradingagents.agents.utils.report_consistency import _METRIC_RULES_BY_KEY, _extract_rule_values
+
+    pe = _METRIC_RULES_BY_KEY["pe_ttm"]
+    pb = _METRIC_RULES_BY_KEY["pb"]
+    assert _extract_rule_values("PE(TTM) 2025年末20.85", pe) == set()
+    assert _extract_rule_values("PE(TTM) 2025Q4 20.85", pe) == set()
+    assert _extract_rule_values("PB 1.76–2.16x", pb) == set()
+    assert _extract_rule_values("PE(TTM) 21.12、PB 0.75x", pe) == {21.12}
+    assert _extract_rule_values("PE(TTM) 21.12、PB 0.75x", pb) == {0.75}

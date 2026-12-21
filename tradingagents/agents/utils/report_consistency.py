@@ -66,7 +66,9 @@ _METRIC_RULES: tuple[_MetricRule, ...] = (
         "PE(TTM)",
         re.compile(
             r"(?:PE\s*[（(]?\s*TTM[）)]?|市盈率\s*[（(]?\s*TTM[）)]?)"
-            r"\s*[:：=]?\s*(\d+(?:\.\d+)?)",
+            r"\s*[:：=]?\s*(\d+(?:\.\d+)?)"
+            r"(?![\d.])(?!\s*(?:年|年末|年度|季|季度|月|日|Q[1-4]|H[12]))"
+            r"(?!\s*[–—~-]\s*\d)",
             re.IGNORECASE,
         ),
         integer=False,
@@ -81,7 +83,9 @@ _METRIC_RULES: tuple[_MetricRule, ...] = (
         "PB",
         re.compile(
             r"(?:(?<![A-Za-z])(?:P/B|PB)(?![A-Za-z])|市净率)"
-            r"\s*(?:[（(][^）)\n]{0,12}[）)])?\s*[:：=]?\s*(\d+(?:\.\d+)?)",
+            r"\s*(?:[（(][^）)\n]{0,12}[）)])?\s*[:：=]?\s*(\d+(?:\.\d+)?)"
+            r"(?![\d.])(?!\s*(?:年|年末|年度|季|季度|月|日|Q[1-4]|H[12]))"
+            r"(?!\s*[–—~-]\s*\d)",
             re.IGNORECASE,
         ),
         integer=False,
@@ -335,23 +339,33 @@ _RESOLUTION_CUES = (
 )
 
 
-_PEER_CONTEXT_RE = re.compile(
-    r"(?:行业|同业|同行|可比|中位|分位|排名|平均|对手|竞品|龙头|板块)"
+_VALUATION_NOISE_RE = re.compile(
+    r"(?:"
+    r"行业|同业|同行|可比|中位|分位|排名|平均|对手|竞品|龙头|板块|"
+    r"历史|估值变化|变化趋势|趋势|→|->|年末|年初|"
+    r"合理区间|目标价|目标\s*(?:PE|PB)|对应\s*(?:PB|PE)|估值区间|区间|"
+    r"情景|假设|敏感性|中枢|上行空间|下行空间"
+    r")"
 )
 
 
 def _is_peer_metric_context(line: str, match: re.Match[str], rule: _MetricRule) -> bool:
-    """Exclude peer/industry comparison values from company valuation checks.
+    """Exclude non-current-company valuation values from PE/PB conflict checks.
 
-    Valuation lines often contain target and peer values together
-    ("中国移动 PE 17.54 / PB 1.61，中国电信 PE 22.29 / PB 1.37").  A line-level
-    peer cue or multiple matches of the same multiple is treated as a
-    comparison line and excluded; a missed conflict is safer than a false
-    warning that contaminates the final decision.
+    The same line can mention peer companies, historical valuation trends, or
+    target/valuation-range assumptions.  Examples from real reports:
+
+    * ``同日同业：中国移动 PE 17.54 / PB 1.61，中国电信 PE 22.29 / PB 1.37``
+    * ``历史估值变化：PE(TTM) 2025年末20.85→...；PB 1.02→0.83→0.99``
+    * ``合理区间 6.5–8.0 元（对应 PB 1.76–2.16x）``
+
+    A line-level noise cue or multiple matches of the same multiple is treated
+    as a comparison/valuation-analysis line and excluded.  Missing a conflict
+    is safer than emitting a false warning that contaminates downstream nodes.
     """
     if rule.key not in {"pe_ttm", "pb"}:
         return False
-    if _PEER_CONTEXT_RE.search(line):
+    if _VALUATION_NOISE_RE.search(line):
         return True
     return len(rule.pattern.findall(line)) > 1
 
