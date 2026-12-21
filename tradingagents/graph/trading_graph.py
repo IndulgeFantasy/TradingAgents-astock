@@ -1170,6 +1170,8 @@ class TradingAgentsGraph:
             "missing_data_requires_reanalysis": final_state.get("missing_data_requires_reanalysis", False),
             "missing_data_updated_at": final_state.get("missing_data_updated_at"),
             "missing_data_run_id": final_state.get("missing_data_run_id", ""),
+            "data_quality_summary": final_state.get("data_quality_summary", ""),
+            "quality_conflicts": final_state.get("quality_conflicts", []),
             "evidence_records": final_state.get("evidence_records", []),
             "evidence_sources": final_state.get("evidence_sources", []),
             "evidence_count": final_state.get("evidence_count", 0),

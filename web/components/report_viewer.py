@@ -539,3 +539,5 @@ def render_report(
     if dqs:
         with st.expander("✅ 报告质量审核", expanded=False):
             st.markdown(_display_report_text(dqs, ticker, final_state))
+    else:
+        st.caption("ℹ️ 该报告没有质量审核摘要（旧版本生成时未保存，且找不到对应会话归档）。")

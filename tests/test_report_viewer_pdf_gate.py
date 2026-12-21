@@ -270,6 +270,41 @@ def test_reanalysis_starts_a_fresh_run(monkeypatch):
     }
 
 
+def test_render_report_shows_quality_review_when_present(monkeypatch):
+    fake_st = _FakeStreamlit()
+    report_viewer = _load_report_viewer(monkeypatch, fake_st)
+    pdf_calls: list[tuple[Any, ...]] = []
+    _install_report_viewer_fakes_without_missing(monkeypatch, report_viewer, pdf_calls)
+
+    report_viewer.render_report(
+        {
+            "final_trade_decision": "Hold",
+            "data_quality_summary": "质量门控摘要：冲突 0 项",
+        },
+        ticker="300476",
+        trade_date="2026-06-04",
+        signal="Hold",
+    )
+
+    assert any("质量门控摘要" in text for text in fake_st.markdowns)
+
+
+def test_render_report_notes_missing_quality_review_for_old_reports(monkeypatch):
+    fake_st = _FakeStreamlit()
+    report_viewer = _load_report_viewer(monkeypatch, fake_st)
+    pdf_calls: list[tuple[Any, ...]] = []
+    _install_report_viewer_fakes_without_missing(monkeypatch, report_viewer, pdf_calls)
+
+    report_viewer.render_report(
+        {"final_trade_decision": "Hold"},
+        ticker="300476",
+        trade_date="2026-06-04",
+        signal="Hold",
+    )
+
+    assert any("没有质量审核摘要" in caption for caption in fake_st.captions)
+
+
 def test_render_report_shows_dual_horizon_and_final_decision(monkeypatch):
     fake_st = _FakeStreamlit()
     report_viewer = _load_report_viewer(monkeypatch, fake_st)

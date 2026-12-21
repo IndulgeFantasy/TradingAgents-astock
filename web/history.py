@@ -216,10 +216,59 @@ def get_incomplete_history() -> list[dict[str, Any]]:
     return active_entries
 
 
+def _recover_quality_summary(state: dict[str, Any]) -> str:
+    """Recover the quality-gate summary from the session archive.
+
+    ``full_states_log_*.json`` files written before ``data_quality_summary``
+    was added to the saved-state whitelist do not contain it.  Web/headless
+    runs archive the same report in the ``analysis.completed`` event, so old
+    history pages can still show the quality review when a session archive
+    exists.
+    """
+    session_id = str(state.get("evidence_run_id") or "").strip()
+    if not session_id:
+        return ""
+    try:
+        from tradingagents.events import EventType
+        from tradingagents.sessions import SessionStore
+
+        events = SessionStore().load(session_id)
+    except Exception:
+        return ""
+    for event in reversed(events):
+        if not isinstance(event, dict):
+            continue
+        event_type = str(event.get("type") or "")
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if event_type == EventType.ANALYSIS_COMPLETED:
+            reports = payload.get("reports")
+            if isinstance(reports, dict):
+                summary = str(reports.get("data_quality_summary") or "").strip()
+                if summary:
+                    return summary
+        elif (
+            event_type == EventType.STAGE_COMPLETED
+            and str(payload.get("id") or "") == "quality_gate"
+        ):
+            summary = str(payload.get("report") or "").strip()
+            if summary:
+                return summary
+    return ""
+
+
 def load_analysis(path: str) -> dict[str, Any]:
-    """Load a saved analysis JSON file."""
+    """Load a saved analysis JSON file, restoring a missing quality summary."""
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        state = json.load(f)
+    if isinstance(state, dict) and not str(
+        state.get("data_quality_summary") or ""
+    ).strip():
+        recovered = _recover_quality_summary(state)
+        if recovered:
+            state["data_quality_summary"] = recovered
+    return state
 
 
 def extract_signal(state: dict[str, Any]) -> str:
