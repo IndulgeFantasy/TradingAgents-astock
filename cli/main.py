@@ -55,6 +55,9 @@ app.add_typer(sessions_app, name="sessions")
 cache_app = typer.Typer(help="Inspect, migrate and prune local caches.")
 app.add_typer(cache_app, name="cache")
 
+notify_app = typer.Typer(help="Configure and test external notifications.")
+app.add_typer(notify_app, name="notify")
+
 
 # Create a deque to store recent messages with a maximum length
 message_buffer = MessageBuffer()
@@ -883,10 +886,24 @@ def run_analysis(checkpoint: bool = False):
         if not trace:
             raise RuntimeError("analysis produced no streamed state")
         final_state = trace[-1]
-        graph.finalize_graph_run(
+        signal = graph.finalize_graph_run(
             selections["ticker"], selections["analysis_date"], final_state
         )
         graph.close_graph_run()
+        try:
+            from tradingagents.notifications.dispatcher import (
+                notify_analysis_result,
+            )
+
+            notify_analysis_result(
+                selections["ticker"],
+                selections["analysis_date"],
+                final_state,
+                signal=signal,
+                status="completed",
+            )
+        except Exception:
+            pass
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:
@@ -1264,6 +1281,44 @@ def cache_migrate_cmd(
         console.print_json(_json.dumps(result, ensure_ascii=False))
         return
     console.print(result)
+
+
+
+
+@notify_app.command("status")
+def notify_status_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Print raw JSON."),
+):
+    """Show safe WxPusher configuration status (no secrets)."""
+    import json as _json
+
+    from tradingagents.notifications.wxpuser import config_status
+
+    status = config_status()
+    if json_out:
+        console.print_json(_json.dumps(status, ensure_ascii=False))
+        return
+    console.print(status)
+
+
+@notify_app.command("test")
+def notify_test_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Print raw JSON."),
+):
+    """Send a test message through WxPusher."""
+    import json as _json
+
+    from tradingagents.notifications.wxpuser import send_test_message
+
+    result = send_test_message()
+    if json_out:
+        console.print_json(_json.dumps(result, ensure_ascii=False))
+    elif result.get("sent"):
+        console.print("[green]WxPusher 测试消息已发送。[/green]")
+    else:
+        console.print(f"[red]WxPusher 测试失败: {result.get('error', '')}[/red]")
+    if not result.get("sent"):
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

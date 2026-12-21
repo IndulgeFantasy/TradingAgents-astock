@@ -167,3 +167,54 @@ def test_monitor_invokes_on_finished_callback(tmp_path, monkeypatch):
         assert finished == [handle]
     finally:
         runner._ACTIVE_HANDLE = None
+
+
+def test_monitor_triggers_completion_notification(tmp_path, monkeypatch):
+    from tradingagents.notifications import dispatcher
+
+    monkeypatch.setattr(
+        history, "_INCOMPLETE_TASKS_FILE", tmp_path / "incomplete_tasks.json"
+    )
+    captured = []
+    monkeypatch.setattr(
+        dispatcher,
+        "notify_analysis_result",
+        lambda *args, **kwargs: captured.append((args, kwargs)) or True,
+    )
+    status = tmp_path / "status.json"
+    write_json_atomic(
+        status,
+        {
+            "status": "complete",
+            "ticker": "600360",
+            "trade_date": "2026-12-14",
+            "is_running": False,
+            "is_complete": True,
+            "final_state": {"final_trade_decision": "Hold"},
+            "signal": "Hold",
+        },
+    )
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait(timeout=10)
+    tracker = ProgressTracker(ticker="600360", trade_date="2026-12-14")
+    tracker.is_running = True
+    handle = RunHandle(
+        run_id="test-notify",
+        tracker=tracker,
+        process=process,
+        status_file=status,
+        session_id="sess-notify",
+        data_cache_dir=str(tmp_path / "cache"),
+    )
+    runner._ACTIVE_HANDLE = handle
+    try:
+        runner._monitor_run(handle)
+        assert len(captured) == 1
+        args, kwargs = captured[0]
+        assert args[0] == "600360"
+        assert args[1] == "2026-12-14"
+        assert kwargs["status"] == "completed"
+        assert kwargs["signal"] == "Hold"
+        assert kwargs["async_send"] is True
+    finally:
+        runner._ACTIVE_HANDLE = None

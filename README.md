@@ -433,6 +433,28 @@ streamlit run web/app.py
 | `memory_give_up_days` | `45` | 超过多少天仍无价格则标记 `unsettleable` |
 | `tool_memoization_enabled` | `True` | 同一次 run 内相同工具调用复用结果（不跨 run） |
 
+
+---
+
+### WxPusher 推送（可选）
+
+分析完成、失败或批量队列结束时，可通过 WxPusher 推送到微信。配置全部放在 `.env`：
+
+```env
+WXPUSHER_ENABLED=true
+WXPUSHER_APP_TOKEN=AT_xxx
+WXPUSHER_UIDS=UID_xxx
+# 或使用主题推送：
+# WXPUSHER_TOPIC_IDS=12345
+WXPUSHER_PUSH_ON=success
+WXPUSHER_BATCH_SUMMARY=true
+```
+
+- 在 WxPusher 控制台创建应用获取 `appToken`，微信扫码关注获取 `UID`，或创建主题使用 `topicId`；
+- `WXPUSHER_PUSH_ON` 支持 `success,error,cancelled`；
+- 未配置 Token/接收目标时自动禁用，推送失败不会影响分析；
+- 测试配置：`tradingagents notify test`，查看脱敏状态：`tradingagents notify status`。
+
 ---
 
 ### 分角色模型（可选，v0.5.0 新增）

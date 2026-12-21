@@ -327,6 +327,11 @@ def _monitor_run(handle: RunHandle) -> None:
     global _ACTIVE_HANDLE
 
     tracker = handle.tracker
+    notify_status = ""
+    notify_state: dict[str, Any] = {}
+    notify_signal = ""
+    notify_error = ""
+    notify_session = str(handle.session_id or tracker.session_id or "")
     try:
         while True:
             data = read_json(handle.status_file)
@@ -347,12 +352,18 @@ def _monitor_run(handle: RunHandle) -> None:
                     (data or {}).get("final_state") or tracker.final_state,
                     str((data or {}).get("signal") or tracker.signal),
                 )
+                notify_status = "completed"
+                notify_state = dict(tracker.final_state or {})
+                notify_signal = str(tracker.signal or "")
                 clear_incomplete_task(tracker.ticker, tracker.trade_date)
             elif status == "error":
                 error = str((data or {}).get("error") or "分析进程异常退出")
                 tracker.mark_error(error)
+                notify_status = "error"
+                notify_error = error
             elif status == "stopped":
                 tracker.mark_stopped()
+                notify_status = "cancelled"
             elif tracker.is_running:
                 # No terminal status: the worker died hard (native crash, OOM,
                 # killed externally).  Keep the checkpoint so it can be resumed.
@@ -365,6 +376,8 @@ def _monitor_run(handle: RunHandle) -> None:
                     completed_stages=tracker.completed_stages,
                 )
                 tracker.mark_error(error)
+                notify_status = "error"
+                notify_error = error
                 from tradingagents.events import EventType
 
                 post_run_event(
@@ -372,10 +385,14 @@ def _monitor_run(handle: RunHandle) -> None:
                     EventType.ANALYSIS_FAILED,
                     error=error,
                 )
+        else:
+            notify_status = "cancelled"
     except Exception as exc:
         traceback.print_exc()
         if not handle.stopped:
             tracker.mark_error(f"监控分析进程失败: {exc}")
+            notify_status = "error"
+            notify_error = f"监控分析进程失败: {exc}"
     finally:
         with _RUN_LOCK:
             if _ACTIVE_HANDLE is handle:
@@ -384,6 +401,24 @@ def _monitor_run(handle: RunHandle) -> None:
         if callback is not None:
             try:
                 callback(handle)
+            except Exception:
+                traceback.print_exc()
+        if notify_status:
+            try:
+                from tradingagents.notifications.dispatcher import (
+                    notify_analysis_result,
+                )
+
+                notify_analysis_result(
+                    tracker.ticker,
+                    tracker.trade_date,
+                    notify_state,
+                    signal=notify_signal,
+                    status=notify_status,
+                    error=notify_error,
+                    session_id=notify_session,
+                    async_send=True,
+                )
             except Exception:
                 traceback.print_exc()
 

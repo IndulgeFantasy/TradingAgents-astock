@@ -200,6 +200,7 @@ class QueueController:
         self._active_item_id: str | None = None
         self._stop_all = False
         self._stop_current_only = False
+        self._summary_notified_id = ""
 
     # ── persistence ──────────────────────────────────────────────────────
     def _read_state_file(self) -> dict[str, Any] | None:
@@ -292,6 +293,7 @@ class QueueController:
                 raise ValueError("已有单股分析正在运行，请等待其完成或先停止")
             self._stop_all = False
             self._stop_current_only = False
+            self._summary_notified_id = ""
             now = time.time()
             self._state = {
                 "version": _QUEUE_VERSION,
@@ -323,6 +325,7 @@ class QueueController:
                 return False
             self._stop_all = False
             self._stop_current_only = False
+            self._summary_notified_id = ""
             self._state["status"] = "running"
             self._save_locked()
             self._start_scheduler_locked()
@@ -363,6 +366,7 @@ class QueueController:
             if handle is None:
                 self._state["status"] = "stopped"
                 self._save_locked()
+                self._notify_summary_locked()
         if tracker is not None:
             try:
                 self._stop_worker(tracker)
@@ -398,6 +402,7 @@ class QueueController:
                 self._state["status"] = "running"
                 self._stop_all = False
                 self._stop_current_only = False
+                self._summary_notified_id = ""
                 if not (self._scheduler and self._scheduler.is_alive()):
                     self._start_scheduler_locked()
             self._save_locked()
@@ -415,6 +420,8 @@ class QueueController:
                     if not any(i.get("status") in ("pending", "running") for i in self._state["items"]):
                         self._state["status"] = "stopped"
                     self._save_locked()
+                    if self._state.get("status") == "stopped":
+                        self._notify_summary_locked()
                     return True
             return False
 
@@ -439,6 +446,27 @@ class QueueController:
         )
         self._scheduler.start()
 
+    def _notify_summary_locked(self) -> None:
+        if self._state is None:
+            return
+        queue_id = str(self._state.get("queue_id") or "")
+        if queue_id and queue_id == self._summary_notified_id:
+            return
+        self._summary_notified_id = queue_id
+        snapshot = copy.deepcopy(self._state)
+        try:
+            from tradingagents.notifications.dispatcher import notify_queue_summary
+
+            threading.Thread(
+                target=notify_queue_summary,
+                args=(snapshot,),
+                kwargs={"async_send": False},
+                daemon=True,
+                name="wxpusher-queue-summary",
+            ).start()
+        except Exception:
+            pass
+
     def _scheduler_loop(self) -> None:
         while True:
             with self._lock:
@@ -449,6 +477,7 @@ class QueueController:
                     self._cancel_pending_locked()
                     self._state["status"] = "stopped"
                     self._save_locked()
+                    self._notify_summary_locked()
                     return
                 pending = next(
                     (item for item in self._state["items"] if item.get("status") == "pending"),
@@ -457,6 +486,7 @@ class QueueController:
                 if pending is None:
                     self._state["status"] = "completed"
                     self._save_locked()
+                    self._notify_summary_locked()
                     return
                 item = pending
                 item["status"] = "running"
@@ -512,6 +542,7 @@ class QueueController:
                         self._state["status"] = "stopped"
                     self._save_locked()
                     if not self._state.get("continue_on_error", True):
+                        self._notify_summary_locked()
                         return
                     continue
             if self._stop_current_only or self._stop_all:
@@ -549,11 +580,13 @@ class QueueController:
                     self._cancel_pending_locked()
                     self._state["status"] = "stopped"
                     self._save_locked()
+                    self._notify_summary_locked()
                     return
                 if item["status"] == "error" and not self._state.get("continue_on_error", True):
                     self._cancel_pending_locked()
                     self._state["status"] = "stopped"
                     self._save_locked()
+                    self._notify_summary_locked()
                     return
                 self._stop_current_only = False
                 self._save_locked()

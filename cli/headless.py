@@ -392,6 +392,21 @@ def run_headless(
             duration_ms=int((time.time() - started) * 1000),
             session=resolved.id,
         )
+        try:
+            from tradingagents.notifications.dispatcher import (
+                notify_analysis_result,
+            )
+
+            notify_analysis_result(
+                resolved_ticker,
+                resolved_date,
+                final_state,
+                signal=signal,
+                status="completed",
+                session_id=resolved.id,
+            )
+        except Exception:
+            pass
         if not json_mode:
             console.print(
                 f"[bold green]Analysis complete[/bold green] "
@@ -406,6 +421,24 @@ def run_headless(
         message = redact(exc)
         emitter.emit(EventType.ANALYSIS_FAILED, error=message)
         error_console.print(f"[red]analysis failed: {message}[/red]")
+        try:
+            ticker_value = locals().get("resolved_ticker")
+            date_value = locals().get("resolved_date")
+            if ticker_value and date_value:
+                from tradingagents.notifications.dispatcher import (
+                    notify_analysis_result,
+                )
+
+                notify_analysis_result(
+                    ticker_value,
+                    date_value,
+                    None,
+                    status="error",
+                    error=message,
+                    session_id=locals().get("resolved").id if locals().get("resolved") else "",
+                )
+        except Exception:
+            pass
         return 1
     finally:
         if graph is not None:
