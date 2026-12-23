@@ -270,6 +270,51 @@ def test_reanalysis_starts_a_fresh_run(monkeypatch):
     }
 
 
+def test_render_report_flags_implausible_legacy_token_metrics(monkeypatch):
+    fake_st = _FakeStreamlit()
+    report_viewer = _load_report_viewer(monkeypatch, fake_st)
+    pdf_calls: list[tuple[Any, ...]] = []
+    _install_report_viewer_fakes_without_missing(monkeypatch, report_viewer, pdf_calls)
+
+    report_viewer.render_report(
+        {
+            "final_trade_decision": "Hold",
+            "run_metrics": {
+                "provider": "opencodego",
+                "default_model": "deepseek-v4.1-flash",
+                "llm_calls": 41,
+                "llm_errors": 0,
+                "tokens_in": 338_551_926,
+                "tokens_out": 25_623_611,
+                "tokens_total": 364_175_537,
+                "estimated_cost_usd": None,
+                "avg_llm_latency_ms": 14178.0,
+                "max_llm_latency_ms": 48575.5,
+                "evidence_count": 78,
+                "tool_failure_rate": 0.0,
+                "missing_task_count": 0,
+                "missing_field_count": 0,
+                "by_model": {
+                    "deepseek-v4.1-flash": {
+                        "calls": 41,
+                        "tokens_in": 338_551_926,
+                        "tokens_out": 25_623_611,
+                        "latency_ms": 581297.0,
+                    }
+                },
+            },
+        },
+        ticker="601898",
+        trade_date="2026-12-22",
+        signal="Underweight",
+    )
+
+    joined = "\n".join(fake_st.markdowns)
+    assert "统计异常" in joined
+    assert "338,551,926" not in joined
+    assert any("异常的 Token 用量" in text for _, text in fake_st.messages)
+
+
 def test_render_report_shows_quality_review_when_present(monkeypatch):
     fake_st = _FakeStreamlit()
     report_viewer = _load_report_viewer(monkeypatch, fake_st)

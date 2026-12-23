@@ -114,6 +114,37 @@ def _safe_filename_label(label: str) -> str:
     return cleaned or "report"
 
 
+def _metrics_tokens_unreliable(metrics: dict[str, Any]) -> bool:
+    """Detect legacy reports whose saved token counters exceed context limits."""
+    try:
+        calls = int(metrics.get("llm_calls") or 0)
+        tokens_in = int(metrics.get("tokens_in") or 0)
+        tokens_out = int(metrics.get("tokens_out") or 0)
+    except (TypeError, ValueError):
+        return False
+    if calls <= 0:
+        return False
+    model = str(metrics.get("default_model") or "")
+    by_model = metrics.get("by_model")
+    if not model and isinstance(by_model, dict) and by_model:
+        model = str(next(iter(by_model)))
+    provider = str(metrics.get("provider") or "")
+    try:
+        from tradingagents.llm_clients.registry import (
+            context_window_for_model,
+            model_context_window,
+        )
+
+        window = context_window_for_model(provider, model) if model else None
+        if window is None and model:
+            window = model_context_window(model)
+    except Exception:
+        window = None
+    if not window:
+        return False
+    return tokens_in > calls * window or tokens_out > calls * max(window, 512_000)
+
+
 def _display_report_text(text: Any, ticker: str, final_state: dict[str, Any]) -> str:
     cleaned = _strip_think(str(text))
     return normalize_stock_mentions(cleaned, ticker, final_state)
@@ -500,13 +531,28 @@ def render_report(
         with st.expander("📈 运行指标", expanded=False):
             cost = metrics.get("estimated_cost_usd")
             cost_text = f"${cost:.4f}" if cost is not None else "未配置价格"
+            tokens_unreliable = _metrics_tokens_unreliable(metrics)
+            anomaly_count = int(metrics.get("usage_anomalies") or 0)
+            if tokens_unreliable:
+                tokens_line = (
+                    "- Token：⚠️ 统计异常（上游 usage 超出模型上下文上限，已忽略）\n"
+                )
+            else:
+                tokens_line = (
+                    f"- Token：{metrics.get('tokens_in', 0):,}↑ "
+                    f"{metrics.get('tokens_out', 0):,}↓ "
+                    f"（合计 {metrics.get('tokens_total', 0):,}）\n"
+                )
+            anomaly_line = (
+                f" · 已忽略异常 usage {anomaly_count} 次"
+                if anomaly_count
+                else ""
+            )
             st.markdown(
                 f"- LLM 调用：{metrics.get('llm_calls', 0)} 次"
-                f"（失败 {metrics.get('llm_errors', 0)}）\n"
-                f"- Token：{metrics.get('tokens_in', 0):,}↑ "
-                f"{metrics.get('tokens_out', 0):,}↓ "
-                f"（合计 {metrics.get('tokens_total', 0):,}）\n"
-                f"- 估算成本：{cost_text}\n"
+                f"（失败 {metrics.get('llm_errors', 0)}{anomaly_line}）\n"
+                + tokens_line
+                + f"- 估算成本：{cost_text}\n"
                 f"- 平均 / 最大延迟：{metrics.get('avg_llm_latency_ms', 0)}ms / "
                 f"{metrics.get('max_llm_latency_ms', 0)}ms\n"
                 f"- 证据：{metrics.get('evidence_count', 0)} 条 · "
@@ -514,6 +560,10 @@ def render_report(
                 f"缺失任务：{metrics.get('missing_task_count', 0)} · "
                 f"缺失字段：{metrics.get('missing_field_count', 0)}"
             )
+            if tokens_unreliable:
+                st.warning(
+                    "检测到异常的 Token 用量（上游 usage 字段超过模型上下文上限），本次报告不展示该计数。"
+                )
             hits = metrics.get("budget_limits_hit") or []
             if hits:
                 labels = {
@@ -529,10 +579,15 @@ def render_report(
             if by_model:
                 st.markdown("**按模型**")
                 for model, item in by_model.items():
+                    if tokens_unreliable:
+                        token_part = "token 统计异常"
+                    else:
+                        token_part = (
+                            f"{(item.get('tokens_in', 0) + item.get('tokens_out', 0)):,} tokens"
+                        )
                     st.caption(
                         f"`{model}`：{item.get('calls', 0)} 次 · "
-                        f"{(item.get('tokens_in', 0) + item.get('tokens_out', 0)):,} tokens"
-                        f" · {item.get('latency_ms', 0)}ms"
+                        f"{token_part} · {item.get('latency_ms', 0)}ms"
                     )
 
     dqs = final_state.get("data_quality_summary", "")

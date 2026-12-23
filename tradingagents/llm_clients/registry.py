@@ -149,3 +149,20 @@ def context_window_for_model(
     if spec and spec.default_context_window:
         return spec.default_context_window
     return fallback
+
+
+def model_context_window(model: str) -> Optional[int]:
+    """Return the smallest documented window for a model ID across providers.
+
+    Used by callback handlers that only receive the model name (and not the
+    provider), so implausible usage can still be rejected.
+    """
+    name = str(model or "").strip().lower()
+    if not name:
+        return None
+    values = {
+        value
+        for (_, documented_model), value in _MODEL_CONTEXT_WINDOWS.items()
+        if documented_model.lower() == name
+    }
+    return min(values) if values else None

@@ -288,7 +288,10 @@ def run_headless(
     from tradingagents.utils.stats_handler import StatsCallbackHandler
     from tradingagents.graph.trading_graph import TradingAgentsGraph
 
-    stats = StatsCallbackHandler()
+    stats = StatsCallbackHandler(
+        provider=str(config.get("llm_provider") or ""),
+        model=str(config.get("quick_think_llm") or ""),
+    )
     graph = None
     seen_stages: set[str] = set(stage_projection.get("completed_stages", []))
     active_stage = str(stage_projection.get("active_stage") or "")

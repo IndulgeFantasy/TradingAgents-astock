@@ -145,6 +145,81 @@ def test_finalize_attaches_artifact_counters_and_drops_registry():
     assert get_run_metrics("run-final") is None
 
 
+def test_implausible_usage_is_ignored_in_run_metrics():
+    metrics = _priced_metrics(
+        provider="opencodego", default_model="deepseek-v4.1-flash"
+    )
+    handler = RunMetricsCallbackHandler(metrics)
+    message = AIMessage(
+        content="ok",
+        usage_metadata={
+            "input_tokens": 338_551_926,
+            "output_tokens": 25_623_611,
+            "total_tokens": 364_175_537,
+        },
+        response_metadata={"model_name": "deepseek-v4.1-flash"},
+    )
+    response = LLMResult(generations=[[ChatGeneration(text="ok", message=message)]])
+
+    handler.on_llm_start(
+        {}, [], run_id="call-bad", invocation_params={"model": "deepseek-v4.1-flash"}
+    )
+    handler.on_llm_end(response, run_id="call-bad")
+
+    snapshot = metrics.snapshot()
+    assert snapshot["llm_calls"] == 1
+    assert snapshot["tokens_in"] == 0
+    assert snapshot["tokens_out"] == 0
+    assert snapshot["usage_anomalies"] == 1
+
+
+def test_stats_callback_ignores_implausible_usage():
+    from tradingagents.utils.stats_handler import StatsCallbackHandler
+    from langchain_core.messages import AIMessage as _Message
+
+    stats = StatsCallbackHandler(
+        provider="opencodego", model="deepseek-v4.1-flash"
+    )
+    bad_message = _Message(
+        content="ok",
+        usage_metadata={
+            "input_tokens": 8_000_000,
+            "output_tokens": 500_000,
+            "total_tokens": 8_500_000,
+        },
+        response_metadata={"model_name": "deepseek-v4.1-flash"},
+    )
+    good_message = _Message(
+        content="ok",
+        usage_metadata={
+            "input_tokens": 1_000,
+            "output_tokens": 200,
+            "total_tokens": 1_200,
+        },
+        response_metadata={"model_name": "deepseek-v4.1-flash"},
+    )
+    stats.on_chat_model_start({}, [[]], run_id="bad")
+    stats.on_llm_end(
+        LLMResult(
+            generations=[[ChatGeneration(text="ok", message=bad_message)]]
+        ),
+        run_id="bad",
+    )
+    stats.on_chat_model_start({}, [[]], run_id="good")
+    stats.on_llm_end(
+        LLMResult(
+            generations=[[ChatGeneration(text="ok", message=good_message)]]
+        ),
+        run_id="good",
+    )
+
+    result = stats.get_stats()
+    assert result["llm_calls"] == 2
+    assert result["tokens_in"] == 1_000
+    assert result["tokens_out"] == 200
+    assert result["usage_anomalies"] == 1
+
+
 def test_callback_handler_records_usage_and_model():
     metrics = _priced_metrics()
     handler = RunMetricsCallbackHandler(metrics)

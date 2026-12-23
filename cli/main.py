@@ -665,7 +665,10 @@ def run_analysis(checkpoint: bool = False):
     config["evidence_run_id"] = f"cli-{uuid.uuid4().hex}"
 
     # Create stats callback handler for tracking LLM/tool calls
-    stats_handler = StatsCallbackHandler()
+    stats_handler = StatsCallbackHandler(
+        provider=str(config.get("llm_provider") or ""),
+        model=str(config.get("quick_think_llm") or ""),
+    )
 
     # Normalize analyst selection to predefined order (selection is a 'set', order is fixed)
     selected_set = {analyst.value for analyst in selections["analysts"]}

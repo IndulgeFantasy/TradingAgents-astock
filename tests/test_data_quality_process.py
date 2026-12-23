@@ -425,6 +425,36 @@ def test_report_count_claims_are_checked_deterministically(monkeypatch, tmp_path
     assert mismatches and mismatches[0]["claimed"] == 26
     assert mismatches[0]["known"] == [20]
 
+    # get_profit_forecast research samples are a separate source from F10 news.
+    research_counts = [
+        {"id": "e1", "tool": "get_f10_news", "counts": [15]},
+        {"id": "e2", "tool": "get_profit_forecast", "counts": [8]},
+    ]
+    assert evidence.audit_report_counts(
+        "截至分析日可确认的 8 条研报样本全部看多 [e2]。",
+        research_counts,
+    ) == []
+    parsed_rows = evidence.evidence_tool_counts(
+        [
+            {
+                "id": "e2",
+                "tool": "get_profit_forecast",
+                "content": "# 机构盈利预测\n## 历史研报评级样本 (8 条；样本统计，非一致预期)",
+            }
+        ]
+    )
+    assert parsed_rows == [
+        {"id": "e2", "tool": "get_profit_forecast", "counts": [8]}
+    ]
+    # Policy report's "官方新闻3条" refers to policy-document query results.
+    assert evidence.audit_report_counts(
+        "中央经济工作会议新闻（官方新闻3条）[e9]",
+        [
+            {"id": "e8", "tool": "get_news", "counts": [2]},
+            {"id": "e9", "tool": "get_policy_documents", "counts": [3]},
+        ],
+    ) == []
+
     monkeypatch.setattr(evidence, "_EVIDENCE_DIR", tmp_path / "evidence")
     evidence._EVIDENCE_CACHE.clear()
     evidence.reset_evidence_for_run("600050", "2026-12-16")

@@ -437,6 +437,9 @@ def classify_evidence_source(record: dict[str, Any]) -> str:
 _TOOL_COUNT_PATTERNS = (
     re.compile(r"(?:共|显示)\s*(\d+)\s*条"),
     re.compile(r"\|\s*(\d+)\s*条(?=机构研报|新闻|公告|政策)"),
+    re.compile(
+        r"(?:研报评级明细|历史研报评级样本)\s*[（(]\s*(\d+)\s*条"
+    ),
 )
 
 
@@ -484,6 +487,7 @@ _TOOL_COUNT_KINDS = {
     "get_global_news": {"news"},
     "get_stock_news": {"news"},
     "get_f10_news": {"news", "research"},
+    "get_profit_forecast": {"research"},
     "get_company_announcements": {"announcement"},
     "get_policy_documents": {"policy"},
 }
@@ -538,6 +542,10 @@ def audit_report_counts(
             for match in pattern.finditer(text):
                 prefix = text[max(0, match.start() - 8):match.start()]
                 if _COUNT_CLAIM_EXCLUDE_RE.search(prefix):
+                    continue
+                if "新闻" in match.group(0) and re.search(r"官方\s*$", prefix):
+                    # e.g. policy report's "（官方新闻3条）" comes from the
+                    # policy-documents query, not the get_news tool count.
                     continue
                 try:
                     claimed = int(match.group(1))

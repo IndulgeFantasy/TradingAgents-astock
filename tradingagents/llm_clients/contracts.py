@@ -11,6 +11,45 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
+from .registry import context_window_for_model, model_context_window
+
+_MAX_PLAUSIBLE_OUTPUT_TOKENS = 512_000
+
+
+def sanitize_usage(
+    input_tokens: Any,
+    output_tokens: Any,
+    *,
+    provider: str = "",
+    model: str = "",
+) -> tuple[int, int, bool]:
+    """Reject implausible provider usage counters.
+
+    Some OpenAI-compatible gateways occasionally report wildly inflated
+    ``usage`` values (for example >100x the model context window), which
+    would otherwise corrupt run metrics and token budgets.  Return
+    ``(input, output, plausible)``; implausible calls become ``(0, 0, False)``
+    so callers can flag the anomaly instead of surfacing impossible totals.
+    """
+    try:
+        input_value = max(0, int(input_tokens or 0))
+        output_value = max(0, int(output_tokens or 0))
+    except (TypeError, ValueError):
+        return 0, 0, False
+    model_name = str(model or "").strip()
+    window: Optional[int] = None
+    if model_name:
+        if str(provider or "").strip():
+            window = context_window_for_model(str(provider), model_name)
+        if window is None:
+            window = model_context_window(model_name)
+    if window:
+        if input_value > window:
+            return 0, 0, False
+        if output_value > max(window, _MAX_PLAUSIBLE_OUTPUT_TOKENS):
+            return 0, 0, False
+    return input_value, output_value, True
+
 
 class ModelErrorKind(str, Enum):
     AUTH = "auth"

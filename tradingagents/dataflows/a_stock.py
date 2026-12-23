@@ -3742,21 +3742,72 @@ def get_astock_limit_up_pool(
             "sort": "fbt:asc",
             "date": date_compact,
         }
-        r = _em_get(url, params=params, timeout=15)
-        d = r.json()
-        pool = d.get("data", {}).get("pool", [])
+
+        def _fetch_pool() -> list[dict]:
+            r = _em_get(url, params=params, timeout=15)
+            return (r.json().get("data") or {}).get("pool") or []
+
+        def _pool_quality(items: list[dict]) -> tuple[int, int]:
+            seen: set[tuple[object, str]] = set()
+            duplicates = 0
+            for item in items:
+                key = (
+                    item.get("m"),
+                    str(item.get("c") or item.get("code") or "").strip(),
+                )
+                if key in seen:
+                    duplicates += 1
+                else:
+                    seen.add(key)
+            return len(seen), duplicates
+
+        pool = _fetch_pool()
+        if pool:
+            unique_count, duplicate_count = _pool_quality(pool)
+            if duplicate_count:
+                # The historical push2ex endpoint occasionally returns a
+                # corrupted page with duplicate codes and missing entries.
+                # Refetch once and keep the more complete response.
+                try:
+                    retry_pool = _fetch_pool()
+                    retry_unique, _ = _pool_quality(retry_pool)
+                    if retry_unique > unique_count:
+                        pool = retry_pool
+                except Exception:
+                    pass
 
         if not pool:
             lines.append("当日无涨停股或数据未更新")
             return "\n".join(lines)
 
-        # Parse and sort by consecutive boards desc, first limit time asc
+        # Parse and sort by consecutive boards desc, first limit time asc.
+        # Push2ex can keep a suspended/delisted row with zdp=-100, fbt=0 and
+        # fund=0 in the historical pool (e.g. 603360 on 2026-12-22).  Such a
+        # row is not a real limit-up and would corrupt the count/ladder and
+        # trigger a bogus missing "封板资金" task, so drop it.  Also dedupe by
+        # market+code because the endpoint can repeat rows.
         stocks = []
+        skipped = 0
+        seen_codes: set[tuple[object, str]] = set()
         for item in pool:
             # Eastmoney returns short keys (c/n/p/hybk); keep long-key
             # fallbacks for older captures and tests.
+            code = str(item.get("c") or item.get("code", "") or "").strip()
+            try:
+                change_value = float(item.get("zdp") or 0)
+            except (TypeError, ValueError):
+                change_value = 0.0
+            try:
+                first_time = int(item.get("fbt") or 0)
+            except (TypeError, ValueError):
+                first_time = 0
+            key = (item.get("m"), code)
+            if not code or key in seen_codes or change_value <= 0 or first_time <= 0:
+                skipped += 1
+                continue
+            seen_codes.add(key)
             stocks.append({
-                "code": item.get("c") or item.get("code", ""),
+                "code": code,
                 "name": item.get("n") or item.get("name", ""),
                 "price": round(
                     float(item.get("p") or item.get("price") or 0) / 1000, 2
@@ -3765,17 +3816,23 @@ def get_astock_limit_up_pool(
                 "amount": item.get("amount", 0),
                 "turnover": item.get("hs", 0),
                 "consecutive_boards": item.get("lbc", 0),
-                "first_limit_time": str(item.get("fbt", "")).zfill(6),
+                "first_limit_time": str(first_time).zfill(6),
                 "last_limit_time": str(item.get("lbt", "")).zfill(6),
-                "seal_amount": item.get("fund", 0),
-                "break_count": item.get("zbc", 0),
+                "seal_amount": item.get("fund", 0) or 0,
+                "break_count": item.get("zbc", 0) or 0,
                 "industry": item.get("hybk") or item.get("hy", ""),
             })
+
+        if not stocks:
+            lines.append("当日无涨停股或数据未更新")
+            return "\n".join(lines)
 
         stocks.sort(key=lambda x: (-x["consecutive_boards"], x["first_limit_time"]))
         top = stocks[:n]
 
-        lines.append(f"# 数据源: 东财push2ex | 共 {len(pool)} 只涨停")
+        lines.append(f"# 数据源: 东财push2ex | 共 {len(stocks)} 只涨停")
+        if skipped:
+            lines.append(f"# 已剔除 {skipped} 条停牌/异常/重复记录")
         lines.append("")
 
         # Board ladder summary

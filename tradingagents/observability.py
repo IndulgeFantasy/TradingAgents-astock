@@ -13,6 +13,7 @@ recoverable and a stale counter would immediately exhaust the new run.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,6 +22,10 @@ from typing import Any
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import LLMResult
+
+from tradingagents.llm_clients.contracts import sanitize_usage
+
+logger = logging.getLogger(__name__)
 
 _RUNS: dict[str, "RunMetrics"] = {}
 _RUNS_LOCK = threading.RLock()
@@ -81,6 +86,7 @@ class RunMetrics:
 
     llm_calls: int = 0
     llm_errors: int = 0
+    usage_anomalies: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
     latency_ms: float = 0.0
@@ -152,6 +158,10 @@ class RunMetrics:
         with self._lock:
             self.llm_errors += 1
 
+    def record_usage_anomaly(self) -> None:
+        with self._lock:
+            self.usage_anomalies += 1
+
     def _hit(self, reason: str) -> None:
         if reason not in self.limit_hits:
             self.limit_hits.append(reason)
@@ -185,6 +195,7 @@ class RunMetrics:
                 "wall_time_seconds": round(time.time() - self.started_at, 1),
                 "llm_calls": self.llm_calls,
                 "llm_errors": self.llm_errors,
+                "usage_anomalies": self.usage_anomalies,
                 "tokens_in": self.tokens_in,
                 "tokens_out": self.tokens_out,
                 "tokens_total": self.tokens_total,
@@ -348,25 +359,42 @@ class RunMetricsCallbackHandler(BaseCallbackHandler):
         )
 
         input_tokens = output_tokens = 0
+        usage_anomaly = False
         try:
             generation = response.generations[0][0]
         except (IndexError, TypeError):
             generation = None
         message = getattr(generation, "message", None)
         if isinstance(message, AIMessage):
+            response_meta = getattr(message, "response_metadata", None) or {}
+            if not model:
+                model = str(response_meta.get("model_name") or "")
             usage = getattr(message, "usage_metadata", None)
             if isinstance(usage, dict):
-                input_tokens = int(usage.get("input_tokens") or 0)
-                output_tokens = int(usage.get("output_tokens") or 0)
-            if not model:
-                response_meta = getattr(message, "response_metadata", None) or {}
-                model = str(response_meta.get("model_name") or "")
+                raw_input = usage.get("input_tokens") or 0
+                raw_output = usage.get("output_tokens") or 0
+                input_tokens, output_tokens, plausible = sanitize_usage(
+                    raw_input,
+                    raw_output,
+                    provider=self.metrics.provider,
+                    model=model or self.metrics.default_model or "",
+                )
+                if not plausible:
+                    usage_anomaly = True
+                    logger.warning(
+                        "忽略异常的 LLM usage：model=%s input_tokens=%s output_tokens=%s",
+                        model or self.metrics.default_model or "unknown",
+                        raw_input,
+                        raw_output,
+                    )
         self.metrics.record_llm(
             model=model or self.metrics.default_model or "unknown",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,
         )
+        if usage_anomaly:
+            self.metrics.record_usage_anomaly()
 
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         run_id = str(kwargs.get("run_id") or "")
