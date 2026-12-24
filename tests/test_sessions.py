@@ -66,6 +66,26 @@ def test_resume_uses_existing_archive_not_a_new_started_event(tmp_path):
     assert event["seq"] == 3
 
 
+def test_summary_keeps_completed_after_later_cancel(tmp_path):
+    store = SessionStore(tmp_path)
+    info = store.create("000425", "2026-12-24", analysts=["market"])
+    emitter = EventEmitter(info.id, store=store, start_seq=info.next_seq)
+    emitter.emit(EventType.ANALYSIS_STARTED, ticker="000425")
+    emitter.emit(EventType.ANALYSIS_COMPLETED, signal="Underweight")
+    emitter.emit(EventType.PLAN_UPDATED, plan={})
+    emitter.emit(EventType.ANALYSIS_STARTED, ticker="000425")
+    emitter.emit(EventType.ANALYSIS_CANCELLED, reason="user stopped")
+
+    summary = store.summary(info.id)
+
+    assert summary["has_completed"] is True
+    assert summary["status"] == "completed"
+    assert summary["last_attempt_status"] == "cancelled"
+    assert summary["completed_at"]
+    assert [item["id"] for item in store.list()] == [info.id]
+    assert store.latest_incomplete() is None
+
+
 def test_project_stages_reports_completed_and_active_for_resume(tmp_path):
     store = SessionStore(tmp_path)
     info = store.create("600519", "2026-12-08", analysts=["market", "news"])

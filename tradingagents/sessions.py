@@ -269,13 +269,25 @@ class SessionStore:
             (int(event.get("seq") or 0) for event in events if isinstance(event, dict)),
             default=0,
         )
-        status = "running"
+        completed_events = [
+            event
+            for event in events
+            if event.get("type") == EventType.ANALYSIS_COMPLETED
+        ]
+        has_completed = bool(completed_events)
+        completed_at = (
+            str(completed_events[-1].get("ts") or "") if completed_events else ""
+        )
+        last_attempt_status = "running"
         if last.get("type") == EventType.ANALYSIS_COMPLETED:
-            status = "completed"
+            last_attempt_status = "completed"
         elif last.get("type") == EventType.ANALYSIS_FAILED:
-            status = "failed"
+            last_attempt_status = "failed"
         elif last.get("type") == EventType.ANALYSIS_CANCELLED:
-            status = "cancelled"
+            last_attempt_status = "cancelled"
+        # A completed report remains completed even if a later (now forbidden)
+        # resume attempt appended a cancelled event to the same archive.
+        status = "completed" if has_completed else last_attempt_status
         updated = datetime.fromtimestamp(
             path.stat().st_mtime, tz=timezone.utc
         ).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -289,6 +301,9 @@ class SessionStore:
             "deep_model": payload.get("deep_model", ""),
             "depth": payload.get("depth", 1),
             "status": status,
+            "last_attempt_status": last_attempt_status,
+            "has_completed": has_completed,
+            "completed_at": completed_at,
             "events": len(events),
             "created_at": started.get("ts", ""),
             "updated_at": updated,

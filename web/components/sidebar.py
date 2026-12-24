@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from datetime import date
+from typing import Any
 
 import streamlit as st
 
@@ -459,6 +460,60 @@ def _render_llm_config() -> None:
             )
 
 
+_SESSION_STATUS_LABELS = {
+    "completed": "已完成",
+    "cancelled": "已取消",
+    "failed": "失败",
+    "running": "运行中",
+    "paused": "已暂停",
+}
+
+
+def _session_status_text(entry: dict[str, Any]) -> str:
+    status = str(entry.get("status") or "running").lower()
+    base = _SESSION_STATUS_LABELS.get(status, status)
+    last_attempt = str(entry.get("last_attempt_status") or status).lower()
+    if status == "completed" and last_attempt and last_attempt != "completed":
+        suffix = _SESSION_STATUS_LABELS.get(last_attempt, last_attempt)
+        return f"{base}（后续尝试{suffix}）"
+    return base
+
+
+def _find_report_path_for_session(
+    entry: dict[str, Any], history: list[dict[str, Any]]
+) -> str:
+    ticker = str(entry.get("ticker") or "").strip().upper()
+    trade_date = str(entry.get("trade_date") or "").strip()[:10]
+    for item in history or []:
+        if (
+            str(item.get("ticker") or "").strip().upper() == ticker
+            and str(item.get("date") or "").strip()[:10] == trade_date
+        ):
+            path = str(item.get("path") or "")
+            if path:
+                return path
+    return str(entry.get("result_path") or "")
+
+
+def _handle_session_archive_click(
+    entry: dict[str, Any], report_path: str
+) -> str:
+    status = str(entry.get("status") or "running").lower()
+    if status == "completed" and report_path:
+        st.session_state["viewing_history"] = report_path
+        st.session_state["start_analysis"] = None
+        st.session_state.pop("pending_plan", None)
+        st.session_state.pop("pending_batch_plan", None)
+        return "view"
+    st.session_state["start_analysis"] = {
+        "ticker": entry.get("ticker", ""),
+        "trade_date": entry.get("trade_date", ""),
+        "session_id": entry.get("id", ""),
+    }
+    st.session_state["viewing_history"] = None
+    return "resume"
+
+
 def render_sidebar() -> None:
     """Render the sidebar with input controls and history."""
     # Restore saved LLM config on every render so selectboxes start at the user's last selection.
@@ -630,50 +685,65 @@ def render_sidebar() -> None:
                 }
                 st.session_state["viewing_history"] = None
 
-    # Event-level archive: reopening appends to the same JSONL session and keeps
-    # its original ticker/date.  Kept separate from the incomplete-task index,
-    # which is about LangGraph checkpoints.
-    archived = []
-    try:
-        archived = SessionStore().list(limit=5)
-    except OSError:
-        archived = []
-    if archived:
-        st.markdown("---")
-        st.markdown("#### 归档会话")
-        for entry in archived:
-            sid = str(entry.get("id", ""))
-            label = (
-                f"{entry.get('ticker', '')}  ·  {entry.get('trade_date', '')}"
-                f"  ·  {entry.get('status', '')}"
-            )
-            if st.button(
-                label,
-                key=f"archive_{sid}",
-                use_container_width=True,
-                disabled=is_busy,
-            ):
-                st.session_state["start_analysis"] = {
-                    "ticker": entry.get("ticker", ""),
-                    "trade_date": entry.get("trade_date", ""),
-                    "session_id": sid,
-                }
-                st.session_state["viewing_history"] = None
-
     st.markdown("---")
     st.markdown("#### 历史记录")
 
     history = get_history()
     if not history:
         st.caption("暂无历史记录")
-        return
+    else:
+        for entry in history[:20]:
+            t, d = entry["ticker"], entry["date"]
+            label = f"{t}  ·  {d}"
+            if st.button(label, key=f"hist_{t}_{d}", use_container_width=True):
+                st.session_state["viewing_history"] = entry["path"]
+                st.session_state["start_analysis"] = None
 
-    for entry in history[:20]:
-        t, d = entry["ticker"], entry["date"]
-        label = f"{t}  ·  {d}"
-        if st.button(label, key=f"hist_{t}_{d}", use_container_width=True):
-            st.session_state["viewing_history"] = entry["path"]
-            st.session_state["start_analysis"] = None
+    # Event-level archive: completed sessions open their saved report; only
+    # unfinished sessions may resume (completed sessions must never be resumed,
+    # otherwise they would append cancelled events and overwrite the report).
+    archived = []
+    try:
+        archived = SessionStore().list(limit=5)
+    except OSError:
+        archived = []
+    st.markdown("---")
+    st.markdown("#### 最近会话")
+    if not archived:
+        st.caption("暂无会话归档")
+    else:
+        st.caption("已完成会话可查看报告；未完成会话可继续分析。")
+        for entry in archived:
+            sid = str(entry.get("id", ""))
+            ticker_text = str(entry.get("ticker", ""))
+            date_text = str(entry.get("trade_date", ""))
+            status = str(entry.get("status") or "running").lower()
+            status_text = _session_status_text(entry)
+            label = f"{ticker_text}  ·  {date_text}  ·  {status_text}"
+            if status == "completed":
+                report_path = _find_report_path_for_session(entry, history)
+                if report_path:
+                    if st.button(
+                        f"{label} · 查看报告",
+                        key=f"archive_view_{sid}",
+                        use_container_width=True,
+                    ):
+                        _handle_session_archive_click(entry, report_path)
+                else:
+                    st.button(
+                        f"{label} · 报告文件未找到",
+                        key=f"archive_view_{sid}",
+                        use_container_width=True,
+                        disabled=True,
+                    )
+            else:
+                if st.button(
+                    f"{label} · 继续分析",
+                    key=f"archive_resume_{sid}",
+                    use_container_width=True,
+                    disabled=is_busy,
+                ):
+                    _handle_session_archive_click(entry, "")
 
     st.markdown("---")
     st.caption("⚠️ 仅供学习研究，不构成投资建议")

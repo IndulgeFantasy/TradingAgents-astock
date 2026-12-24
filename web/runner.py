@@ -513,6 +513,13 @@ def run_analysis_in_thread(
     """Launch one analysis in a child process. Returns its run handle."""
     global _ACTIVE_HANDLE
 
+    store = SessionStore()
+    summary = store.summary(session_id) if session_id else None
+    if summary and summary.get("has_completed"):
+        raise ValueError(
+            "已完成会话不能继续运行；请查看报告，或使用“重新分析”创建新会话。"
+        )
+
     tracker.ticker = ticker
     tracker.trade_date = trade_date
     tracker.is_running = True
@@ -532,8 +539,6 @@ def run_analysis_in_thread(
 
     emitter: EventEmitter | None = None
     try:
-        store = SessionStore()
-        summary = store.summary(session_id) if session_id else None
         if summary:
             analysts = list(summary.get("analysts") or ANALYST_STAGE_IDS)
             tracker.session_id = session_id or ""
