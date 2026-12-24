@@ -3761,20 +3761,53 @@ def get_astock_limit_up_pool(
                     seen.add(key)
             return len(seen), duplicates
 
-        pool = _fetch_pool()
-        if pool:
-            unique_count, duplicate_count = _pool_quality(pool)
-            if duplicate_count:
-                # The historical push2ex endpoint occasionally returns a
-                # corrupted page with duplicate codes and missing entries.
-                # Refetch once and keep the more complete response.
-                try:
-                    retry_pool = _fetch_pool()
-                    retry_unique, _ = _pool_quality(retry_pool)
-                    if retry_unique > unique_count:
-                        pool = retry_pool
-                except Exception:
-                    pass
+        pool: list[dict] = []
+        best_pool: list[dict] = []
+        best_unique = -1
+        best_duplicates = 0
+        integrity_partial = False
+        max_attempts = 3  # initial request + up to 2 retries
+        attempts = 0
+        while attempts < max_attempts:
+            attempts += 1
+            try:
+                candidate = _fetch_pool()
+            except Exception as exc:
+                if attempts == 1:
+                    raise
+                logger.warning(
+                    "涨停池接口第 %d 次重试失败: %s: %s",
+                    attempts,
+                    type(exc).__name__,
+                    exc,
+                )
+                continue
+            unique_count, duplicate_count = _pool_quality(candidate)
+            if unique_count > best_unique or (
+                unique_count == best_unique
+                and duplicate_count < best_duplicates
+            ):
+                best_pool = candidate
+                best_unique = unique_count
+                best_duplicates = duplicate_count
+            if duplicate_count == 0:
+                pool = candidate
+                integrity_partial = False
+                break
+            # The historical push2ex endpoint occasionally returns a
+            # corrupted page with duplicate codes and missing entries.
+            # Retry up to two times and keep the most complete response.
+            logger.warning(
+                "涨停池接口返回重复页（第 %d/%d 次请求，唯一 %d 条，重复 %d 条）",
+                attempts,
+                max_attempts,
+                unique_count,
+                duplicate_count,
+            )
+            pool = best_pool
+        else:
+            pool = best_pool
+            integrity_partial = best_duplicates > 0
 
         if not pool:
             lines.append("当日无涨停股或数据未更新")
@@ -3833,6 +3866,12 @@ def get_astock_limit_up_pool(
         lines.append(f"# 数据源: 东财push2ex | 共 {len(stocks)} 只涨停")
         if skipped:
             lines.append(f"# 已剔除 {skipped} 条停牌/异常/重复记录")
+        if integrity_partial:
+            lines.append("# source_status: partial")
+            lines.append(
+                f"# 数据完整性警告: 涨停池接口连续返回重复/缺行异常页"
+                f"（已尝试 {attempts} 次，去重后 {len(stocks)} 只，结果可能不完整）"
+            )
         lines.append("")
 
         # Board ladder summary

@@ -133,6 +133,44 @@ def test_limit_up_pool_retries_corrupted_duplicate_page(monkeypatch):
     assert "已剔除" not in text
 
 
+def test_limit_up_pool_retries_corrupted_page_up_to_two_times(monkeypatch):
+    def row(code: str, name: str) -> dict:
+        return {
+            "c": code,
+            "m": 0,
+            "n": name,
+            "p": 10000,
+            "zdp": 10.0,
+            "amount": 1000,
+            "lbc": 1,
+            "fbt": 93000,
+            "lbt": 93000,
+            "fund": 1000000,
+            "zbc": 0,
+            "hybk": "测试",
+        }
+
+    responses = [
+        {"data": {"pool": [row("000001", "A"), row("000001", "A")]}},
+        {"data": {"pool": [row("000001", "A"), row("000002", "B"), row("000001", "A")]}},
+        {"data": {"pool": [row("000001", "A"), row("000002", "B")]}},
+    ]
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(1)
+        return _FakeResponse(responses[min(len(calls) - 1, len(responses) - 1)])
+
+    monkeypatch.setattr(a_stock, "_em_get", fake_get)
+
+    text = a_stock.get_astock_limit_up_pool("2026-12-22", n=20)
+
+    assert len(calls) == 3
+    assert "共 2 只涨停" in text
+    assert "数据完整性警告" not in text
+    assert "source_status: partial" not in text
+
+
 def test_limit_up_pool_dedupes_when_retry_stays_duplicated(monkeypatch):
     row = {
         "c": "000001",
@@ -149,12 +187,33 @@ def test_limit_up_pool_dedupes_when_retry_stays_duplicated(monkeypatch):
         "hybk": "测试",
     }
     payload = {"data": {"pool": [row, dict(row)]}}
-    monkeypatch.setattr(
-        a_stock, "_em_get", lambda *args, **kwargs: _FakeResponse(payload)
-    )
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(1)
+        return _FakeResponse(payload)
+
+    monkeypatch.setattr(a_stock, "_em_get", fake_get)
 
     text = a_stock.get_astock_limit_up_pool("2026-12-22", n=20)
 
+    assert len(calls) == 3
     assert "共 1 只涨停" in text
     assert "已剔除 1 条" in text
-    assert text.count("000001") >= 1
+    assert "source_status: partial" in text
+    assert "数据完整性警告" in text
+    assert "已尝试 3 次" in text
+
+    from tradingagents.dataflows.evidence_metadata import parse_metadata
+
+    metadata = parse_metadata(text, tool_name="get_limit_up_pool")
+    assert metadata["source_status"] == "partial"
+    assert "涨停池完整性" in metadata["missing_items"]
+    state = next(
+        item
+        for item in metadata["field_states"]
+        if item["field"] == "涨停池完整性"
+    )
+    assert state["state"] == "missing"
+    assert state["retryable"] is False
+    assert "重复/缺行异常页" in state["reason"]

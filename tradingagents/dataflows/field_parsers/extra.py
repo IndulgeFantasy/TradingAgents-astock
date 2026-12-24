@@ -161,6 +161,15 @@ def _parse_limit_up(text: str, status: str) -> dict[str, Any]:
         for line in text.splitlines()
         if re.match(r"^\s*\d{6}\s+", line)
     ]
+    if "数据完整性警告" in text:
+        states.append(
+            _state(
+                "涨停池完整性",
+                "missing",
+                "涨停池接口连续返回重复/缺行异常页，去重后结果可能不完整",
+                False,
+            )
+        )
     if not rows:
         states.append(_state("涨停股明细", "missing", "未返回涨停股明细", True))
     elif any("N/A" in line for line in rows):
