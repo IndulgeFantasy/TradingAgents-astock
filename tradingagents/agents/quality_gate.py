@@ -155,14 +155,16 @@ def _build_review_prompt(
 
     all_reports = "\n\n".join(report_sections)
     evidence_records = get_evidence(ticker, trade_date, run_id)
-    sources = evidence_sources(evidence_records)[:40]
+    # Include the whole evidence ledger, not only its first 40 entries:
+    # reports routinely cite e41+ and the reviewer must be able to verify them.
+    sources = evidence_sources(evidence_records)
     source_text = "\n".join(source_line(source) for source in sources) or "（本次没有记录证据）"
     count_rows = evidence_tool_counts(evidence_records)
     count_text = "\n".join(
         f"- [{row['id']}] {row['tool']}: 工具返回条数 "
         + " / ".join(str(value) for value in row["counts"])
         + " 条"
-        for row in count_rows[:40]
+        for row in count_rows
     ) or "（工具未给出条数统计头）"
     conflict_text = format_quality_conflicts(conflicts)
     conflict_block = (

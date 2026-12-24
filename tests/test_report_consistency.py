@@ -46,6 +46,70 @@ def test_detect_quality_conflicts_flags_official_source_and_limit_up_mismatch():
     assert "不得表述为官方确认" in notice
 
 
+def test_detect_quality_conflicts_accepts_explicit_media_disclaimer():
+    records = [
+        {
+            "id": "e1",
+            "source_level": "media_report",
+            "source_status": "",
+            "status": "success",
+        }
+    ]
+    reports = {
+        "policy": (
+            "矿安〔2026〕90号仅有媒体和厂商信息，未获得官方原文核实，"
+            "因此不作为官方依据 [e1]。"
+        )
+    }
+    conflicts = detect_quality_conflicts(
+        reports, records, {"policy": "政策分析师"}
+    )
+    assert [c for c in conflicts if c["kind"] == "source_claim"] == []
+
+
+def test_detect_quality_conflicts_does_not_treat_hot_stock_pool_as_limit_up_count():
+    records = [
+        {
+            "id": "e1",
+            "source_level": "secondary",
+            "source_status": "",
+            "status": "success",
+        }
+    ]
+    reports = {
+        "hot_money": (
+            "涨停池**共 62 只涨停**，主线为人形机器人 [e1]。\n"
+            "002479 不在涨停池；当日 **65 只热门股**名单中亦无 002479 [e1]。\n"
+            "| 涨停池/热门股 | 62 只涨停、65 只热门股均不含 002479 [e1] |"
+        )
+    }
+    conflicts = detect_quality_conflicts(
+        reports, records, {"hot_money": "游资追踪师"}
+    )
+    assert [c for c in conflicts if c["kind"] == "metric_conflict"] == []
+
+
+def test_detect_quality_conflicts_ignores_hypothetical_valuation_scenario():
+    reports = {
+        "fundamentals": (
+            "当前 PB 0.77x 已反映 ROE 折价 [e1]。\n"
+            "若 2027E EPS 被下修至 0.22 以下，则 PB 0.7x 仍不便宜。"
+        )
+    }
+    records = [
+        {
+            "id": "e1",
+            "source_level": "media_report",
+            "source_status": "",
+            "status": "success",
+        }
+    ]
+    conflicts = detect_quality_conflicts(
+        reports, records, {"fundamentals": "基本面分析师"}
+    )
+    assert [c for c in conflicts if c["kind"] == "metric_conflict"] == []
+
+
 def test_detect_quality_conflicts_flags_unverified_claim_when_primary_exists():
     records = [
         {"id": "e1", "source_level": "media_report", "status": "success"},

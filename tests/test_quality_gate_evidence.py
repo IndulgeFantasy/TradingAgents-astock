@@ -9,6 +9,27 @@ from tradingagents.contracts.tools import Provenance, ToolResult
 from tradingagents.dataflows import evidence
 
 
+def test_quality_gate_review_prompt_includes_all_evidence_records(monkeypatch):
+    records = [
+        {
+            "id": f"e{index}",
+            "tool": "get_news",
+            "source": "测试来源",
+            "source_level": "media_report",
+            "status": "success",
+            "content": "# 共 1 条\n新闻",
+        }
+        for index in range(1, 46)
+    ]
+    monkeypatch.setattr(quality_gate, "get_evidence", lambda *a, **k: records)
+
+    prompt = quality_gate._build_review_prompt({}, "2026-12-24", "600031")
+
+    assert "[e1] get_news" in prompt
+    assert "[e45] get_news" in prompt
+    assert "[e45] get_news: 工具返回条数 1 条" in prompt
+
+
 def test_quality_gate_includes_evidence_summary(monkeypatch, tmp_path):
     monkeypatch.setattr(evidence, "_EVIDENCE_DIR", tmp_path / "evidence")
     evidence._EVIDENCE_CACHE.clear()
