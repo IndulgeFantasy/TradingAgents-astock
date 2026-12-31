@@ -141,9 +141,11 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
             "动态查；page 可选 finance/operate/worth/holder/company/event/position/news/"
             "concept 或 all（跨页，首次较慢）。query 留空可列出该页所有 tab/指标名。"
             "先查再判断，不要因为旧工具没返回就写“数据缺失”。"
-            "\n\n历史估值要求：get_fundamentals 的当前 PE/PB 在历史日期会被略去；"
-            "请调用 get_historical_valuation(code, curr_date) 获取基于已披露财报和"
-            "当日未复权收盘价的 PE(TTM)/PB。未复权价只用于估值，不要用于收益/形态；"
+            "\n\n历史估值要求：历史日期的 get_fundamentals 会调用与 "
+            "get_historical_valuation(code, curr_date) 相同的单一引擎，按分析日当时已知的"
+            "未复权收盘价、总股本和已披露财报重算收盘价/总市值/PB（MRQ）/PE（TTM）/PE（静）；"
+            "两个工具数值一致，任选其一即可。未复权价只用于估值，不要用于收益/形态；"
+            "`[数据缺失: ...]` 才表示缺数据，亏损/净利为零/普通股权益为负写「不适用」。"
             "TTM 不可用时报告里要写清楚是降级到最近年报，不要把单季 EPS 年化。"
         )
     suffix += (

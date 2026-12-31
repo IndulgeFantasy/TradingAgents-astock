@@ -10,7 +10,7 @@ allowed-tools: [get_fundamentals, get_balance_sheet, get_cashflow, get_income_st
 - 调 `set_valuation_framework(...)` 写清原型/主倍数/PEG 适用性/g 口径/同行逻辑；出现“需要修正”先改框架再取数。
 - PEG 只在稳定正增长、非周期、非一次性时使用；g 取 3 年 CAGR/一致预期/可持续增长中保守值，并注明来源。
 - 银行/保险/周期/亏损公司不要用 PE/PEG 作主倍数；银行看 PB/ROE，保险看 P/EV/PB，周期看 PB/EV-EBITDA/正常化盈利。保险用 P/EV 前必须先用 `get_f10_metrics(code, curr_date, query="内含价值|EV")` 确认分析日可见 EV，并在 `set_valuation_framework(..., ev_available=true, ev_period="YYYY-MM-DD")` 里注明；EV 不可用时改 PB/ROE，不要用未来披露的 EV。
-- 历史日期下 `get_fundamentals` 的 PE/PB 会被略去；先调用 `get_historical_valuation(code, curr_date)` 拿基于已披露财报和当日未复权收盘价的 PE(TTM)/PB，再做估值判断。
+- 历史日期下 `get_fundamentals` 与 `get_historical_valuation(code, curr_date)` 共用同一估值引擎：按分析日当时已知的未复权收盘价、总股本和已披露财报重算收盘价/总市值/PB（MRQ）/PE（TTM）/PE（静）。`[数据缺失: ...]` 才表示缺数据；亏损、净利为零或普通股权益为负写「不适用」。不要用当前快照替代，也不要把单季 EPS 年化冒充 TTM。
 - 先看现金流和 ROE 的质量，再看 PE/PB 等估值倍数。
 - 区分同比、环比和单季度数据；报告期与公告日不一致时说明口径。
 - 对异常高增长、异常低估值先排查一次性损益、会计变更和基数效应。

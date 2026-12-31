@@ -53,6 +53,7 @@
 - `tradingagents/evaluation/` + `scripts/evaluate_signals.py` - Phase 0 信号评估
 - `tradingagents/config/paths.py` - `Paths` / `resolve_paths()`，所有应用文件一次解析
 - `tradingagents/dataflows/a_stock.py` - A 股数据 vendor，所有数据获取入口（含 `_em_get` 线程安全限流）
+- `tradingagents/dataflows/historical_valuation.py` - 历史估值单一引擎（未复权收盘/股本/已公布财报 → 收盘价、总市值、PB、PE）
 - `tradingagents/dataflows/interface.py` - VENDOR_METHODS 路由表（19个方法）
 - `tradingagents/dataflows/errors.py` - `DataError` / `ErrorKind` / `classify_error()`
 - `tradingagents/dataflows/utils.py` - `safe_ticker_component` 路径安全校验 + 中文 ticker 自动解析
@@ -170,9 +171,34 @@ playwright 快照类工具（`playwright_tools.py`）的 `curr_date` 契约：
   `get_stock_industry_peers` / `get_stock_basic`。有日期的按
   `date/period/announcement_date` 截断；无日期的（担保、机构调研、机构持股明细、
   行业对标、当前估值/质押）历史分析只告警并略去数值。
-  `get_fundamentals` / `get_profit_forecast` 历史分析直接返回告警，不输出当前
-  PE/PB/市值或一致预期。
+  `get_profit_forecast` 历史分析整段略去并说明原因（同花顺一致预期无历史版本）；
+  `get_fundamentals` 历史分析改由 `dataflows/historical_valuation.py` 按分析日重算估值。
 - 新增此类工具必须沿用同一契约；能截断就截断，不能截断就告警并略去，不能收了 `curr_date` 不用。
+
+### 历史估值单一引擎（C2，2026-12-31）
+`tradingagents/dataflows/historical_valuation.py` 是历史估值的**唯一计算入口**，
+`a_stock.get_fundamentals(code, 历史日期)`、`playwright_tools.get_historical_valuation`
+与 `get_industry_valuation` 的 `_sina_valuation_snapshot` 都委托它；不要再在
+`a_stock.py` 或 `playwright_tools.py` 里另写一套 PE/PB 计算。
+- 价格：playwright `stock_kline_full(fqt=0)` 未复权 → 腾讯 `_tencent_raw_kline` bfq；
+  区分接口失败与“分析日早于日线窗口/未上市”，分析日距最近收盘 >7 天标注可能停牌/缺口。
+- 股本：优先通达信 `xdxr` 的 `houzongguben`（分析日含之前最近记录）+ 除权日保护
+  （`category==1` 且 `songzhuangu`/`peigu` > 0；纯派现金不算）。xdxr 不可用/无记录时
+  才退回新浪资产负债表股本/EPS 反推，并在输出注明“未核对除权日”；除权后尚无新股本记录
+  属确定性缺失，**不许**用新浪旧股本兜底。收盘价早于除权日时总市值及依赖它的 PB/PE 标缺失。
+- 财报：新浪 `_get_financial_report_sina(..., by_field=True)` 字段码，实际公告/入库时间截断：
+  归母权益 `PARESHARRIGH`→`PARECOMPSHARRIGHT`→`PARECOMPTOTEQUI`，归母净利润
+  `PARENETP`→`NETPARECOMPPROF`→`NETPARESHARPROF`；`PREST` 优先股、`PERBOND` 永续债、
+  `OTHEQUIN` 其他权益工具（不要混入 `OTHEQUININVEST`/`BDSPAYAPREST`）。
+  其他权益工具扣完优先股/永续债仍有余额且其中一项未列 → PB 标缺失并附不扣/全扣倍数；
+  普通股权益 ≤ 0 → PB「不适用」。归母净利润 ≤ 0 → PE「不适用」区分亏损/为零；
+  缺上年同期 → `[数据缺失: 分析日PE(TTM)（…）]`。无字段码的 list 形态旧接口回退中文科目行。
+- 输出统一行标签：`收盘价:` / `总股本:` / `总市值:` / `PB（MRQ）:` / `PE（TTM）:` /
+  `PE（静）:`；保留“近几期估值（期末未复权收盘）”中文科目表（仅单标的渲染，行业估值不取）。
+  缺失统一 `[数据缺失: ...]` 进入 `missing_data`；“不适用”不算缺失。
+- 改了 `get_fundamentals` 历史输出语义/格式时，必须同步递增
+  `missing_data._TOOL_OUTPUT_RULES["get_fundamentals"]` 与 `_TOOL_CACHE_VERSION`
+  （旧补数缓存和评估缓存会按旧口径复用）。
 
 F10 全量动态指标（v0.5.28）：`get_f10_metrics(code, curr_date, query, page)` 走
 `playwright_service/server.py` 的 `fetch_f10_snapshot`。`page` 只选择页面入口：
