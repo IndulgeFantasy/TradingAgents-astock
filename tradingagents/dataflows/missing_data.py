@@ -213,7 +213,7 @@ def reset_missing_tasks_for_run(ticker: str, trade_date: str, run_id: str = "") 
 # 取数口径改过的工具：之前补回来的缓存是按旧口径取的，版本对不上就重新取。
 # v0.5.24（#123）起复盘历史日期时 get_fundamentals 不再给实时估值、get_profit_forecast 整段略去，
 # 而 v0.5.23 补回来的缓存里还是今天的数。以后再改哪个工具的历史口径，就把它的版本加一。
-_TOOL_OUTPUT_RULES = {"get_fundamentals": 2, "get_profit_forecast": 2}
+_TOOL_OUTPUT_RULES = {"get_fundamentals": 3, "get_profit_forecast": 2}
 
 
 def _output_rule(tool_name: str) -> int:
@@ -402,7 +402,7 @@ _TOOL_CACHE_ENV = "TRADINGAGENTS_TOOL_CACHE_DIR"
 # Bump whenever a cached tool's output semantics change (adjustment
 # convention, as-of filtering, unit, ...).  Existing entries stay on disk but
 # stop matching, so an evaluation cannot silently mix old and new results.
-_TOOL_CACHE_VERSION = 2
+_TOOL_CACHE_VERSION = 3
 
 
 class ToolResultCache:

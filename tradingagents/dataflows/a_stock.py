@@ -1493,16 +1493,19 @@ def get_fundamentals(
     ticker: Annotated[str, "A-stock code"],
     curr_date: Annotated[str, "current date"] = None,
 ) -> str:
-    """Get company fundamentals from Tencent + mootdx + Eastmoney + 同花顺."""
+    """Get company fundamentals from Tencent + mootdx + Eastmoney + 同花顺.
+
+    复盘历史日期时这些数据源只有此刻快照，改为调用 historical_valuation
+    单一引擎，按分析日当时已知的收盘价、股本和已公布财报重算估值。
+    """
     code = _normalize_ticker(ticker)
 
     if _is_historical(curr_date):
-        return (
-            _snapshot_notice(curr_date, "估值与实时基本面")
-            + "\n（当前 PE/PB/市值/换手率以及基于当前一致预期的字段已略去；"
-            "历史分析请使用 `get_balance_sheet` / `get_cashflow` / "
-            "`get_income_statement` / `get_financial_quarterly` 的已截断数据。）"
+        from tradingagents.dataflows.historical_valuation import (
+            historical_fundamentals_text,
         )
+
+        return historical_fundamentals_text(code, str(curr_date))
 
     try:
         lines = []
@@ -2816,9 +2819,10 @@ def get_profit_forecast(
 
     if _is_historical(curr_date):
         return (
-            _snapshot_notice(curr_date, "分析师一致预期")
-            + "\n（当前一致预期、前向估值与机构评级均为此刻快照，已略去；"
-            "历史分析没有该时点的一致预期版本。）"
+            f"# Consensus EPS Forecast for {code} (A-stock)\n"
+            f"# 分析日期: {curr_date}（复盘历史）\n\n"
+            "历史分析已略去机构一致预期和前向估值（前向 PE、PEG）：同花顺只提供当前的一致预期，"
+            f"没有历史版本，前向估值用的也是此刻的股价，都不能作为 {curr_date} 当天的事实。"
         )
 
     try:

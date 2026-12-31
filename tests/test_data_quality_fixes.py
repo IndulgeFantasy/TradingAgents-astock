@@ -160,6 +160,8 @@ def test_f10_metrics_keeps_non_currency_unit(monkeypatch):
 
 
 def test_historical_valuation_prefers_balance_sheet_share_capital(monkeypatch):
+    from tradingagents.dataflows import historical_valuation as hv
+
     rows = [
         {
             "date": "2026-06-30",
@@ -171,18 +173,36 @@ def test_historical_valuation_prefers_balance_sheet_share_capital(monkeypatch):
         {"date": "2025-12-31", "ni": 100.0, "eps": 10.0, "equity": 200.0},
         {"date": "2025-06-30", "ni": 50.0, "eps": 5.0, "equity": 190.0},
     ]
-    monkeypatch.setattr(pt, "_sina_valuation_rows", lambda *_: rows)
-    text = pt._render_sina_valuation(
-        "600360",
-        "2026-08-24",
-        300.0,
-        "2026-08-24",
-        [{"date": "2026-06-30", "close": 300.0}],
+    monkeypatch.setattr(
+        hv,
+        "_fetch_raw_price",
+        lambda code, curr: {
+            "close": 300.0,
+            "date": "2026-08-24",
+            "bars": [{"date": "2026-08-24", "close": 300.0}],
+            "failed": False,
+            "reason": "",
+        },
     )
-    assert text is not None
+    # 通达信 xdxr 不可用时，股本退回已披露资产负债表股本（并注明未核对除权）
+    monkeypatch.setattr(
+        hv,
+        "_historical_total_shares",
+        lambda code, curr: (None, None, "通达信取数出错", [], "error"),
+    )
+    monkeypatch.setattr(hv, "_sina_valuation_rows", lambda code, curr: rows)
+    monkeypatch.setattr(
+        hv,
+        "_load_sina_field_frames",
+        lambda code, curr: (pd.DataFrame(), pd.DataFrame()),
+    )
+
+    text = hv.historical_valuation_text("600360", "2026-08-24")
+
     # shares=11 -> BPS=20, TTM EPS=160/11, PE=20.62, PB=15.00
-    assert "PE(TTM): 20.62" in text
-    assert "PB: 15.00" in text
+    assert "PE（TTM）: 20.62" in text
+    assert "PB（MRQ）: 15.00" in text
+    assert "总股本按已披露财报股本估算，未核对除权日" in text
 
 
 def test_get_fundamentals_does_not_render_rating_rows_as_eps(monkeypatch):

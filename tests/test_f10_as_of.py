@@ -268,16 +268,40 @@ def test_stock_position_historical_keeps_detail_when_period_within_cutoff(monkey
     assert "2026-06-30" not in text
 
 
-def test_fundamentals_historical_returns_notice_only():
+def test_fundamentals_historical_uses_recomputed_valuation(monkeypatch):
+    import pandas as pd
+
+    from tradingagents.dataflows import historical_valuation as hv
+
+    def live_source(*a, **k):
+        raise AssertionError("历史分析不该再取实时快照")
+
+    monkeypatch.setattr(a_stock, "_tencent_quote", live_source)
+    monkeypatch.setattr(a_stock, "_mootdx_call", lambda *a, **k: None)
+    monkeypatch.setattr(a_stock, "_get_financial_report_sina", lambda *a, **k: pd.DataFrame())
+    monkeypatch.setattr(
+        hv,
+        "_fetch_raw_price",
+        lambda *a, **k: {
+            "close": None,
+            "date": None,
+            "bars": [],
+            "failed": True,
+            "reason": "failed",
+        },
+    )
+
     text = a_stock.get_fundamentals("600519", HISTORICAL)
-    assert "PE (TTM)" not in text
-    assert "估值与实时基本面" in text
-    assert "get_balance_sheet" in text
+
+    assert "已略去实时行情、估值、财务快照和机构一致预期" in text
+    assert "分析日估值" in text
+    assert "估值与实时基本面" not in text
 
 
-def test_profit_forecast_historical_returns_notice_only():
+def test_profit_forecast_historical_explains_omission():
     text = a_stock.get_profit_forecast("600519", HISTORICAL)
-    assert "Consensus EPS" not in text
+    assert "历史分析已略去机构一致预期和前向估值" in text
+    assert "没有历史版本" in text
     assert "一致预期" in text
     assert "历史分析" in text
 
