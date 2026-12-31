@@ -90,12 +90,6 @@ def test_detect_quality_conflicts_does_not_treat_hot_stock_pool_as_limit_up_coun
 
 
 def test_detect_quality_conflicts_ignores_hypothetical_valuation_scenario():
-    reports = {
-        "fundamentals": (
-            "当前 PB 0.77x 已反映 ROE 折价 [e1]。\n"
-            "若 2027E EPS 被下修至 0.22 以下，则 PB 0.7x 仍不便宜。"
-        )
-    }
     records = [
         {
             "id": "e1",
@@ -104,6 +98,16 @@ def test_detect_quality_conflicts_ignores_hypothetical_valuation_scenario():
             "status": "success",
         }
     ]
+    reports = {
+        "fundamentals": (
+            "当前 PB 0.77x 已反映 ROE 折价 [e1]。\n"
+            "若 2027E EPS 被下修至 0.22 以下，则 PB 0.7x 仍不便宜。"
+        ),
+        "lockup": (
+            "只有股价回到 PB=1（约 5.22 元）以上，破净限制才失效；"
+            "当前 PB 0.97<1 触发禁售 [e1]。"
+        ),
+    }
     conflicts = detect_quality_conflicts(
         reports, records, {"fundamentals": "基本面分析师"}
     )

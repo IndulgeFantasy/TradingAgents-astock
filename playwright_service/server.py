@@ -5414,20 +5414,39 @@ def fetch_industry_board(top_n: int = 20):
                 seen_names = set()
                 MAX_READ_TRIES = 3
 
-                for pn in range(1, total_pages + 1):
-                    if pn > 1:
+                async def _goto_page(pn: int, *, reload_page: bool) -> None:
+                    if reload_page:
                         try:
-                            await page.click(f'.qtpager a:text-is("{pn}")', timeout=3000)
+                            await page.reload(
+                                wait_until="domcontentloaded", timeout=20000
+                            )
+                            await page.wait_for_selector(
+                                ".quotetable tbody tr", timeout=15000
+                            )
                         except Exception:
-                            try:
-                                await page.fill('.qtpager .gotoform input[type="text"]', str(pn))
-                                await page.click('.qtpager .gotoform input[type="submit"]')
-                            except Exception:
-                                pass
+                            pass
+                    if pn <= 1:
+                        return
+                    try:
+                        await page.click(f'.qtpager a:text-is("{pn}")', timeout=3000)
+                    except Exception:
+                        try:
+                            await page.fill(
+                                '.qtpager .gotoform input[type="text"]', str(pn)
+                            )
+                            await page.click('.qtpager .gotoform input[type="submit"]')
+                        except Exception:
+                            pass
 
+                for pn in range(1, total_pages + 1):
                     rows = []
                     ok = False
                     for _try in range(MAX_READ_TRIES):
+                        if pn > 1:
+                            # A failed/partially-rendered page cannot be fixed by
+                            # re-reading the same DOM; retry navigation and on
+                            # later tries reload the SPA before jumping to pn.
+                            await _goto_page(pn, reload_page=_try > 0)
                         if not await _wait_page_settled((pn - 1) * PER_PAGE + 1):
                             if _try == MAX_READ_TRIES - 1:
                                 return {"success": False, "error": f"翻页到第{pn}页后表格未稳定"}
@@ -5461,12 +5480,20 @@ def fetch_industry_board(top_n: int = 20):
                                 };
                             });
                         }""")
-                        names = [r.get("name", "") for r in rows]
-                        dup_names = [n for n in names if n in seen_names]
-                        if rows and not dup_names:
+                        names = [
+                            str(r.get("name", "")).strip()
+                            for r in rows
+                            if str(r.get("name", "")).strip()
+                        ]
+                        dup_names = [
+                            n
+                            for n in names
+                            if n in seen_names or names.count(n) > 1
+                        ]
+                        if rows and len(names) == len(rows) and not dup_names:
                             ok = True
                             break
-                        # 翻页竞态脏数据(旧行内容+新rank列), 等渲染完成后重读
+                        # 翻页竞态脏数据(旧行内容+新rank列/重复页)，重试导航后重读
                         await page.wait_for_timeout(1500)
                     if not ok:
                         return {"success": False, "error": f"第{pn}页数据校验失败(重复板块名称)"}

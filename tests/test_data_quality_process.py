@@ -446,6 +446,23 @@ def test_report_count_claims_are_checked_deterministically(monkeypatch, tmp_path
     assert parsed_rows == [
         {"id": "e2", "tool": "get_profit_forecast", "counts": [8]}
     ]
+    f10_rows = evidence.evidence_tool_counts(
+        [
+            {
+                "id": "e3",
+                "tool": "get_f10_news",
+                "content": "# 共 15 条个股新闻 | 15 条机构研报（工具返回条数）",
+            }
+        ]
+    )
+    assert f10_rows == [
+        {"id": "e3", "tool": "get_f10_news", "counts": [15, 15]}
+    ]
+    # Subset claims such as "公司相关新闻 10 条" do not contradict total 20.
+    assert evidence.audit_report_counts(
+        "实际公司相关新闻 10 条 [e1]",
+        [{"id": "e1", "tool": "get_news", "counts": [20]}],
+    ) == []
     # Policy report's "官方新闻3条" refers to policy-document query results.
     assert evidence.audit_report_counts(
         "中央经济工作会议新闻（官方新闻3条）[e9]",

@@ -463,8 +463,10 @@ def evidence_tool_counts(records: Iterable[dict[str, Any]]) -> list[dict[str, An
                         value = int(match.group(1))
                     except (TypeError, ValueError):
                         continue
-                    if value not in counts:
-                        counts.append(value)
+                    # Keep repeated counts: a F10 header can legitimately be
+                    # "15 条个股新闻 | 15 条机构研报"; collapsing to [15] makes
+                    # the reviewer think the report's "15 + 15" is inconsistent.
+                    counts.append(value)
         if counts:
             found.append(
                 {
@@ -492,7 +494,8 @@ _TOOL_COUNT_KINDS = {
     "get_policy_documents": {"policy"},
 }
 _COUNT_CLAIM_EXCLUDE_RE = re.compile(
-    r"(?:重点|重要|关键|其中|以下|列出|摘录|精选|代表性|例如|比如)"
+    r"(?:重点|重要|关键|其中|以下|列出|摘录|精选|代表性|例如|比如|"
+    r"相关|实际|有效|去重|过滤|剔除)"
 )
 
 
