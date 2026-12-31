@@ -24,6 +24,9 @@ FAILURE_MARKERS: tuple[str, ...] = (
 # Regex patterns used by missing_data._diagnose_result.
 FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bError (?:retrieving|fetching)\b", re.IGNORECASE),
+    # 新闻工具的明确空结果：必须以整段输出开头，避免把正文里引用的接口提示当失败。
+    re.compile(r"^\s*No (?:global )?news found\b", re.IGNORECASE),
+    re.compile(r"^\s*Invalid ticker for `get_news`:", re.IGNORECASE),
     re.compile(r"\bNo data found\b", re.IGNORECASE),
     re.compile(r"\bNo \w+ data found\b", re.IGNORECASE),
     re.compile(r"\bNo .+? data found\b", re.IGNORECASE),

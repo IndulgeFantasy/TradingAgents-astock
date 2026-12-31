@@ -26,6 +26,7 @@ from tradingagents.agents.managers.research_manager import create_research_manag
 from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
 from tradingagents.agents.trader.trader import create_trader
 from tradingagents.agents.utils.agent_states import AgentState
+from tradingagents.dataflows.analysis_date import with_analysis_date
 
 from .conditional_logic import ConditionalLogic
 
@@ -189,7 +190,7 @@ class GraphSetup:
         for analyst_type, node in analyst_nodes.items():
             workflow.add_node(
                 f"{analyst_type.capitalize()} Analyst",
-                _with_instrument_identity_guard(node),
+                _with_instrument_identity_guard(with_analysis_date(node)),
             )
             workflow.add_node(
                 f"Msg Clear {analyst_type.capitalize()}", delete_nodes[analyst_type]

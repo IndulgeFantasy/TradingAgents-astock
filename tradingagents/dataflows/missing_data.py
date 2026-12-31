@@ -13,6 +13,7 @@ import os
 import re
 import threading
 import time
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from langchain_core.messages import ToolMessage
 from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.config.paths import resolve_paths
 from tradingagents.contracts.limits import MODEL_TOOL_MESSAGE_MAX_CHARS
+from tradingagents.dataflows.analysis_date import CUTOFF_ARGS, clamp_tool_args
 from tradingagents.dataflows.config import get_results_dir
 from tradingagents.dataflows.evidence import (
     evidence_header,
@@ -208,6 +210,52 @@ def reset_missing_tasks_for_run(ticker: str, trade_date: str, run_id: str = "") 
     _save_index(entries)
 
 
+# 取数口径改过的工具：之前补回来的缓存是按旧口径取的，版本对不上就重新取。
+# v0.5.24（#123）起复盘历史日期时 get_fundamentals 不再给实时估值、get_profit_forecast 整段略去，
+# 而 v0.5.23 补回来的缓存里还是今天的数。以后再改哪个工具的历史口径，就把它的版本加一。
+_TOOL_OUTPUT_RULES = {"get_fundamentals": 2, "get_profit_forecast": 2}
+
+
+def _output_rule(tool_name: str) -> int:
+    return _TOOL_OUTPUT_RULES.get(tool_name, 1)
+
+
+# A 股市场日（北京时间），和 a_stock._is_historical 判断「是不是复盘历史」用的是同一个。
+_MARKET_TZ = timezone(timedelta(hours=8))
+
+
+def _market_today() -> date:
+    return datetime.now(_MARKET_TZ).date()
+
+
+def _parse_day(value: Any) -> date | None:
+    try:
+        return datetime.strptime(str(value).strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _tool_as_of(args: dict[str, Any], trade_date: str) -> date | None:
+    """工具实际看到哪天为止：模型填的截止日截到分析日（见 clamp_tool_args），漏填按分析日。"""
+    limit = _parse_day(trade_date)
+    if limit is None:
+        return None
+    asked = [_parse_day(args.get(name)) for name in CUTOFF_ARGS if args.get(name)]
+    return min([limit, *(day for day in asked if day is not None)])
+
+
+def _fetched_day(entry: dict[str, Any]) -> date | None:
+    """这份补数是哪个市场日取的。旧版没记，按补数时间换算。"""
+    day = _parse_day(entry.get("output_market_day") or "")
+    if day is not None:
+        return day
+    stamp = entry.get("last_retry_at") or entry.get("resolved_at")
+    try:
+        return datetime.fromtimestamp(float(stamp), _MARKET_TZ).date()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 @_index_transaction
 def record_tool_result(
     *,
@@ -246,6 +294,9 @@ def record_tool_result(
             if retry_attempt:
                 cached_path = _write_cached_output(task_id, content)
                 entry["resolved_output_path"] = str(cached_path)
+                entry["output_as_of"] = trade_date   # 取数时已截到分析日，见 cached_retry_output
+                entry["output_rule"] = _output_rule(tool_name)
+                entry["output_market_day"] = _market_today().isoformat()
                 entry["resolved_output_chars"] = len("" if content is None else str(content))
                 entry["retry_attempts"] = int(entry.get("retry_attempts", 0)) + 1
                 entry["last_retry_at"] = now
@@ -323,6 +374,22 @@ def cached_retry_output(
     for entry in entries:
         if entry.get("id") != task_id or entry.get("status") != "resolved":
             continue
+        # 没有这个标记的是旧版补回来的，里面可能有分析日以后的数据，重新取
+        if entry.get("output_as_of") != trade_date:
+            continue
+        if tool_name in _TOOL_OUTPUT_RULES:
+            fetched = _fetched_day(entry)
+            as_of = _tool_as_of(normalized_args, trade_date)
+            if fetched is None or as_of is None:
+                continue
+            if as_of >= fetched:
+                # 补数那天就是分析日，拿到的是那天的实时数：同一个市场日里照用（不管哪一版补的），
+                # 过了这天再复盘就按历史口径重新取
+                if fetched != _market_today():
+                    continue
+            elif entry.get("output_rule", 1) != _output_rule(tool_name):
+                # 补数时已在复盘历史，按旧口径取的（没有标记的算第 1 版），重新取
+                continue
         output = _read_cached_output(task_id)
         if output is not None:
             entry["used_in_reanalysis_at"] = time.time()
@@ -520,6 +587,22 @@ def make_tool_call_recorder(stage: str):
         from tradingagents.dataflows import run_memo
         from tradingagents.dataflows.config import get_config
 
+        # 模型填的日期不得晚于分析日。记账仍用原参数，才能对上同一条任务；
+        # 但本地新增的 memo / ToolResultCache 必须按**实际执行**的参数做键，
+        # 否则同一请求在别的分析日会被跨日复用（截到哪一天并未进入键里）。
+        effective_args = args
+        tool_obj = getattr(request, "tool", None)
+        raw_tool_call = getattr(request, "tool_call", None)
+        if tool_obj is not None and isinstance(raw_tool_call, dict):
+            fixed = clamp_tool_args(
+                tool_obj, raw_tool_call.get("args"), trade_date
+            )
+            if fixed != raw_tool_call.get("args"):
+                request = request.override(
+                    tool_call={**raw_tool_call, "args": fixed}
+                )
+                effective_args = _normalize_args(fixed)
+
         memo_scope = run_memo.scope_for(ticker, trade_date, run_id)
         memo_disabled = os.environ.get(
             "TRADINGAGENTS_DISABLE_TOOL_MEMO", ""
@@ -608,12 +691,12 @@ def make_tool_call_recorder(stage: str):
             return _cached_response(cached)
 
         if tool_call_id and tool_cache is not None:
-            cached_tool = tool_cache.get(tool_name, args)
+            cached_tool = tool_cache.get(tool_name, effective_args)
             if cached_tool is not None:
                 return _cached_response(cached_tool)
 
         if memo_enabled and tool_call_id:
-            memo = run_memo.get(memo_scope, tool_name, args)
+            memo = run_memo.get(memo_scope, tool_name, effective_args)
             if memo is not None:
                 return _memo_response(*memo)
 
@@ -655,7 +738,9 @@ def make_tool_call_recorder(stage: str):
                 if len(items) == 1 and status == "success":
                     if tool_cache is not None:
                         try:
-                            tool_cache.set(tool_name, args, content, status)
+                            tool_cache.set(
+                                tool_name, effective_args, content, status
+                            )
                         except Exception:
                             pass
                     if memo_enabled and tool_call_id:
@@ -663,7 +748,7 @@ def make_tool_call_recorder(stage: str):
                             run_memo.set(
                                 memo_scope,
                                 tool_name,
-                                args,
+                                effective_args,
                                 content,
                                 getattr(item, "artifact", None),
                             )
@@ -799,20 +884,6 @@ def _tool_registry() -> dict[str, Any]:
     return build_tool_registry()
 
 
-def _with_required_date(tool: Any, args: Any, trade_date: str) -> Any:
-    """升级前记下的调用可能没传 curr_date 或传了空值（v0.5.21 起财报三表必填），按任务的分析日补上。
-
-    只用于这次重试调用；记录结果时仍用原参数，才能对上原来的任务。
-    """
-    if not isinstance(args, dict) or str(args.get("curr_date") or "").strip():
-        return args
-    schema = getattr(tool, "args_schema", None)
-    required = schema.model_json_schema().get("required") if hasattr(schema, "model_json_schema") else None
-    if isinstance(required, list) and "curr_date" in required:
-        return {**args, "curr_date": trade_date}
-    return args
-
-
 def retry_missing_tasks(
     ticker: str,
     trade_date: str,
@@ -846,7 +917,7 @@ def retry_missing_tasks(
             continue
 
         try:
-            output = tool.invoke(_with_required_date(tool, task.get("args") or {}, trade_date))
+            output = tool.invoke(clamp_tool_args(tool, task.get("args") or {}, trade_date))
             new_task = record_tool_result(
                 ticker=ticker,
                 trade_date=trade_date,
