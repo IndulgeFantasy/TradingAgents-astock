@@ -712,14 +712,14 @@ def _tencent_quote(codes: list[str]) -> dict[str, dict]:
     return _json.loads(_json.dumps(result))
 
 
-def _tencent_quote_raw(codes: list[str]) -> dict[str, dict]:
+def _tencent_quote_raw(codes: list[str], timeout: float = 10) -> dict[str, dict]:
     """Uncached Tencent quote fetch; callers normally use _tencent_quote()."""
     prefixed = [f"{_get_prefix(c)}{c}" for c in codes]
     url = "https://qt.gtimg.cn/q=" + ",".join(prefixed)
     req = urllib.request.Request(url)
     req.add_header("User-Agent", "Mozilla/5.0")
-    resp = urllib.request.urlopen(req, timeout=10)
-    raw = resp.read().decode("gbk")
+    resp = urllib.request.urlopen(req, timeout=timeout)
+    raw = resp.read().decode("gbk", errors="replace")
 
     result = {}
     for line in raw.strip().split(";"):
@@ -749,6 +749,41 @@ def _tencent_quote_raw(codes: list[str]) -> dict[str, dict]:
             "pe_static": float(vals[53]) if vals[53] else 0,
         }
     return result
+
+
+def lookup_stock_name(code: str, timeout: float = 1.5) -> str:
+    """Best-effort stock short name for notifications/titles.
+
+    Prefers an already-populated in-process name map or the 30s quote cache
+    (no network); only falls back to one short Tencent quote request.  Never
+    raises and never blocks a notification for long.
+    """
+    try:
+        code = _normalize_ticker(code)
+    except Exception:
+        return ""
+    try:
+        if _code_to_name and _code_to_name.get(code):
+            return str(_code_to_name[code]).strip()
+    except Exception:
+        pass
+    try:
+        if _QUOTE_TTL > 0:
+            with _QUOTE_LOCK:
+                entry = _QUOTE_CACHE.get((code,))
+                if entry is not None and time.monotonic() - entry[0] < _QUOTE_TTL:
+                    item = (entry[1] or {}).get(code) or {}
+                    name = str(item.get("name") or "").strip()
+                    if name and name != code:
+                        return name
+    except Exception:
+        pass
+    try:
+        quote = (_tencent_quote_raw([code], timeout=timeout) or {}).get(code) or {}
+        name = str(quote.get("name") or "").strip()
+        return name if name and name != code else ""
+    except Exception:
+        return ""
 
 
 # ---------------------------------------------------------------------------

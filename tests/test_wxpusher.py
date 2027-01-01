@@ -175,12 +175,14 @@ def test_notify_analysis_respects_push_on_and_sends(monkeypatch):
     monkeypatch.setenv("WXPUSHER_APP_TOKEN", "AT_x")
     monkeypatch.setenv("WXPUSHER_UIDS", "UID_a")
     monkeypatch.setenv("WXPUSHER_PUSH_ON", "success")
+    monkeypatch.setattr(dispatcher, "_lookup_stock_name_safe", lambda ticker: "测试股票")
     state = {"final_trade_decision": _decision()}
     assert dispatcher.notify_analysis_result(
         "600050", "2026-12-20", state, signal="Underweight"
     ) is True
     assert len(calls) == 1
     assert "分析完成" in calls[0]["content"]
+    assert calls[0]["summary"] == "600050 测试股票 | 2026-12-20 | Underweight"
     assert dispatcher.notify_analysis_result(
         "600050", "2026-12-20", None, status="error", error="boom"
     ) is False
@@ -245,3 +247,53 @@ def test_cli_notify_test_command(monkeypatch):
     result = CliRunner().invoke(app, ["notify", "test", "--json"])
     assert result.exit_code == 0
     assert '"sent": true' in result.stdout
+
+
+def test_notification_title_includes_stock_name_from_state_or_lookup(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        wxpuser.requests,
+        "post",
+        lambda url, **kwargs: calls.append(kwargs["json"])
+        or _FakeResponse({"code": 1000, "success": True}),
+    )
+    monkeypatch.setenv("WXPUSHER_APP_TOKEN", "AT_x")
+    monkeypatch.setenv("WXPUSHER_UIDS", "UID_a")
+    monkeypatch.setenv("WXPUSHER_PUSH_ON", "success")
+    monkeypatch.setattr(dispatcher, "_lookup_stock_name_safe", lambda ticker: "回退名称")
+
+    state = {
+        "final_trade_decision": _decision(),
+        "market_report": "# 600050 中国联通 技术面分析报告",
+    }
+    note = dispatcher.build_analysis_notification(
+        "600050", "2026-12-20", state, signal="Underweight"
+    )
+    assert note.stock_name == "中国联通"
+    content, summary = dispatcher.format_analysis_message(note)
+    assert "600050 中国联通" in content
+    assert summary == "600050 中国联通 | 2026-12-20 | Underweight"
+
+    # No name in state -> notify_analysis_result fills it via the safe lookup.
+    assert dispatcher.notify_analysis_result(
+        "600050",
+        "2026-12-20",
+        {"final_trade_decision": _decision()},
+        signal="Underweight",
+    ) is True
+    assert calls[-1]["summary"] == "600050 回退名称 | 2026-12-20 | Underweight"
+    assert "600050 回退名称" in calls[-1]["content"]
+
+
+def test_lookup_stock_name_uses_tencent_quote(monkeypatch):
+    from tradingagents.dataflows import a_stock
+
+    monkeypatch.setattr(a_stock, "_code_to_name", None)
+    a_stock._clear_quote_cache()
+    monkeypatch.setattr(
+        a_stock,
+        "_tencent_quote_raw",
+        lambda codes, timeout=10: {"600050": {"name": "中国联通"}},
+    )
+    assert a_stock.lookup_stock_name("600050") == "中国联通"
+    assert a_stock.lookup_stock_name("not-a-code") == ""

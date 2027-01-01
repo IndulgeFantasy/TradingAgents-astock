@@ -8,6 +8,7 @@ from typing import Any
 
 from tradingagents.agents.utils.rating import parse_position_views
 from tradingagents.agents.utils.structured_memory import parse_decision_markdown
+from tradingagents.utils.stock_names import extract_stock_name
 from tradingagents.notifications.wxpuser import (
     WxPusherClient,
     WxPusherConfig,
@@ -25,6 +26,16 @@ def _clip(value: Any, limit: int) -> str:
 def _join_action(action: str, size: str) -> str:
     parts = [part.strip() for part in (action, size) if str(part or "").strip()]
     return " / ".join(parts)
+
+
+def _lookup_stock_name_safe(ticker: str) -> str:
+    """Best-effort runtime name lookup when report text has no usable name."""
+    try:
+        from tradingagents.dataflows.a_stock import lookup_stock_name
+
+        return lookup_stock_name(ticker)
+    except Exception:
+        return ""
 
 
 @dataclass
@@ -69,14 +80,13 @@ def build_analysis_notification(
     rating = str(signal or parsed.get("rating") or views.get("legacy_rating") or "").strip()
     conflicts = state.get("quality_conflicts")
     missing = state.get("missing_data_tasks") or state.get("missing_data") or []
+    ticker_text = str(ticker or "").strip().upper()
     return AnalysisNotification(
-        ticker=str(ticker or "").strip().upper(),
+        ticker=ticker_text,
         trade_date=str(trade_date or "")[:10],
         status=str(status or "completed"),
         signal=rating,
-        stock_name=str(
-            state.get("stock_name") or state.get("company_name") or ""
-        ).strip(),
+        stock_name=extract_stock_name(ticker_text, state),
         absolute_rating=str(views.get("absolute_rating") or ""),
         relative_rating_20d=str(views.get("relative_rating_20d") or ""),
         relative_rating_60d=str(views.get("relative_rating_60d") or ""),
@@ -199,6 +209,8 @@ def notify_analysis_result(
         session_id=session_id,
         result_path=result_path,
     )
+    if not note.stock_name:
+        note.stock_name = _lookup_stock_name_safe(note.ticker)
     content, summary = format_analysis_message(note)
     client = WxPusherClient(cfg)
     if async_send:
