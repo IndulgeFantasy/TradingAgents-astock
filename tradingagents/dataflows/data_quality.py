@@ -61,3 +61,8 @@ ERROR_PREFIX_RE = re.compile(
     r"calling|connecting|getting|accessing)\b)",
     re.IGNORECASE,
 )
+
+# Canonical parentheses appended to zero-result answers so the wording and the
+# "verified zero vs unavailable" distinction are consistent across tools.
+VERIFIED_ZERO_SUFFIX = "（数据源可达，已核实 0 条，不按数据缺失处理）"
+EMPTY_RESULT_SUFFIX = "（本轮未返回可用记录）"

@@ -508,20 +508,27 @@ def audit_report_counts(
     if not text:
         return []
     known_by_kind: dict[str, set[int]] = {}
+    rows_by_id: dict[str, dict[str, Any]] = {}
     for row in tool_counts or []:
         if not isinstance(row, dict):
             continue
         kinds = _TOOL_COUNT_KINDS.get(str(row.get("tool") or ""), set())
+        row_id = str(row.get("id") or "").strip()
+        row_counts: set[int] = set()
         for kind in kinds:
             for value in row.get("counts") or []:
                 try:
-                    known_by_kind.setdefault(kind, set()).add(int(value))
+                    number = int(value)
                 except (TypeError, ValueError):
                     continue
+                known_by_kind.setdefault(kind, set()).add(number)
+                row_counts.add(number)
+        if row_id and kinds and row_counts:
+            rows_by_id[row_id] = {"kinds": kinds, "counts": sorted(row_counts)}
     if not known_by_kind:
         return []
     mismatches: list[dict[str, Any]] = []
-    seen: set[tuple[str, int, tuple[int, ...]]] = set()
+    seen: set[tuple] = set()
     for kind, labels in _COUNT_KIND_LABELS.items():
         known = known_by_kind.get(kind)
         if not known:
@@ -554,20 +561,45 @@ def audit_report_counts(
                     claimed = int(match.group(1))
                 except (TypeError, ValueError):
                     continue
-                if claimed in known:
-                    continue
-                key = (kind, claimed, tuple(sorted(known)))
+                # Citation-aware check: a count claim on a line that cites
+                # evidence id(s) must match one of the cited records for this
+                # kind, not merely some other tool call's count.
+                line_start = text.rfind("\n", 0, match.start()) + 1
+                line_end = text.find("\n", match.end())
+                if line_end == -1:
+                    line_end = len(text)
+                line = text[line_start:line_end]
+                cited_ids = re.findall(r"\[(e\d+)\]", line)
+                cited_with_kind: list[str] = []
+                cited_known: set[int] = set()
+                for cited_id in cited_ids:
+                    row = rows_by_id.get(cited_id)
+                    if row and kind in row["kinds"]:
+                        cited_with_kind.append(cited_id)
+                        cited_known.update(row["counts"])
+                if cited_with_kind:
+                    if claimed in cited_known:
+                        continue
+                    known_for_claim = sorted(cited_known)
+                    scope_key: tuple = ("cited", tuple(cited_with_kind))
+                else:
+                    if claimed in known:
+                        continue
+                    known_for_claim = sorted(known)
+                    scope_key = ("global",)
+                key = (kind, claimed, tuple(known_for_claim), scope_key)
                 if key in seen:
                     continue
                 seen.add(key)
-                mismatches.append(
-                    {
-                        "kind": kind,
-                        "claimed": claimed,
-                        "known": sorted(known),
-                        "text": re.sub(r"\s+", " ", match.group(0)).strip()[:80],
-                    }
-                )
+                mismatch = {
+                    "kind": kind,
+                    "claimed": claimed,
+                    "known": known_for_claim,
+                    "text": re.sub(r"\s+", " ", match.group(0)).strip()[:80],
+                }
+                if cited_with_kind:
+                    mismatch["cited_ids"] = cited_with_kind
+                mismatches.append(mismatch)
     return mismatches
 
 

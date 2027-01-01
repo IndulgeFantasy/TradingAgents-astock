@@ -9,6 +9,7 @@ from typing import Annotated
 from langchain_core.tools import tool
 
 from tradingagents.contracts.tools import Provenance, ToolResult
+from tradingagents.dataflows.data_quality import VERIFIED_ZERO_SUFFIX
 from tradingagents.dataflows.primary_sources import (
     fetch_company_announcements,
     fetch_policy_documents,
@@ -163,7 +164,7 @@ def _render_company_announcements(
                 )
             )
         else:
-            lines.append("窗口内未检索到巨潮公告（官方源可达，并非接口失败；0 条为已核实零结果，不按数据缺失处理）。")
+            lines.append(f"窗口内未检索到巨潮公告{VERIFIED_ZERO_SUFFIX}。")
         return "\n".join(lines)
 
     effective_focus = str(
@@ -281,10 +282,7 @@ def _render_policy_documents(result: dict, *, include_full_text: bool) -> str:
     if warnings:
         lines.append("# 部分来源告警: " + "；".join(str(w) for w in warnings[:3]))
     if status == "empty":
-        lines.append(
-            "窗口内未检索到相关政策文件（官方源可达，并非接口失败；"
-            "已核实 0 条，不按数据缺失处理）。"
-        )
+        lines.append(f"窗口内未检索到相关政策文件{VERIFIED_ZERO_SUFFIX}。")
         query_tokens = result.get("query_tokens") or []
         if result.get("fallback_split"):
             lines.append(

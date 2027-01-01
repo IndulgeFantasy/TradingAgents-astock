@@ -567,3 +567,67 @@ def test_prompts_carry_count_and_official_link_rules():
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_count_audit_is_citation_aware():
+    from tradingagents.dataflows import evidence
+
+    counts = [
+        {"id": "e1", "tool": "get_news", "counts": [20]},
+        {"id": "e2", "tool": "get_stock_news", "counts": [26]},
+    ]
+
+    # The cited evidence is e1 (20), even though another record has 26.
+    mismatches = evidence.audit_report_counts("个股新闻 26 条 [e1]。", counts)
+    assert mismatches and mismatches[0]["claimed"] == 26
+    assert mismatches[0]["known"] == [20]
+    assert mismatches[0]["cited_ids"] == ["e1"]
+
+    assert evidence.audit_report_counts("个股新闻 26 条 [e2]。", counts) == []
+    assert evidence.audit_report_counts("个股新闻 20 条 [e1]。", counts) == []
+    # Uncited claims still check the union of tool counts.
+    assert evidence.audit_report_counts("个股新闻 26 条。", counts) == []
+    assert evidence.audit_report_counts("个股新闻 25 条。", counts)[0]["known"] == [20, 26]
+
+
+def test_zero_result_messages_share_canonical_suffix(monkeypatch):
+    from tradingagents.dataflows import a_stock
+    from tradingagents.dataflows.data_quality import (
+        EMPTY_RESULT_SUFFIX,
+        VERIFIED_ZERO_SUFFIX,
+    )
+
+    def fail(code):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(a_stock, "_fetch_news_eastmoney", fail)
+    monkeypatch.setattr(a_stock, "_fetch_news_sina", fail)
+    failed = a_stock.get_news("600519", "2026-01-01", "2026-01-05")
+    assert failed.startswith("Error fetching news")
+
+    monkeypatch.setattr(a_stock, "_fetch_news_eastmoney", lambda code: [])
+    monkeypatch.setattr(a_stock, "_fetch_news_sina", lambda code: [])
+    empty = a_stock.get_news("600519", "2026-01-01", "2026-01-05")
+    assert empty.startswith("No news found")
+    assert empty.endswith(EMPTY_RESULT_SUFFIX)
+
+    class FakeClient:
+        def stock_news_em(self, limit):
+            return {"success": True, "data": []}
+
+    monkeypatch.setattr(pt, "_get_client", lambda: FakeClient())
+    stock_news = pt.get_stock_news.invoke({"curr_date": "2026-01-05"})
+    assert stock_news.endswith(VERIFIED_ZERO_SUFFIX)
+
+    policy = primary_tools._render_policy_documents(
+        {
+            "status": "empty",
+            "query": "test",
+            "as_of": "2026-01-05",
+            "start_date": "2025-07-09",
+            "end_date": "2026-01-05",
+            "items": [],
+        },
+        include_full_text=False,
+    )
+    assert f"窗口内未检索到相关政策文件{VERIFIED_ZERO_SUFFIX}。" in policy

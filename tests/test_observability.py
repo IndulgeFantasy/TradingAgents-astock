@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage
-from langchain_core.outputs import ChatGeneration, LLMResult
+import logging
+
+from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, LLMResult
 
 from tradingagents.agents.utils.run_budget import (
     PARTIAL_REPORT_MARKER,
@@ -270,3 +272,52 @@ def test_token_budget_stub_skips_llm_when_no_data():
     assert report.startswith(PARTIAL_REPORT_MARKER)
     assert budget["limits_hit"] == ["tokens"]
     drop_run_metrics("run-stub")
+
+
+def test_normalized_openai_stream_keeps_single_usage_chunk():
+    from tradingagents.llm_clients.openai_client import _keep_first_stream_usage
+
+    def chunk(text, usage):
+        return ChatGenerationChunk(
+            message=AIMessageChunk(content=text, usage_metadata=usage)
+        )
+
+    chunks = [
+        chunk("a", None),
+        chunk(
+            "b",
+            {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+        chunk(
+            "c",
+            {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+    ]
+
+    out = list(_keep_first_stream_usage(iter(chunks)))
+
+    usages = [c.message.usage_metadata for c in out if c.message.usage_metadata]
+    assert usages == [{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}]
+    assert "".join(str(c.message.content) for c in out) == "abc"
+
+
+def test_usage_anomaly_warning_is_logged_once(caplog):
+    from tradingagents.llm_clients.contracts import log_usage_anomaly_once
+
+    with caplog.at_level(logging.WARNING):
+        assert log_usage_anomaly_once(
+            provider="unit", model="unit-model", raw_input=987654321, raw_output=123456789
+        ) is True
+        assert log_usage_anomaly_once(
+            provider="unit", model="unit-model", raw_input=987654321, raw_output=123456789
+        ) is False
+        assert log_usage_anomaly_once(
+            provider="unit", model="unit-model", raw_input=987654322, raw_output=123456789
+        ) is True
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "忽略异常的 LLM usage" in record.getMessage()
+    ]
+    assert len(messages) == 2

@@ -4,7 +4,8 @@ import time
 import uuid
 from typing import Any, Optional
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
 from openai import (
     APIConnectionError,
@@ -52,6 +53,54 @@ def _is_retryable(exc: Exception) -> bool:
     return False
 
 
+def _usage_has_values(usage: Any) -> bool:
+    if not isinstance(usage, dict):
+        return False
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        try:
+            if int(usage.get(key) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _keep_first_stream_usage(chunks):
+    """Strip repeated usage_metadata from later chunks of one stream.
+
+    Some OpenAI-compatible gateways attach the same (or a cumulative) usage
+    block to several chunks.  langchain-core sums usage across chunks, which
+    double-counts tokens while the total can still look plausible and slip
+    past ``sanitize_usage``.  The adapter keeps the first non-zero usage block
+    and clears later ones before core aggregation sees them.
+    """
+    seen = False
+    for chunk in chunks:
+        message = getattr(chunk, "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        if _usage_has_values(usage):
+            if seen:
+                message = message.model_copy(update={"usage_metadata": None})
+                chunk = chunk.model_copy(update={"message": message})
+            else:
+                seen = True
+        yield chunk
+
+
+async def _keep_first_stream_usage_async(chunks):
+    seen = False
+    async for chunk in chunks:
+        message = getattr(chunk, "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        if _usage_has_values(usage):
+            if seen:
+                message = message.model_copy(update={"usage_metadata": None})
+                chunk = chunk.model_copy(update={"message": message})
+            else:
+                seen = True
+        yield chunk
+
+
 class NormalizedChatOpenAI(ChatOpenAI):
     """ChatOpenAI with normalized content output.
 
@@ -70,6 +119,15 @@ class NormalizedChatOpenAI(ChatOpenAI):
     # 应用层重试参数（由 get_llm 从配置注入；SDK 层 max_retries 恒 0）。
     app_retries: int = 0
     app_retry_delay: float = 5.0   # 初始退避（秒），指数翻倍：5s, 10s, 20s...
+
+    def _stream(self, *args, **kwargs):
+        yield from _keep_first_stream_usage(super()._stream(*args, **kwargs))
+
+    async def _astream(self, *args, **kwargs):
+        async for chunk in _keep_first_stream_usage_async(
+            super()._astream(*args, **kwargs)
+        ):
+            yield chunk
 
     def invoke(self, input, config=None, **kwargs):
         # 应用层重试：SDK 层 max_retries 恒 0（见 trading_graph._resilience_kwargs），

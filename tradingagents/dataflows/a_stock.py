@@ -42,6 +42,7 @@ from tradingagents.compute.cyq import _compute_cyq, _CYQ_KLINE_COUNT
 import requests as _requests
 
 from .f10_cache import cached_f10
+from .data_quality import EMPTY_RESULT_SUFFIX
 from .news_time import as_of_notice, filter_news_as_of, filter_news_window
 from .utils import safe_ticker_component
 
@@ -2177,11 +2178,13 @@ def get_news(
 
     articles: list[dict] = []
     source_label = ""
+    fetch_errors = 0
 
     try:
         articles = _fetch_news_eastmoney(code)
         source_label = "东方财富"
     except Exception as e:
+        fetch_errors += 1
         logger.warning("East Money news fetch failed for %s: %s", code, e)
 
     if not articles:
@@ -2189,10 +2192,13 @@ def get_news(
             articles = _fetch_news_sina(code)
             source_label = "新浪财经"
         except Exception as e:
+            fetch_errors += 1
             logger.warning("Sina news fetch failed for %s: %s", code, e)
 
     if not articles:
-        return f"No news found for A-stock '{code}'"
+        if fetch_errors == 2:
+            return f"Error fetching news for A-stock '{code}': all sources failed"
+        return f"No news found for A-stock '{code}'{EMPTY_RESULT_SUFFIX}"
 
     # Use the shared parser: source dates can be "MM-DD HH:MM" without a year.
     # The old strptime("%Y-%m-%d") failed on those and silently kept the item,
@@ -2225,7 +2231,7 @@ def get_news(
         omitted = f"（已略去 {dropped} 条不在窗口内或无发布日期的条目）" if dropped else ""
         return (
             f"No news found for A-stock '{code}' "
-            f"between {start_date} and {end_date}{omitted}"
+            f"between {start_date} and {end_date}{omitted}{EMPTY_RESULT_SUFFIX}"
         )
 
     notice = (
@@ -2258,6 +2264,7 @@ def get_global_news(
     start_date = start_dt.strftime("%Y-%m-%d")
 
     all_news: list[dict] = []
+    reachable = False
 
     # Source 1: CLS wire (财联社电报) — playwright_service 爬取
     # (原 cls.cn/nodeapi/telegraphList 直连已 404 失效，改由 playwright 拦截页面 api/cache 响应)
@@ -2265,6 +2272,7 @@ def get_global_news(
         from playwright_service.client import PlaywrightClient
         result = PlaywrightClient().global_news_cls(limit)
         if result and result.get("success"):
+            reachable = True
             for item in result.get("data", []) or []:
                 all_news.append({
                     "title": item.get("title", ""),
@@ -2283,6 +2291,7 @@ def get_global_news(
         from playwright_service.client import PlaywrightClient
         result = PlaywrightClient().global_news_em(limit)
         if result and result.get("success"):
+            reachable = True
             for item in result.get("data", []) or []:
                 all_news.append({
                     "title": item.get("title", ""),
@@ -2311,6 +2320,8 @@ def get_global_news(
             em_headers = {"User-Agent": _UA, "Referer": "https://kuaixun.eastmoney.com/"}
             r_em = _em_get(em_url, params=em_params, headers=em_headers, timeout=10)
             d_em = r_em.json()
+            if isinstance(d_em, dict):
+                reachable = True
             for item in d_em.get("data", {}).get("fastNewsList", []):
                 title = item.get("title", "")
                 summary = item.get("summary", "")[:200]
@@ -2325,7 +2336,9 @@ def get_global_news(
             logger.warning("Eastmoney global news HTTP fallback failed: %s", e)
 
     if not all_news:
-        return f"No global news found for {curr_date}"
+        if not reachable:
+            return f"Error fetching global news for {curr_date}: all sources failed"
+        return f"No global news found for {curr_date}{EMPTY_RESULT_SUFFIX}"
 
     kept_news, dropped = filter_news_as_of(
         all_news,
@@ -2338,6 +2351,7 @@ def get_global_news(
             f"No global news found for {curr_date} between {start_date} and {curr_date} "
             f"(all {dropped} items were outside the as-of window or had no usable date; "
             "omitted for historical analysis)"
+            f"{EMPTY_RESULT_SUFFIX}"
         )
 
     # Deduplicate by title

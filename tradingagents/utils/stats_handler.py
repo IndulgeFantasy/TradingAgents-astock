@@ -6,7 +6,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
 from langchain_core.messages import AIMessage
 
-from tradingagents.llm_clients.contracts import sanitize_usage
+from tradingagents.llm_clients.contracts import log_usage_anomaly_once, sanitize_usage
 
 logger = logging.getLogger(__name__)
 
@@ -77,11 +77,11 @@ class StatsCallbackHandler(BaseCallbackHandler):
                     self.tokens_out += safe_out
                 else:
                     self.usage_anomalies += 1
-                    logger.warning(
-                        "忽略异常的 LLM usage：model=%s input_tokens=%s output_tokens=%s",
-                        model_name or "unknown",
-                        raw_in,
-                        raw_out,
+                    log_usage_anomaly_once(
+                        provider=self.provider,
+                        model=model_name or "unknown",
+                        raw_input=raw_in,
+                        raw_output=raw_out,
                     )
 
     def on_tool_start(

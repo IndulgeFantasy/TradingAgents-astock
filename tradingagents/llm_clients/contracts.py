@@ -7,13 +7,51 @@ have to import every provider SDK.
 
 from __future__ import annotations
 
+import logging
+import threading
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
 from .registry import context_window_for_model, model_context_window
 
+logger = logging.getLogger(__name__)
+
 _MAX_PLAUSIBLE_OUTPUT_TOKENS = 512_000
+
+_USAGE_ANOMALY_LOGGED: set[tuple[str, str, str, str]] = set()
+_USAGE_ANOMALY_LOCK = threading.Lock()
+_MAX_ANOMALY_KEYS = 256
+
+
+def log_usage_anomaly_once(
+    *,
+    provider: str = "",
+    model: str = "",
+    raw_input: Any = 0,
+    raw_output: Any = 0,
+) -> bool:
+    """Log an implausible-usage warning once per distinct anomaly.
+
+    Both the CLI stats handler and the run metrics callback see the same
+    response; gateways that repeat a bad counter across calls would otherwise
+    flood the log with identical warnings.  Counters still increment on every
+    occurrence in the callers.
+    """
+    key = (str(provider or ""), str(model or ""), str(raw_input), str(raw_output))
+    with _USAGE_ANOMALY_LOCK:
+        if key in _USAGE_ANOMALY_LOGGED:
+            return False
+        if len(_USAGE_ANOMALY_LOGGED) >= _MAX_ANOMALY_KEYS:
+            _USAGE_ANOMALY_LOGGED.clear()
+        _USAGE_ANOMALY_LOGGED.add(key)
+    logger.warning(
+        "忽略异常的 LLM usage：model=%s input_tokens=%s output_tokens=%s",
+        model or "unknown",
+        raw_input,
+        raw_output,
+    )
+    return True
 
 
 def sanitize_usage(

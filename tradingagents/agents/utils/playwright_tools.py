@@ -23,6 +23,10 @@ from typing import Annotated
 from langchain_core.tools import tool
 
 from tradingagents.contracts.tools import Provenance, ToolResult
+from tradingagents.dataflows.data_quality import (
+    EMPTY_RESULT_SUFFIX,
+    VERIFIED_ZERO_SUFFIX,
+)
 from tradingagents.dataflows.f10_cache import cached_f10
 from tradingagents.dataflows.text_cache import cached_text, text_cache_decorator
 from tradingagents.dataflows.news_time import (
@@ -4529,10 +4533,10 @@ def get_web_search(
                 return (
                     f"[搜索] {query}: 历史分析 {curr_date} 没有可确认发布于该日及之前"
                     f"（近 {look_back} 天）的结果；已略去 {dropped} 条当前/无日期结果"
-                    "（避免未来函数）"
+                    f"（避免未来函数）{EMPTY_RESULT_SUFFIX}"
                 )
         if not results and not result.get("ai_summary"):
-            return f"[搜索] {query}: 无结果"
+            return f"[搜索] {query}: 无结果{VERIFIED_ZERO_SUFFIX}"
         total_label = len(results)
         lines = [
             f"# 网页搜索: {query} | 共 {total_label} 条（工具返回条数）",
@@ -4598,7 +4602,7 @@ def get_stock_news(
             return f"[股市新闻] 获取失败: {result.get('error', '')}"
         items = result.get("data", [])
         if not items:
-            return "[股市新闻] 无数据"
+            return f"[股市新闻] 无数据{VERIFIED_ZERO_SUFFIX}"
         start_date = (_parse_ymd(curr_date) - timedelta(days=7)).isoformat()
         historical = _parse_ymd(curr_date) < date.today()
         kept, dropped = filter_news_as_of(
@@ -4610,7 +4614,7 @@ def get_stock_news(
         if historical and not kept:
             return (
                 f"[股市新闻] {curr_date}: 当前页面没有可确认发布日期的条目，"
-                "历史分析已略去（避免未来函数）"
+                f"历史分析已略去（避免未来函数）{EMPTY_RESULT_SUFFIX}"
             )
         items = kept
         notice = as_of_notice(dropped, start_date, curr_date) if historical else ""
@@ -4682,7 +4686,7 @@ def get_f10_news(
         if historical and not news and not research:
             return (
                 f"[F10新闻] {code}: 分析日 {curr_date} 附近没有可确认发布日期的"
-                "新闻/研报，历史分析已略去（避免未来函数）"
+                f"新闻/研报，历史分析已略去（避免未来函数）{EMPTY_RESULT_SUFFIX}"
             )
         notice = ""
         if historical:
@@ -4726,7 +4730,7 @@ def get_f10_news(
                     f"{r.get('date', '')}"
                 )
         if not news and not research:
-            return f"[F10新闻] {code}: 无数据"
+            return f"[F10新闻] {code}: 无数据{VERIFIED_ZERO_SUFFIX}"
         return "\n".join(lines)
     except Exception as e:
         return f"[F10新闻] 获取异常: {e}"

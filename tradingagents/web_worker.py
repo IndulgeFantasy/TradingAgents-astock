@@ -18,7 +18,6 @@ import traceback
 from pathlib import Path
 
 from tradingagents.analysis_stages import ANALYST_STAGE_IDS
-from tradingagents.config.paths import resolve_paths
 from tradingagents.events import EventEmitter, EventType
 from tradingagents.sessions import SessionStore
 from tradingagents.utils.logging_setup import setup_file_logging
@@ -87,7 +86,7 @@ def main() -> int:
         crash_handle = None
 
     setup_file_logging(
-        resolve_paths().home / "logs",
+        Path(__file__).resolve().parent.parent / "logs",
         "tradingagents_web_worker",
     )
 

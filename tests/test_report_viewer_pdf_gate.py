@@ -348,6 +348,8 @@ def test_render_report_notes_missing_quality_review_for_old_reports(monkeypatch)
     )
 
     assert any("没有质量审核摘要" in caption for caption in fake_st.captions)
+    assert any("建议重新分析" in caption for caption in fake_st.captions)
+    assert any(button["label"] == "重新分析旧报告" for button in fake_st.buttons)
 
 
 def test_render_report_shows_dual_horizon_and_final_decision(monkeypatch):

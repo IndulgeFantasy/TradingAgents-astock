@@ -89,9 +89,16 @@ def _setup_file_logging() -> str:
     """
     level = getattr(logging, os.getenv("AKD_LOG_LEVEL", "INFO").strip().upper(),
                     logging.INFO)
-    log_dir = Path(__file__).resolve().parent / "logs"
+    # Keep all service logs in the repository-level logs/ directory (same as
+    # CLI / Web / web_worker), overridable for deployments outside a checkout.
+    configured = os.getenv("TRADINGAGENTS_PLAYWRIGHT_LOG_DIR", "").strip()
+    log_dir = (
+        Path(configured).expanduser()
+        if configured
+        else Path(__file__).resolve().parent.parent / "logs"
+    )
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / "server.log"
+    log_path = log_dir / "playwright_service.log"
     if not any(
         isinstance(h, RotatingFileHandler)
         and Path(getattr(h, "baseFilename", "")).resolve() == log_path.resolve()

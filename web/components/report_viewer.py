@@ -182,9 +182,10 @@ def _start_reanalysis_button(
     ticker: str,
     trade_date: str,
     key_suffix: str,
+    label: str = "用补齐后的数据重新分析",
 ) -> None:
     if st.button(
-        "用补齐后的数据重新分析",
+        label,
         key=f"reanalyze_after_missing_{ticker}_{trade_date}_{key_suffix}",
         type="primary",
         use_container_width=True,
@@ -596,3 +597,9 @@ def render_report(
             st.markdown(_display_report_text(dqs, ticker, final_state))
     else:
         st.caption("ℹ️ 该报告没有质量审核摘要（旧版本生成时未保存，且找不到对应会话归档）。")
+        st.caption(
+            "这是旧版本生成的报告：建议重新分析一次，获取质量门控、证据引用审计与双周期仓位等新版能力。"
+        )
+        _start_reanalysis_button(
+            ticker, trade_date, "legacy_report", label="重新分析旧报告"
+        )
