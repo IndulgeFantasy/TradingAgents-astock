@@ -93,7 +93,12 @@ def _parse_args(argv=None):
         default=1,
         help="parallel date/ticker runs in separate processes (default 1)",
     )
-    parser.add_argument("--token-budget", type=int, default=450_000, help="tokens per run")
+    parser.add_argument(
+        "--token-budget",
+        type=int,
+        default=700_000,
+        help="tokens per run (structured summary+regime prompts used 470-600k/run in smoke)",
+    )
     parser.add_argument(
         "--llm-timeout",
         type=int,

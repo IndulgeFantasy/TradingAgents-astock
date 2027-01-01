@@ -112,8 +112,7 @@
   TCP 7709 服务器；V4 系列全局默认 `max_tokens=32768`（V4.1 支持 384k 输出；
   非 V4 模型仍用各自 provider/capability 默认，不强行套 32k）；
   默认启用工具结果缓存（`TRADINGAGENTS_TOOL_CACHE_DIR`），只用于 point-in-time 评估。
-- 成本：`--max-runs`（默认 8）、`--token-budget`、`--cost-budget`、
-  `--max-total-cost`（需 `--pricing`）。
+- 成本：`--max-runs`（默认 8）、`--token-budget`（默认 **700000**；新结构化小结/市场状态/校准字段实测 51.7-59.6 万 tokens/run，450000 会让全部 run 标 PARTIAL）、`--cost-budget`、`--max-total-cost`（需 `--pricing`）。
 ⚠️ 实测单 run 564s，其中 9 次 LLM 调用平均 58.7s（合计约 528s）——**当前瓶颈是
 LLM 延迟，不是数据源**。继续提速要减少调用次数/降低 reasoning effort，而不是再优化 K 线。
 ⚠️ 这是 point-in-time 信号评估，不是回测；没有交易成本/滑点/仓位/T+1。

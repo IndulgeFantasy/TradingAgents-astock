@@ -149,6 +149,15 @@ def _config(tmp_path, **overrides):
     return base
 
 
+def test_default_token_budget_covers_structured_prompt_usage(tmp_path):
+    config = EvaluationConfig(eval_id="defaults", output_dir=tmp_path)
+    assert config.token_budget == 700_000
+    graph_config = __import__(
+        "tradingagents.evaluation.runner", fromlist=["_graph_config"]
+    )._graph_config(config, "run-1")
+    assert graph_config["analysis_token_budget"] == 700_000
+
+
 def test_graph_config_raises_the_output_limit(tmp_path):
     from tradingagents.evaluation.runner import _graph_config
 

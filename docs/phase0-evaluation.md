@@ -9,6 +9,20 @@
 > 本文件中的历史数字产生于旧口径，不能与新口径结果直接比较；请用新版
 > `scripts/evaluate_signals.py` 重算。新评估还会输出 Brier/ECE 校准、置信度分层、
 > 预期收益误差、成本敏感性与日期级组合代理。
+>
+> **新口径复评（2026-01-01/02，86 条旧日志，`phase0-next-open-86`）**：0 errors /
+> 0 partial；5/20/60d 相对方向 31.3%/16.4%/25.4%，signal alpha
+> -2.37%/-4.74%/-8.20%，signal raw -1.46%/-3.24%/+0.41%；5d/20d 相对+绝对
+> `negative_edge`，60d 相对 `negative_edge`、绝对 `no_edge_detected`。换开盘入场后
+> 负 edge 结论不变。in-sample 76 / OOS 10（`--oos-start 2026-09-01`）。
+>
+> **新链路 4-run 冒烟（`phase1-next-open-smoke-4-b700`，2026-08-24/09-21 ×
+> 600519/601318，opencodego/deepseek-v4.1-flash）**：4/4 complete，tokens
+> 51.7-59.6 万/run；**`--token-budget 450000` 时 4/4 因 token 预算被标 PARTIAL，
+> 默认已上调为 700000**。4 条记录 `schema_version=2`、`regime/quality_grades/
+> analyst_summaries/confidence_score/prob_up/scenario/expected_return/invalidation`
+> 全部落盘；entry_date 均为下一交易日（08-24→08-25，09-21→09-22）。样本仅 4 条，
+> 统计结果不具备推断意义，只验证链路。
 
 ## 数据
 
@@ -256,7 +270,7 @@ python scripts/evaluate_signals.py --run \
   --dates 2026-01-05,2026-04-01,2026-07-01 \
   --tickers 600519,300750,601318,600036,000858,002594,688981,600900 \
   --analysts market,fundamentals,news \
-  --timeout 1800 --reserve-seconds 240 --token-budget 450000 --tool-rounds 12 \
+  --timeout 1800 --reserve-seconds 240 --token-budget 700000 --tool-rounds 12 \
   --llm-timeout 300 --llm-max-retries 1 --reasoning-effort low --max-tokens 16384 \
   --provider opencodego --quick-model deepseek-v4.1-flash \
   --deep-model deepseek-v4.1-flash --price-source playwright
