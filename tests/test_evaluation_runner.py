@@ -27,7 +27,7 @@ def _bars(start="2025-12-01", count=120, base=100.0, step=1.0):
         for index in range(count)
     ]
     return [
-        {"date": day, "close": base + step * index}
+        {"date": day, "open": base + step * index, "close": base + step * index}
         for index, day in enumerate(days)
     ]
 

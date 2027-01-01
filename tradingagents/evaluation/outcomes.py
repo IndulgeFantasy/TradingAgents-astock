@@ -1,9 +1,14 @@
 """Forward outcomes from one price snapshot, using the benchmark calendar.
 
-The benchmark (CSI 300 by default) defines the sessions.  Entry is the first
-benchmark session on or after the analysis date on which the stock also traded.
-For each horizon, the exit is that many benchmark sessions later; a stock that
-stops trading before then is marked at its last close and flagged truncated.
+The benchmark (CSI 300 by default) defines the sessions.  Price convention
+(since v0.5.32): **next common session open → horizon close**.  Entry is the
+first benchmark session *strictly after* the analysis date on which the stock
+also traded; entry return uses that session's **open** for both stock and
+benchmark.  For each horizon, the exit is that many benchmark sessions later
+at the **close**; a stock that stops trading before then is marked at its last
+close and flagged truncated.  The 20-day momentum baseline is measured at the
+analysis date close (information available before the next-open entry), never
+from a post-entry bar.
 
 No network or LLM calls: callers pass K-line rows.
 """
@@ -78,11 +83,34 @@ def _close(bar: Mapping) -> float:
     return float(bar["close"])
 
 
-def _first_on_or_after(days: Sequence[str], target: str) -> int | None:
+def _open(bar: Mapping) -> float | None:
+    raw = bar.get("open", bar.get("Open"))
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value <= 0:
+        return None
+    return value
+
+
+def _first_strictly_after(days: Sequence[str], target: str) -> int | None:
     for index, day in enumerate(days):
-        if day >= target:
+        if day > target:
             return index
     return None
+
+
+def _last_on_or_before(days: Sequence[str], target: str) -> int | None:
+    found = None
+    for index, day in enumerate(days):
+        if day <= target:
+            found = index
+        else:
+            break
+    return found
 
 
 def _calendar_gap_days(start: str, end: str) -> int:
@@ -102,23 +130,24 @@ def _past_close(
 def _momentum(
     stock_by_date: Mapping[str, dict],
     bench_days: Sequence[str],
-    entry_index: int,
+    analysis_index: int | None,
     lookback: int = 20,
 ) -> float | None:
-    if entry_index <= 0:
+    """20-session momentum known at the analysis date (pre-entry)."""
+    if analysis_index is None or analysis_index <= 0:
         return None
-    entry_day = bench_days[entry_index]
-    entry_bar = stock_by_date.get(entry_day)
-    if entry_bar is None:
+    current = _past_close(stock_by_date, bench_days, analysis_index)
+    if current is None:
         return None
-    past_start = max(0, entry_index - lookback)
+    current_day, current_close = current
+    past_start = max(0, analysis_index - lookback)
     past = _past_close(stock_by_date, bench_days, past_start)
     if past is None:
         return None
     past_day, past_close = past
-    if past_day == entry_day or past_close <= 0:
+    if past_day == current_day or past_close <= 0 or current_close <= 0:
         return None
-    return _close(entry_bar) / past_close - 1.0
+    return current_close / past_close - 1.0
 
 
 def forward_outcomes(
@@ -145,7 +174,8 @@ def forward_outcomes(
         return DecisionOutcome(trade_date, None, None, empty)
 
     bench_days = sorted(bench)
-    start_index = _first_on_or_after(bench_days, trade_date)
+    analysis_index = _last_on_or_before(bench_days, trade_date)
+    start_index = _first_strictly_after(bench_days, trade_date)
     if start_index is None:
         return DecisionOutcome(trade_date, None, None, empty)
 
@@ -167,9 +197,23 @@ def forward_outcomes(
             {horizon: Outcome(horizon, reason=reason) for horizon in horizons},
         )
 
-    momentum = _momentum(stock, bench_days, entry_index, momentum_lookback)
-    entry_price = _close(stock[entry_day])
+    momentum = _momentum(stock, bench_days, analysis_index, momentum_lookback)
+    entry_price = _open(stock[entry_day])
+    bench_entry = _open(bench[entry_day])
     outcomes: dict[int, Outcome] = {}
+    if entry_price is None or bench_entry is None:
+        reason = (
+            "missing entry open price"
+            if entry_price is None
+            else "missing benchmark open price"
+        )
+        for horizon in horizons:
+            outcomes[horizon] = Outcome(
+                horizon,
+                entry_date=entry_day,
+                reason=reason,
+            )
+        return DecisionOutcome(trade_date, entry_day, momentum, outcomes)
 
     for horizon in horizons:
         target_index = entry_index + horizon
@@ -197,9 +241,8 @@ def forward_outcomes(
 
         exit_day = stock_days[-1]
         exit_price = _close(stock[exit_day])
-        bench_entry = _close(bench[entry_day])
         bench_exit = _close(bench[exit_day])
-        if entry_price <= 0 or exit_price <= 0 or bench_entry <= 0 or bench_exit <= 0:
+        if exit_price <= 0 or bench_exit <= 0:
             outcomes[horizon] = Outcome(
                 horizon,
                 entry_date=entry_day,

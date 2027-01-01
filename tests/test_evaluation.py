@@ -16,7 +16,7 @@ def _bars(start: str = "2025-12-01", count: int = 120, base: float = 100.0, step
         for index in range(count)
     ]
     return [
-        {"date": day, "close": base + step * index}
+        {"date": day, "open": base + step * index, "close": base + step * index}
         for index, day in enumerate(days)
     ]
 
@@ -32,17 +32,24 @@ def test_normal_horizons_use_the_benchmark_calendar():
 
     result = forward_outcomes(stock, bench, trade_date, horizons=(5, 20, 60))
 
-    assert result.entry_date == trade_date
+    # Entry is strictly the next session (index 41) at its open; momentum is
+    # still measured at the analysis-date close (index 40 vs index 20).
+    assert result.entry_date == stock[41]["date"]
+    assert result.entry_date != trade_date
     assert result.momentum_20d == pytest.approx(140.0 / 120.0 - 1.0)
     five = result.outcomes[5]
     assert five.days == 5
-    assert five.raw == pytest.approx(145.0 / 140.0 - 1.0)
-    assert five.alpha == pytest.approx(145.0 / 140.0 - 4090.0 / 4080.0)
+    assert five.raw == pytest.approx(146.0 / 141.0 - 1.0)
+    assert five.alpha == pytest.approx(
+        (146.0 / 141.0 - 1.0) - (4092.0 / 4082.0 - 1.0)
+    )
     assert five.truncated is False
     twenty = result.outcomes[20]
     assert twenty.days == 20
-    assert twenty.raw == pytest.approx(160.0 / 140.0 - 1.0)
-    assert twenty.alpha == pytest.approx(160.0 / 140.0 - 4120.0 / 4080.0)
+    assert twenty.raw == pytest.approx(161.0 / 141.0 - 1.0)
+    assert twenty.alpha == pytest.approx(
+        (161.0 / 141.0 - 1.0) - (4122.0 / 4082.0 - 1.0)
+    )
 
 
 def test_insufficient_forward_sessions_is_not_zero():
@@ -62,8 +69,8 @@ def test_stock_stopping_early_trims_the_window():
     stock = _bars(count=120)
     bench = _bars(base=4000.0, count=120)
     trade_date = stock[40]["date"]
-    # No stock closes after entry: the observation is unavailable.
-    stock = _drop(stock, [bar["date"] for bar in stock[41:]])
+    # Entry bar at index 41 exists, but no stock close after entry.
+    stock = stock[:42]
 
     result = forward_outcomes(stock, bench, trade_date, horizons=(5,))
 
@@ -75,16 +82,37 @@ def test_suspension_before_exit_marks_at_the_last_close():
     stock = _bars(count=120)
     bench = _bars(base=4000.0, count=120)
     trade_date = stock[40]["date"]
-    target = stock[45]["date"]
+    target = stock[46]["date"]
     stock = _drop(stock, [target])
 
     result = forward_outcomes(stock, bench, trade_date, horizons=(5,))
 
     outcome = result.outcomes[5]
     assert outcome.truncated is True
-    assert outcome.exit_date == stock[44]["date"]
+    assert outcome.exit_date == stock[45]["date"]
     assert outcome.days == 4
-    assert outcome.raw == pytest.approx(144.0 / 140.0 - 1.0)
+    assert outcome.raw == pytest.approx(145.0 / 141.0 - 1.0)
+
+
+def test_entry_uses_next_session_open_and_missing_open_is_not_filled():
+    stock = _bars(count=120)
+    bench = _bars(base=4000.0, count=120, step=2.0)
+    trade_date = stock[40]["date"]
+    stock[41] = {**stock[41], "open": 90.0, "close": 95.0}
+
+    result = forward_outcomes(stock, bench, trade_date, horizons=(5,))
+    outcome = result.outcomes[5]
+    assert result.entry_date == stock[41]["date"]
+    assert outcome.raw == pytest.approx(146.0 / 90.0 - 1.0)
+    assert outcome.alpha == pytest.approx(
+        (146.0 / 90.0 - 1.0) - (4092.0 / 4082.0 - 1.0)
+    )
+
+    missing = _bars(count=120)
+    missing[41] = {k: v for k, v in missing[41].items() if k != "open"}
+    broken = forward_outcomes(missing, bench, trade_date, horizons=(5,))
+    assert broken.outcomes[5].raw is None
+    assert "missing entry open price" in broken.outcomes[5].reason
 
 
 def test_entry_gap_is_rejected():

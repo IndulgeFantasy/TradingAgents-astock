@@ -739,6 +739,7 @@ class TradingAgentsGraph:
                 horizon=parsed["horizon"],
                 recorded=trade_date,
                 position_ratings=parsed.get("position_ratings"),
+                calibration=parsed.get("calibration"),
             )
 
     def _settle_structured_memory(self) -> None:
@@ -1094,6 +1095,7 @@ class TradingAgentsGraph:
                 horizon=parsed["horizon"],
                 model=str(self.config.get("deep_think_llm") or ""),
                 position_ratings=parsed.get("position_ratings"),
+                calibration=parsed.get("calibration"),
             )
 
         # Close the checkpointer connection before deleting its DB; on Windows

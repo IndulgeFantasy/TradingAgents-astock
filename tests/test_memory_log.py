@@ -534,8 +534,8 @@ class TestDeferredReflection:
     # TradingAgentsGraph._fetch_returns
 
     def test_fetch_returns_valid_ticker(self):
-        stock_prices = [100.0, 102.0, 104.0, 103.0, 105.0, 106.0]
-        bench_prices = [4000.0, 4020.0, 4040.0, 4030.0, 4050.0, 4060.0]
+        stock_prices = [100.0, 102.0, 104.0, 103.0, 105.0, 106.0, 108.0]
+        bench_prices = [4000.0, 4020.0, 4040.0, 4030.0, 4050.0, 4060.0, 4070.0]
         mock_graph = MagicMock(spec=TradingAgentsGraph)
         with patch("tradingagents.agents.utils.playwright_tools._get_client") as mock_get_client:
             fake = MagicMock()
@@ -548,9 +548,11 @@ class TestDeferredReflection:
         assert raw is not None and alpha is not None and days is not None
         assert isinstance(raw, float) and isinstance(alpha, float) and isinstance(days, int)
         assert days == 5
-        # 收益验证: 个股 (106-100)/100=6%, 基准 (4060-4000)/4000=1.5%, alpha=4.5%
-        assert abs(raw - 0.06) < 1e-9
-        assert abs(alpha - 0.045) < 1e-9
+        # 下一交易日开盘入场（open = close - 0.5），持有 5 个基准交易日后收盘退出。
+        expected_raw = 108.0 / 101.5 - 1.0
+        expected_alpha = expected_raw - (4070.0 / 4019.5 - 1.0)
+        assert abs(raw - expected_raw) < 1e-9
+        assert abs(alpha - expected_alpha) < 1e-9
 
     def test_fetch_returns_uses_astock_native_symbol(self):
         """Playwright channel uses the 6-digit A-stock code, not yfinance's .SS suffix."""
@@ -609,11 +611,13 @@ class TestDeferredReflection:
             }
             mock_get_client.return_value = fake
             raw, alpha, days = TradingAgentsGraph._fetch_returns(mock_graph, "688017", "2026-01-05")
-        # 宽容模式: 基准仅 3 条 -> actual_days = min(5, 5, 2) = 2，返回部分持有期而非崩溃
+        # 下一交易日（01-06）开盘入场；基准只到 01-07，故 partial 持有 1 个基准交易日。
         assert raw is not None and alpha is not None
-        assert days == 2
-        assert abs(raw - 0.04) < 1e-9      # (104-100)/100
-        assert abs(alpha - 0.0325) < 1e-9  # 4% - 0.75%
+        assert days == 1
+        expected_raw = 104.0 / 101.5 - 1.0
+        expected_alpha = expected_raw - (4030.0 / 4019.5 - 1.0)
+        assert abs(raw - expected_raw) < 1e-9
+        assert abs(alpha - expected_alpha) < 1e-9
 
     # TradingAgentsGraph._resolve_pending_entries
 

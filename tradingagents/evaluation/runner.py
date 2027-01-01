@@ -11,9 +11,17 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from tradingagents.agents.utils.analyst_summary import parse_analyst_summary
+from tradingagents.agents.utils.decision_fields import parse_calibration_fields
+from tradingagents.agents.utils.decision_guard import parse_quality_grades
+from tradingagents.analysis_stages import ANALYST_STAGES
 from tradingagents.evaluation.metrics import summarize
 from tradingagents.evaluation.outcomes import DEFAULT_HORIZONS, forward_outcomes
 from tradingagents.evaluation.report import render_report
+
+PRICE_CONVENTION = "next_common_open_to_close"
+DECISION_SCHEMA_VERSION = 2
+PROMPT_VERSION = "analyst-summary+regime+calibrated-v1"
 
 DEFAULT_TICKERS = (
     "600519",
@@ -68,6 +76,7 @@ class EvaluationConfig:
     output_language: str = "Chinese"
     logs_dir: Path | None = None
     filter_tickers: bool = True
+    oos_start: str = ""
 
 
 class PriceSource:
@@ -502,7 +511,99 @@ def _view_fields(decision: str) -> dict[str, Any]:
         "views": views,
         "position_horizons": position_horizons,
         "conflict": parse_conflict_flag(decision),
+        **parse_calibration_fields(decision),
     }
+
+
+_REGIME_TREND_ZH = {"上升": "up", "震荡": "range", "下行": "down"}
+_REGIME_RISK_ZH = {"偏多": "risk_on", "中性": "neutral", "偏空": "risk_off"}
+_REGIME_VOL_ZH = {"低": "low", "中": "medium", "高": "high"}
+
+
+def _regime_fields(state: Mapping) -> dict[str, Any]:
+    """Compact market-regime snapshot from state (structured or rendered)."""
+    data = state.get("market_regime_data")
+    if isinstance(data, Mapping) and data:
+        return {
+            "trend": data.get("trend"),
+            "risk_appetite": data.get("risk_appetite"),
+            "volatility": data.get("volatility"),
+            "confidence": data.get("confidence"),
+        }
+    text = str(state.get("market_regime") or "")
+    if not text:
+        return {}
+    result: dict[str, Any] = {}
+    match = re.search(r"-\s*趋势[:：]\s*([^\s（(]+)", text)
+    if match:
+        raw = match.group(1).strip()
+        result["trend"] = _REGIME_TREND_ZH.get(raw, raw or None)
+    match = re.search(r"-\s*风险偏好[:：]\s*([^\s（(]+)", text)
+    if match:
+        raw = match.group(1).strip()
+        result["risk_appetite"] = _REGIME_RISK_ZH.get(raw, raw or None)
+    match = re.search(r"-\s*波动率[:：]\s*([低中高])", text)
+    if match:
+        result["volatility"] = _REGIME_VOL_ZH.get(match.group(1))
+    match = re.search(r"置信度[:：]\s*([低中高])", text)
+    if match:
+        result["confidence"] = {"低": "low", "中": "medium", "高": "high"}.get(
+            match.group(1)
+        )
+    return result
+
+
+def _analyst_summaries_from_state(state: Mapping) -> dict[str, dict]:
+    summaries: dict[str, dict[str, Any]] = {}
+    for stage in ANALYST_STAGES:
+        report_key = str(stage.get("report_key") or "")
+        analyst_id = str(stage.get("id") or "")
+        summary = parse_analyst_summary(state.get(report_key)) if report_key else None
+        if not summary:
+            continue
+        compact = {
+            key: value
+            for key, value in summary.items()
+            if value not in (None, [], "", 0) or key == "confidence"
+        }
+        if compact:
+            summaries[analyst_id] = compact
+    return summaries
+
+
+def _is_new_decision_shape(decision: str) -> bool:
+    return any(
+        marker in str(decision or "")
+        for marker in (
+            "**Confidence Score**",
+            "**Prob Up**",
+            "**Invalidation Conditions**",
+            "**Position Rating (20d)**",
+        )
+    )
+
+
+def _decision_metadata(state: Mapping, config: EvaluationConfig, day: str) -> dict[str, Any]:
+    decision = str(state.get("final_trade_decision") or "")
+    new_shape = _is_new_decision_shape(decision)
+    return {
+        "schema_version": DECISION_SCHEMA_VERSION if new_shape else 1,
+        "prompt_version": PROMPT_VERSION if new_shape else "legacy",
+        "price_convention": PRICE_CONVENTION,
+        "model": f"{config.provider}/{config.quick_model}",
+        "deep_model": f"{config.provider}/{config.deep_model}",
+        "regime": _regime_fields(state),
+        "quality_grades": parse_quality_grades(state.get("data_quality_summary")),
+        "analyst_summaries": _analyst_summaries_from_state(state),
+        "split": _split_for(day, config),
+    }
+
+
+def _split_for(day: str, config: EvaluationConfig) -> str:
+    cutoff = str(config.oos_start or "").strip()[:10]
+    if not cutoff:
+        return "all"
+    return "oos" if str(day)[:10] >= cutoff else "in_sample"
 
 
 def _run_one(
@@ -531,7 +632,96 @@ def _run_one(
         **metrics,
         **_view_fields(decision),
         **_quality_flags(state, config),
+        **_decision_metadata(state, config, day),
     }
+
+
+def _trailing_volatility(
+    bars: Sequence[Mapping], trade_date: str
+) -> float | None:
+    closes = []
+    for bar in bars:
+        if not isinstance(bar, Mapping):
+            continue
+        day = str(bar.get("date") or "")[:10]
+        if not day or day > trade_date:
+            continue
+        try:
+            close = float(bar.get("close"))
+        except (TypeError, ValueError):
+            continue
+        if close > 0:
+            closes.append(close)
+    window = closes[-21:]
+    if len(window) < 11:
+        return None
+    returns = [
+        window[i] / window[i - 1] - 1.0
+        for i in range(1, len(window))
+        if window[i - 1] > 0
+    ]
+    if len(returns) < 10:
+        return None
+    mean = sum(returns) / len(returns)
+    variance = sum((item - mean) ** 2 for item in returns) / (len(returns) - 1)
+    return round((variance ** 0.5) * (252 ** 0.5), 4)
+
+
+def _volatility_bucket(value: float | None) -> str:
+    if value is None:
+        return "unknown"
+    if value < 0.20:
+        return "low"
+    if value < 0.35:
+        return "medium"
+    return "high"
+
+
+def _entry_context(
+    bars: Sequence[Mapping], trade_date: str, entry_date: str | None
+) -> tuple[float | None, bool | None]:
+    if not entry_date:
+        return None, None
+    ordered = [
+        bar
+        for bar in bars
+        if isinstance(bar, Mapping) and str(bar.get("date") or "")[:10]
+    ]
+    ordered.sort(key=lambda bar: str(bar.get("date"))[:10])
+    prev_close = None
+    entry_bar = None
+    for bar in ordered:
+        day = str(bar.get("date"))[:10]
+        if day < entry_date:
+            try:
+                value = float(bar.get("close"))
+                if value > 0:
+                    prev_close = value
+            except (TypeError, ValueError):
+                pass
+        elif day == entry_date:
+            entry_bar = bar
+            break
+    if entry_bar is None:
+        return None, None
+    open_ = entry_bar.get("open", entry_bar.get("Open"))
+    gap = None
+    try:
+        if open_ is not None and prev_close:
+            gap = round((float(open_) / prev_close - 1.0) * 100.0, 3)
+    except (TypeError, ValueError):
+        gap = None
+    locked = None
+    try:
+        high = entry_bar.get("high", entry_bar.get("High"))
+        low = entry_bar.get("low", entry_bar.get("Low"))
+        close = entry_bar.get("close", entry_bar.get("Close"))
+        if high is not None and low is not None and close is not None:
+            high, low, close = float(high), float(low), float(close)
+            locked = max(high, low, close) == min(high, low, close)
+    except (TypeError, ValueError):
+        locked = None
+    return gap, locked
 
 
 def _score_record(
@@ -553,6 +743,34 @@ def _score_record(
         horizon: outcome.as_dict()
         for horizon, outcome in result.outcomes.items()
     }
+    vol = _trailing_volatility(bars, str(record["date"]))
+    record["stock_vol_20d"] = vol
+    record["volatility_bucket"] = _volatility_bucket(vol)
+    gap, locked = _entry_context(bars, str(record["date"]), result.entry_date)
+    record["entry_gap_pct"] = gap
+    record["entry_locked"] = locked
+
+
+def _attach_split_summary(
+    summary: dict[str, Any],
+    complete_records: Sequence[Mapping],
+    config: EvaluationConfig,
+) -> None:
+    cutoff = str(config.oos_start or "").strip()[:10]
+    if not cutoff:
+        return
+    splits = {}
+    for label in ("in_sample", "oos"):
+        subset = [
+            record
+            for record in complete_records
+            if str(record.get("split") or _split_for(str(record.get("date") or ""), config))
+            == label
+        ]
+        if subset:
+            splits[label] = summarize(subset, config.horizons)
+    if splits:
+        summary["splits"] = splits
 
 
 def _budget_reached(
@@ -758,6 +976,8 @@ def run_evaluation(
     summary["n_all_records"] = sum(1 for record in records if not record.get("error"))
     summary["n_partial_records"] = summary["n_all_records"] - len(complete_records)
     summary["n_error_records"] = sum(1 for record in records if record.get("error"))
+    summary["price_convention"] = PRICE_CONVENTION
+    _attach_split_summary(summary, complete_records, config)
     elapsed = time.time() - started
     report = render_report(
         eval_id=config.eval_id,
@@ -838,6 +1058,7 @@ def load_saved_decisions(logs_dir: Path) -> list[dict]:
                 + list(budget.get("limits_hit") or [])
             )
         )
+        new_shape = _is_new_decision_shape(decision)
         record = {
             "date": day[:10],
             "ticker": ticker,
@@ -857,6 +1078,19 @@ def load_saved_decisions(logs_dir: Path) -> list[dict]:
                 if (budget or "budget_limits_hit" in metrics)
                 else None
             ),
+            "schema_version": DECISION_SCHEMA_VERSION if new_shape else 1,
+            "prompt_version": PROMPT_VERSION if new_shape else "legacy",
+            "price_convention": PRICE_CONVENTION,
+            "regime": _regime_fields(
+                {
+                    "market_regime": data.get("market_regime"),
+                    "market_regime_data": data.get("market_regime_data"),
+                }
+            ),
+            "quality_grades": parse_quality_grades(
+                data.get("data_quality_summary")
+            ),
+            "analyst_summaries": _analyst_summaries_from_state(data),
             **_view_fields(decision),
             "source_path": str(path),
         }
@@ -902,16 +1136,19 @@ def evaluate_saved(
     for item in decisions:
         item["rating"] = parse_rating(item["decision"])
         item["eval_id"] = config.eval_id
+        item["split"] = _split_for(item["date"], config)
         _score_record(item, config, bench, stock_bars)
         records.append(item)
 
-    summary = summarize(
-        [record for record in records if not _is_partial(record)],
-        config.horizons,
-    )
+    complete_records = [
+        record for record in records if not _is_partial(record)
+    ]
+    summary = summarize(complete_records, config.horizons)
     summary["complete_only"] = True
     summary["n_all_records"] = len(records)
     summary["n_partial_records"] = sum(1 for record in records if _is_partial(record))
+    summary["price_convention"] = PRICE_CONVENTION
+    _attach_split_summary(summary, complete_records, config)
     dates = sorted({item["date"] for item in decisions})
     report = render_report(
         eval_id=config.eval_id,

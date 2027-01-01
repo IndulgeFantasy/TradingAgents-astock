@@ -1,12 +1,18 @@
 """Post-decision return lookup used by memory reflection.
 
+Price convention (since v0.5.32): **next trading session open → horizon close**.
 The benchmark (``000300``) defines the trading calendar.  Entry is the first
-benchmark session on or after the analysis date on which the stock also traded;
-exit is ``holding_days`` benchmark sessions later.  A stock suspended inside
-the window is marked at its last close at or before the exit, so the stock and
-the benchmark always cover the same calendar window.  If the stock stops
-trading before the window ends, the window is trimmed to its last close and the
-shorter holding period is reported.
+benchmark session *strictly after* the analysis date on which the stock also
+traded (first common session after the analysis date), and both the stock and
+benchmark are priced at that session's **open**.  Exit is ``holding_days``
+benchmark sessions after entry, at the stock's/benchmark's **close**.  This
+avoids using the analysis-day close as a fill price, which would embed a
+look-ahead / execution gap.
+
+A stock suspended inside the window is marked at its last close at or before
+the exit, so the stock and the benchmark always cover the same calendar
+window.  If the stock stops trading before the window ends, the window is
+trimmed to its last close and the shorter holding period is reported.
 
 A gap of more than 15 days between the analysis date and the first common
 session is treated as missing data (too recent, wrong code or a long
@@ -41,15 +47,28 @@ def _bars_by_date(klines) -> dict[str, dict]:
     }
 
 
-def _first_on_or_after(dates: list[str], target: str) -> Optional[int]:
+def _first_strictly_after(dates: list[str], target: str) -> Optional[int]:
     for index, day in enumerate(dates):
-        if day >= target:
+        if day > target:
             return index
     return None
 
 
 def _close(bar: dict) -> float:
     return float(bar["close"])
+
+
+def _open(bar: dict) -> Optional[float]:
+    raw = bar.get("open", bar.get("Open"))
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value <= 0:  # NaN / non-positive
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -78,20 +97,27 @@ class ReturnObservation:
     basis: str = "qfq"
     benchmark: str = _BENCHMARK
     truncated: bool = False
+    entry_kind: str = "next_common_open"
+    exit_kind: str = "close"
 
     def as_dict(self) -> dict:
         return {
             "state": "settled",
             "sessions": self.actual_days,
             "benchmark": self.benchmark,
+            "price_convention": "next_common_open_to_close",
             "entry": {
                 "date": self.entry_date,
-                "close": self.entry_close,
+                "price": self.entry_close,
+                "open": self.entry_close,
+                "price_kind": self.entry_kind,
                 "benchmark": self.benchmark_entry,
             },
             "exit": {
                 "date": self.exit_date,
+                "price": self.exit_close,
                 "close": self.exit_close,
+                "price_kind": self.exit_kind,
                 "benchmark": self.benchmark_exit,
             },
             "raw": self.raw,
@@ -161,8 +187,13 @@ def _fetch_bar_pair(
             for _, row in frame.iterrows():
                 day = str(row.get("Date"))[:10]
                 close = row.get("Close")
-                if day and close is not None:
-                    rows.append({"date": day, "close": float(close)})
+                if not day or close is None:
+                    continue
+                item = {"date": day, "close": float(close)}
+                open_ = row.get("Open")
+                if open_ is not None:
+                    item["open"] = float(open_)
+                rows.append(item)
             return rows
 
         stock_bars = bars(stock_frame)
@@ -225,13 +256,15 @@ def fetch_return_observation(
             return None
 
         # The benchmark's sessions are the calendar both series are read on.
+        # Entry must be strictly after the analysis date (next trading session
+        # open, not the analysis-day close).
         bench_days = sorted(bench_by_date)
-        start_index = _first_on_or_after(bench_days, trade_date)
+        start_index = _first_strictly_after(bench_days, trade_date)
         if start_index is None:
             return None
 
-        # A stock suspended on the analysis date enters when it trades again;
-        # it is not compared against a later benchmark row by itself.
+        # A stock suspended on the next session enters when it first trades
+        # again (first common session after the analysis date).
         entry_index = None
         for index in range(start_index, len(bench_days)):
             if bench_days[index] in stock_by_date:
@@ -276,12 +309,24 @@ def fetch_return_observation(
             )
             return None
 
-        stock_entry = _close(stock_by_date[window[0]])
+        stock_entry = _open(stock_by_date[window[0]])
+        bench_entry = _open(bench_by_date[window[0]])
         stock_exit = _close(stock_by_date[window[-1]])
-        bench_entry = _close(bench_by_date[window[0]])
         bench_exit = _close(bench_by_date[window[-1]])
 
-        if stock_entry <= 0 or stock_exit <= 0 or bench_entry <= 0 or bench_exit <= 0:
+        if (
+            stock_entry is None
+            or bench_entry is None
+            or stock_entry <= 0
+            or bench_entry <= 0
+            or stock_exit <= 0
+            or bench_exit <= 0
+        ):
+            logger.info(
+                "Outcome for %s on %s is not readable: missing entry open price",
+                ticker,
+                trade_date,
+            )
             return None
 
         raw = float((stock_exit - stock_entry) / stock_entry)

@@ -24,6 +24,10 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from tradingagents.agents.utils.decision_fields import (
+    compact_calibration,
+    parse_calibration_fields,
+)
 from tradingagents.agents.utils.rating import (
     RATINGS_5_TIER,
     parse_position_rating,
@@ -90,6 +94,7 @@ def parse_decision_markdown(final_trade_decision: str) -> dict[str, str]:
             for label in ("20d", "60d")
             if (value := parse_position_rating(text, label))
         },
+        "calibration": compact_calibration(parse_calibration_fields(text)),
     }
 
 
@@ -175,6 +180,7 @@ class StructuredMemoryLog:
         model: str = "",
         recorded: str | None = None,
         position_ratings: dict[str, str] | None = None,
+        calibration: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Append one decision; a second call for the same day/ticker is a no-op."""
         if not self.enabled:
@@ -213,6 +219,9 @@ class StructuredMemoryLog:
             record["observation"]["horizons"] = [
                 int(label.removesuffix("d")) for label in horizon_views
             ]
+        calibration_data = compact_calibration(calibration or {})
+        if calibration_data:
+            record["calibration"] = calibration_data
         with _LOCK:
             for item in self._read_unlocked():
                 if item.get("kind") == "decision" and item.get("id") == decision_id:

@@ -147,6 +147,11 @@ def _parse_args(argv=None):
         help="input,output USD per million tokens, e.g. 0.14,0.28",
     )
     parser.add_argument("--horizons", default="5,20,60")
+    parser.add_argument(
+        "--oos-start",
+        default="",
+        help="YYYY-MM-DD; dates on/after this are tagged split=oos (in-sample before)",
+    )
     parser.add_argument("--bars", type=int, default=1_200, help="K-lines fetched per ticker")
     parser.add_argument(
         "--price-source",
@@ -223,6 +228,9 @@ def _pricing(args, models: tuple[str, ...]) -> dict:
 
 def _config(args) -> EvaluationConfig:
     eval_id = args.eval_id or f"eval-{datetime.now():%Y%m%d-%H%M%S}"
+    oos_start = str(getattr(args, "oos_start", "") or "").strip()
+    if oos_start and not _DATE_RE.match(oos_start):
+        raise SystemExit("--oos-start must be YYYY-MM-DD")
     output_dir = (
         Path(args.out).expanduser()
         if args.out
@@ -269,6 +277,7 @@ def _config(args) -> EvaluationConfig:
         resume=args.resume,
         logs_dir=Path(args.logs_dir).expanduser() if args.logs_dir else None,
         filter_tickers=bool(args.tickers or args.tickers_file),
+        oos_start=oos_start,
     )
 
 
@@ -306,6 +315,9 @@ def _plan(config: EvaluationConfig, *, from_logs: bool, args) -> None:
     print(f"  pipeline:     {' + '.join(config.analysts)}")
     print(f"  models:       {config.provider}/{config.quick_model} (deep={config.deep_model})")
     print(f"  price source: {args.price_source}")
+    print("  price convention: next common session open -> horizon close")
+    if config.oos_start:
+        print(f"  OOS start:    {config.oos_start}")
     print(f"  per run:      timeout={config.timeout_seconds}s, "
           f"reserve={config.reserve_seconds or 'auto'}, "
           f"tokens<={config.token_budget:,}, "

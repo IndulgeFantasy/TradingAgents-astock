@@ -620,6 +620,340 @@ def view_summary(
     }
 
 
+def _float_field(record: Mapping, key: str) -> float | None:
+    value = record.get(key)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None
+
+
+def probability_calibration(
+    records: Iterable[Mapping], horizon: int, *, bins: int = 5
+) -> dict:
+    """Brier score and ECE for ``prob_up_{horizon}d`` vs positive raw return."""
+    field = f"prob_up_{horizon}d"
+    pairs: list[tuple[float, float]] = []
+    for record in records:
+        probability = _float_field(record, field)
+        raw = _return(record, horizon, "raw")
+        if probability is None or raw is None:
+            continue
+        pairs.append(
+            (max(0.0, min(1.0, probability)), 1.0 if raw > 0 else 0.0)
+        )
+    if not pairs:
+        return {
+            "n": 0,
+            "brier": None,
+            "ece": None,
+            "base_rate": None,
+            "mean_prob": None,
+            "bins": [],
+        }
+    n = len(pairs)
+    brier = sum((p - y) ** 2 for p, y in pairs) / n
+    ece = 0.0
+    bin_rows = []
+    bin_count = max(1, int(bins))
+    for index in range(bin_count):
+        low = index / bin_count
+        high = (index + 1) / bin_count
+        subset = [
+            (p, y)
+            for p, y in pairs
+            if (low <= p < high)
+            or (index == bin_count - 1 and high >= 1.0 and p == 1.0)
+        ]
+        if not subset:
+            continue
+        mean_p = statistics.fmean(p for p, _ in subset)
+        mean_y = statistics.fmean(y for _, y in subset)
+        ece += len(subset) / n * abs(mean_p - mean_y)
+        bin_rows.append(
+            {
+                "low": round(low, 2),
+                "high": round(high, 2),
+                "n": len(subset),
+                "mean_prob": round(mean_p, 4),
+                "actual_up_rate": round(mean_y, 4),
+            }
+        )
+    return {
+        "n": n,
+        "brier": round(brier, 6),
+        "ece": round(ece, 6),
+        "base_rate": round(sum(y for _, y in pairs) / n, 4),
+        "mean_prob": round(sum(p for p, _ in pairs) / n, 4),
+        "bins": bin_rows,
+    }
+
+
+_CONFIDENCE_BUCKETS = (
+    ("low", 0.0, 0.45),
+    ("medium", 0.45, 0.65),
+    ("high", 0.65, 1.01),
+)
+
+
+def confidence_buckets(
+    records: Iterable[Mapping], horizon: int
+) -> dict:
+    """Direction hit rate / signed alpha grouped by ``confidence_score``."""
+    groups: dict[str, list[tuple[float, float, float]]] = {
+        label: [] for label, _, _ in _CONFIDENCE_BUCKETS
+    }
+    for record in records:
+        score = _float_field(record, "confidence_score")
+        direction = _rating_direction(record)
+        if score is None or direction == 0:
+            continue
+        alpha = _return(record, horizon, "alpha")
+        raw = _return(record, horizon, "raw")
+        if alpha is None or raw is None:
+            continue
+        label = None
+        for name, low, high in _CONFIDENCE_BUCKETS:
+            if low <= score < high:
+                label = name
+                break
+        if label is None:
+            label = "high" if score >= 0.65 else "low"
+        signed_alpha = alpha * direction
+        signed_raw = raw * direction
+        groups[label].append(
+            (signed_alpha, signed_raw, 1.0 if signed_alpha > 0 else 0.0)
+        )
+    result: dict[str, dict] = {}
+    for label in ("low", "medium", "high"):
+        rows = groups[label]
+        if not rows:
+            result[label] = {"n": 0}
+            continue
+        result[label] = {
+            "n": len(rows),
+            "direction_hit_rate": round(
+                statistics.fmean(row[2] for row in rows), 4
+            ),
+            "signed_alpha_mean": round(
+                statistics.fmean(row[0] for row in rows), 6
+            ),
+            "signed_raw_mean": round(
+                statistics.fmean(row[1] for row in rows), 6
+            ),
+        }
+    rates = [
+        result[label]["direction_hit_rate"]
+        for label in ("low", "medium", "high")
+        if result[label].get("n")
+    ]
+    result["monotonic"] = (
+        all(left <= right for left, right in zip(rates, rates[1:]))
+        if len(rates) >= 2
+        else None
+    )
+    return result
+
+
+def expected_return_error(
+    records: Iterable[Mapping], horizon: int
+) -> dict:
+    """Compare ``expected_return_{horizon}d_pct`` with realized raw return."""
+    field = f"expected_return_{horizon}d_pct"
+    errors = []
+    for record in records:
+        expected = _float_field(record, field)
+        raw = _return(record, horizon, "raw")
+        if expected is None or raw is None:
+            continue
+        errors.append(expected - raw * 100.0)
+    if not errors:
+        return {"n": 0, "mean_error_pct": None, "mae_pct": None}
+    return {
+        "n": len(errors),
+        "mean_error_pct": round(statistics.fmean(errors), 4),
+        "mae_pct": round(statistics.fmean(abs(item) for item in errors), 4),
+    }
+
+
+def calibration_summary(
+    records: Iterable[Mapping], horizons: Sequence[int]
+) -> dict:
+    records = list(records)
+    result: dict[str, dict] = {}
+    for horizon in horizons:
+        if int(horizon) not in (20, 60):
+            continue
+        result[str(int(horizon))] = {
+            "prob_up": probability_calibration(records, int(horizon)),
+            "confidence": confidence_buckets(records, int(horizon)),
+            "expected_return": expected_return_error(records, int(horizon)),
+        }
+    return result
+
+
+def cost_sensitivity(
+    records: Iterable[Mapping],
+    horizon: int,
+    *,
+    costs_bps: Sequence[float] = (0, 10, 20, 50),
+    field: str = "alpha",
+) -> dict:
+    """Signed signal return after subtracting round-trip cost (bps)."""
+    records = list(records)
+    result: dict[str, dict] = {}
+    for cost in costs_bps:
+        values, clusters = return_pairs(
+            records, horizon, field=field, signed=True
+        )
+        adjusted = [value - float(cost) / 10_000.0 for value in values]
+        result[str(cost)] = _bootstrap(adjusted, clusters).as_dict()
+    return result
+
+
+def portfolio_proxy(
+    records: Iterable[Mapping], horizon: int, *, cost_bps: float = 0.0
+) -> dict:
+    """Date-level equal-weight signal portfolio proxy (not a backtest).
+
+    Each date's directional signals are equal-weighted; the date-level return
+    is their mean signed alpha (``relative``) or raw return (``absolute``)
+    minus a one-way round-trip cost per observation.  Overlapping horizons are
+    not modeled as a reinvested equity curve; use it as a sensitivity check.
+    """
+    by_date: dict[str, list[tuple[int, float, float]]] = defaultdict(list)
+    for record in records:
+        direction = _rating_direction(record)
+        alpha = _return(record, horizon, "alpha")
+        raw = _return(record, horizon, "raw")
+        if direction == 0 or alpha is None or raw is None:
+            continue
+        by_date[_cluster(record)].append((direction, alpha, raw))
+    if not by_date:
+        return {
+            "n_dates": 0,
+            "n_signals": 0,
+            "cost_bps": float(cost_bps),
+            "relative": None,
+            "absolute": None,
+        }
+    cost = float(cost_bps) / 10_000.0
+    dates = sorted(by_date)
+
+    def _stats(column: int) -> dict:
+        returns = []
+        for day in dates:
+            rows = by_date[day]
+            returns.append(
+                statistics.fmean(row[0] * row[column] for row in rows) - cost
+            )
+        equity = 1.0
+        peak = 1.0
+        max_drawdown = 0.0
+        for value in returns:
+            equity *= 1.0 + value
+            peak = max(peak, equity)
+            max_drawdown = min(max_drawdown, equity / peak - 1.0)
+        return {
+            "cumulative_return": round(equity - 1.0, 6),
+            "max_drawdown": round(max_drawdown, 6),
+            "win_rate_dates": round(
+                sum(1 for value in returns if value > 0) / len(returns), 4
+            ),
+        }
+
+    return {
+        "n_dates": len(dates),
+        "n_signals": sum(len(rows) for rows in by_date.values()),
+        "cost_bps": float(cost_bps),
+        "relative": _stats(1),
+        "absolute": _stats(2),
+    }
+
+
+def slice_summary(
+    records: Iterable[Mapping], horizon: int, key_fn
+) -> dict:
+    groups: dict[str, list[Mapping]] = defaultdict(list)
+    for record in records:
+        try:
+            label = key_fn(record)
+        except Exception:
+            label = None
+        key = str(label) if label not in (None, "") else "unknown"
+        groups[key].append(record)
+    result: dict[str, dict] = {}
+    for label in sorted(groups):
+        subset = groups[label]
+        alpha = alpha_sample(subset, horizon, signed=True)
+        raw = raw_sample(subset, horizon, signed=True)
+        direction = direction_sample(subset, horizon)
+        result[label] = {
+            "n": len(subset),
+            "n_with_outcome": alpha.n,
+            "direction": direction.as_dict(),
+            "alpha": alpha.as_dict(),
+            "raw": raw.as_dict(),
+        }
+    return result
+
+
+def regime_slice(records: Iterable[Mapping], horizon: int) -> dict:
+    def _key(record: Mapping) -> str:
+        regime = record.get("regime")
+        if not isinstance(regime, Mapping):
+            return "unknown"
+        trend = str(regime.get("trend") or "unknown")
+        risk = str(regime.get("risk_appetite") or "unknown")
+        if trend == "unknown" and risk == "unknown":
+            return "unknown"
+        return f"{trend}/{risk}"
+
+    return slice_summary(records, horizon, _key)
+
+
+def analyst_stance_attribution(
+    records: Iterable[Mapping], horizon: int
+) -> dict:
+    """Score each analyst's structured stance against forward alpha."""
+    stance_field = "stance_20d" if int(horizon) <= 20 else "stance_60d"
+    fallback_field = "stance_60d" if stance_field == "stance_20d" else "stance_20d"
+    by_role: dict[str, list[tuple[float, float, str]]] = defaultdict(list)
+    for record in records:
+        alpha = _return(record, horizon, "alpha")
+        if alpha is None:
+            continue
+        summaries = record.get("analyst_summaries")
+        if not isinstance(summaries, Mapping):
+            continue
+        cluster = _cluster(record)
+        for role, summary in summaries.items():
+            if not isinstance(summary, Mapping):
+                continue
+            stance = str(
+                summary.get(stance_field) or summary.get(fallback_field) or ""
+            ).lower()
+            direction = {"bullish": 1, "bearish": -1}.get(stance, 0)
+            if direction == 0:
+                continue
+            by_role[str(role)].append((alpha, direction, cluster))
+    result: dict[str, dict] = {}
+    for role in sorted(by_role):
+        rows = by_role[role]
+        hits = [1.0 if alpha * direction > 0 else 0.0 for alpha, direction, _ in rows]
+        signed = [alpha * direction for alpha, direction, _ in rows]
+        clusters = [cluster for _, _, cluster in rows]
+        result[role] = {
+            "n": len(rows),
+            "direction": _bootstrap(hits, clusters).as_dict(),
+            "alpha": _bootstrap(signed, clusters).as_dict(),
+        }
+    return result
+
+
 def summarize(
     records: Iterable[Mapping],
     horizons: Sequence[int] = (5, 20, 60),
@@ -672,6 +1006,34 @@ def summarize(
         "min_meaningful_sample": MIN_MEANINGFUL_SAMPLE,
         "horizons": per_horizon,
         "views": view_summary(records, horizons),
+        "calibration": calibration_summary(records, horizons),
+        "cost_sensitivity": {
+            str(int(h)): cost_sensitivity(records, int(h)) for h in horizons
+        },
+        "portfolio_proxy": {
+            str(int(h)): {
+                str(cost): portfolio_proxy(records, int(h), cost_bps=float(cost))
+                for cost in (0, 10, 20, 50)
+            }
+            for h in horizons
+        },
+        "slices": {
+            "regime": {
+                str(int(h)): regime_slice(records, int(h)) for h in horizons
+            },
+            "volatility": {
+                str(int(h)): slice_summary(
+                    records,
+                    int(h),
+                    lambda record: record.get("volatility_bucket") or "unknown",
+                )
+                for h in horizons
+            },
+        },
+        "analyst_attribution": {
+            str(int(h)): analyst_stance_attribution(records, int(h))
+            for h in horizons
+        },
     }
 
 
@@ -692,16 +1054,25 @@ __all__ = [
     "alpha_pairs",
     "alpha_sample",
     "alpha_values",
+    "analyst_stance_attribution",
     "baseline_always_long",
     "baseline_momentum",
+    "calibration_summary",
+    "confidence_buckets",
+    "cost_sensitivity",
     "direction_pairs",
     "direction_sample",
     "direction_values",
+    "expected_return_error",
     "raw_sample",
     "format_pct",
     "format_rate",
+    "portfolio_proxy",
+    "probability_calibration",
     "rating_monotonicity",
     "rating_table",
+    "regime_slice",
+    "slice_summary",
     "summarize",
     "verdict",
     "view_summary",

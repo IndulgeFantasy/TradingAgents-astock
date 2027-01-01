@@ -84,6 +84,7 @@ def render_report(
         f"- dates: {len(dates)} ({dates[0] if dates else 'n/a'} .. {dates[-1] if dates else 'n/a'})",
         f"- tickers: {len(tickers)} ({', '.join(tickers)})",
         f"- horizons: {', '.join(str(h) for h in horizons)} benchmark sessions",
+        f"- price convention: {summary.get('price_convention', 'next_common_open_to_close')}",
         f"- records: {len(records)} ({len(errors)} errors, {len(partial_records)} partial)",
         f"- headline statistics: {complete_count} complete runs only",
         f"- wall time: {elapsed_seconds:.1f}s",
@@ -261,6 +262,212 @@ def render_report(
                 ]
             )
 
+    splits = summary.get("splits") or {}
+    if splits:
+        lines.extend(
+            [
+                "## In-sample vs OOS split",
+                "",
+                "| split | n | horizon | direction | alpha | verdict |",
+                "|---|---:|---:|---:|---:|---|",
+            ]
+        )
+        for label in ("in_sample", "oos"):
+            split_summary = splits.get(label) or {}
+            for horizon in horizons:
+                data = (split_summary.get("horizons") or {}).get(horizon) or {}
+                direction = data.get("direction") or {}
+                alpha = data.get("alpha") or {}
+                lines.append(
+                    f"| {label} | {split_summary.get('n_records', 0)} | "
+                    f"{horizon}d | {format_rate(direction.get('mean'))} | "
+                    f"{format_pct(alpha.get('mean'))} | "
+                    f"`{data.get('verdict', 'n/a')}` |"
+                )
+        lines.append("")
+
+    slices = summary.get("slices") or {}
+    if slices:
+        for slice_name in ("regime", "volatility"):
+            slice_tables = slices.get(slice_name) or {}
+            for horizon in horizons:
+                table = slice_tables.get(str(horizon)) or {}
+                if not table:
+                    continue
+                lines.extend(
+                    [
+                        f"## {slice_name.capitalize()} slices ({horizon}d)",
+                        "",
+                        "| slice | n | direction | alpha |",
+                        "|---|---:|---:|---:|",
+                    ]
+                )
+                for label in sorted(table):
+                    data = table[label] or {}
+                    direction = data.get("direction") or {}
+                    alpha = data.get("alpha") or {}
+                    lines.append(
+                        f"| {label} | {data.get('n', 0)} | "
+                        f"{format_rate(direction.get('mean'))} | "
+                        f"{format_pct(alpha.get('mean'))} |"
+                    )
+                lines.append("")
+
+    calibration = summary.get("calibration") or {}
+    if calibration:
+        lines.extend(["## Calibration & confidence", ""])
+        for horizon in sorted(calibration, key=lambda item: int(item)):
+            entry = calibration[horizon] or {}
+            prob = entry.get("prob_up") or {}
+            if prob.get("n"):
+                lines.extend(
+                    [
+                        f"### {horizon}d probability calibration",
+                        "",
+                        "| metric | value | n |",
+                        "|---|---:|---:|",
+                        f"| Brier score | {prob.get('brier')} | {prob.get('n')} |",
+                        f"| ECE | {prob.get('ece')} | {prob.get('n')} |",
+                        f"| mean predicted prob up | {format_rate(prob.get('mean_prob'))} | {prob.get('n')} |",
+                        f"| actual up rate | {format_rate(prob.get('base_rate'))} | {prob.get('n')} |",
+                        "",
+                    ]
+                )
+            confidence = entry.get("confidence") or {}
+            buckets = [
+                label
+                for label in ("low", "medium", "high")
+                if (confidence.get(label) or {}).get("n")
+            ]
+            if buckets:
+                lines.extend(
+                    [
+                        f"### {horizon}d confidence buckets",
+                        "",
+                        "| bucket | n | direction | avg signed alpha |",
+                        "|---|---:|---:|---:|",
+                    ]
+                )
+                for label in ("low", "medium", "high"):
+                    data = confidence.get(label) or {}
+                    if not data.get("n"):
+                        continue
+                    lines.append(
+                        f"| {label} | {data.get('n')} | "
+                        f"{format_rate(data.get('direction_hit_rate'))} | "
+                        f"{format_pct(data.get('signed_alpha_mean'))} |"
+                    )
+                lines.extend(
+                    [
+                        "",
+                        f"Confidence monotonic: {confidence.get('monotonic')}",
+                        "",
+                    ]
+                )
+            expected = entry.get("expected_return") or {}
+            if expected.get("n"):
+                lines.extend(
+                    [
+                        f"### {horizon}d expected return",
+                        "",
+                        "| n | mean error (expected - actual) | MAE |",
+                        "|---:|---:|---:|",
+                        f"| {expected.get('n')} | "
+                        f"{expected.get('mean_error_pct')}% | "
+                        f"{expected.get('mae_pct')}% |",
+                        "",
+                    ]
+                )
+
+    attribution = summary.get("analyst_attribution") or {}
+    for horizon in sorted(attribution, key=lambda item: int(item)):
+        table = attribution[horizon] or {}
+        if not table:
+            continue
+        lines.extend(
+            [
+                f"## Analyst stance attribution ({horizon}d alpha)",
+                "",
+                "| analyst | n | direction | signed alpha | clusters |",
+                "|---|---:|---:|---:|---:|",
+            ]
+        )
+        for role in sorted(table):
+            data = table[role] or {}
+            direction = data.get("direction") or {}
+            alpha = data.get("alpha") or {}
+            lines.append(
+                f"| {role} | {data.get('n', 0)} | "
+                f"{format_rate(direction.get('mean'))} | "
+                f"{format_pct(alpha.get('mean'))} | "
+                f"{alpha.get('n_clusters', 0)} |"
+            )
+        lines.append("")
+
+    cost_tables = summary.get("cost_sensitivity") or {}
+    proxy_tables = summary.get("portfolio_proxy") or {}
+    if cost_tables or proxy_tables:
+        lines.extend(["## Cost sensitivity & portfolio proxy", ""])
+        locked = sum(1 for record in records if record.get("entry_locked") is True)
+        if locked:
+            lines.append(
+                f"- one-price locked entries: {locked} (may be unfillable at limit "
+                "up/down on the entry session; excluded only from tradability note, "
+                "not from headline returns)"
+            )
+            lines.append("")
+        for horizon in sorted(set(cost_tables) | set(proxy_tables), key=lambda item: int(item)):
+            rows = cost_tables.get(horizon) or {}
+            if rows:
+                lines.extend(
+                    [
+                        f"### {horizon}d cost sensitivity (signed alpha)",
+                        "",
+                        "| cost bps | mean alpha | 95% CI | n |",
+                        "|---:|---:|---:|---:|",
+                    ]
+                )
+                for cost in sorted(rows, key=lambda item: float(item)):
+                    sample = rows[cost] or {}
+                    lines.append(
+                        f"| {cost} | {format_pct(sample.get('mean'))} | "
+                        f"[{sample.get('ci_low')}, {sample.get('ci_high')}] | "
+                        f"{sample.get('n', 0)} |"
+                    )
+                lines.append("")
+            proxies = proxy_tables.get(horizon) or {}
+            if proxies:
+                lines.extend(
+                    [
+                        f"### {horizon}d portfolio proxy (non-overlapping date average)",
+                        "",
+                        "| cost bps | relative cum | relative max DD | absolute cum | absolute max DD | dates |",
+                        "|---:|---:|---:|---:|---:|---:|",
+                    ]
+                )
+                for cost in sorted(proxies, key=lambda item: float(item)):
+                    data = proxies[cost] or {}
+                    relative = data.get("relative") or {}
+                    absolute = data.get("absolute") or {}
+                    lines.append(
+                        f"| {cost} | {format_pct(relative.get('cumulative_return'))} | "
+                        f"{format_pct(relative.get('max_drawdown'))} | "
+                        f"{format_pct(absolute.get('cumulative_return'))} | "
+                        f"{format_pct(absolute.get('max_drawdown'))} | "
+                        f"{data.get('n_dates', 0)} |"
+                    )
+                lines.append("")
+        lines.extend(
+            [
+                "- Entry is the first common benchmark session after the analysis date "
+                "at its open; exit is the horizon close. T+1 is satisfied by the "
+                "5/20/60-session holding window; costs are a one-way round-trip "
+                "deduction per observation. The date-level proxy ignores overlapping "
+                "holdings and is a sensitivity check, not a tradable backtest.",
+                "",
+            ]
+        )
+
     lines.extend(["## Position rating (legacy single-rating records)", ""])
     for horizon in horizons:
         data = (summary.get("horizons") or {}).get(horizon) or {}
@@ -415,6 +622,9 @@ def render_report(
         [
             "## How to read this",
             "",
+            "- Returns use the first common benchmark session strictly after the "
+            "analysis date at its **open** and exit at the horizon **close**; the "
+            "analysis-day close is never used as a fill price.",
             "- `Direction accuracy` excludes Hold and counts a hit only when the return "
             "has the sign of the rating.",
             "- `Signal alpha` is signed by the rating and benchmark-relative: a Sell whose "

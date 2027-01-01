@@ -92,21 +92,19 @@
 
 ### 后验反思闭环
 `_fetch_returns()` 走 playwright_service 的 K 线通道（东财页面），以沪深300为交易日历：
-入场=分析日或之后第一个个股也交易的基准交易日，退出=其后 `holding_days` 个基准交易日；
+入场=**分析日之后**第一个个股也交易的基准交易日**开盘价**（下一交易日/首个共同交易日开盘），退出=其后 `holding_days` 个基准交易日**收盘价**（`next_common_open_to_close`，v0.5.32 起）；`evaluation/outcomes.py` 与 `graph/returns.py` 口径一致，旧“分析日收盘入场”结果不可直接对比。
 停牌按窗口内最后收盘标记，窗口按个股最后收盘裁剪；分析日与首个共同交易日相隔超过 15 天
-视为暂无数据、下次运行重试。⚠️ **不要按个股/基准各自 K 线行号偏移**——停牌会让两边
-窗口错位，alpha 不可比。
+视为暂无数据、下次运行重试；缺入场 open 不拿 close 兜底（返回缺失/重试）。
+⚠️ **不要按个股/基准各自 K 线行号偏移**——停牌会让两边窗口错位，alpha 不可比。
 
 ### 信号评估（Phase 0，v0.5.23）
 `tradingagents/evaluation/` + `scripts/evaluate_signals.py`：
 - `--from-logs` 零 LLM 评分已保存的 `full_states_log_*.json`；`--plan` 只打印网格/
   成本；`--run` 跑精简管线（默认 market/fundamentals/news，1 轮辩论、1 轮风控）。
-- 前向收益用沪深300交易日历，支持 5/20/60 sessions；停牌/数据不足标记为 None，
-  **不填 0**；`signal alpha` / `signal raw` 都按评级方向取符号
-  （Sell 的股票跑赢/上涨记为负）。
+- 前向收益用沪深300交易日历，支持 5/20/60 sessions；**入场=分析日之后首个共同交易日开盘，退出=持有 N 个基准交易日收盘**（v0.5.32 起；20d momentum 基线在分析日收盘计算，避免跨入入场日）；停牌/数据不足/缺 open 标记为 None，**不填 0**；`signal alpha` / `signal raw` 都按评级方向取符号（Sell 的股票跑赢/上涨记为负）。
 - 统计：按**日期**做 cluster bootstrap；always-long / 20d momentum 基线；
   同时输出相对（alpha）与绝对（raw）两个 verdict；`negative_edge` 表示对应口径的
-  收益置信区间显著低于 0。
+  收益置信区间显著低于 0。v0.5.32 起新增：Brier/ECE 概率校准（`prob_up_20d/60d`）、置信度分层（`confidence_score`）、预期收益偏差、成本敏感性（0/10/20/50 bps）、日期级组合代理（非回测，含最大回撤/胜率）、regime/波动率切片、分析师结构化 stance 归因；记录带 `schema_version` / `prompt_version` / `price_convention` / `regime` / `quality_grades` / `analyst_summaries`，`--oos-start` 可标记 in-sample/OOS 并分别汇总；`entry_locked`/`entry_gap_pct` 标记一字板/跳空开盘。旧的 Phase 0 数字基于旧收盘入场口径，不能与新口径直接比较。
 - 价格源 `auto` 先 playwright_service，失败回退 Sina HTTP（指数用 `sh` 前缀）；
   playwright 冷启动首次请求可能失败并缓存约 15s，`PlaywrightPriceSource` 会重试一次
   （16s）；`--refresh-prices` 强制刷新。
@@ -326,6 +324,7 @@ lesson    decision/text/resolved/recorded/model
   `StructuredMemoryLog` 结算，避免旧 5d 解析器误结算。
 - 结构化结算按 `horizon_views` 逐个 horizon 拉收益：20d 先到先结算，60d
   到期后结算；`outcome_for()` 优先返回已结算的 60d，其次 20d/legacy。
+- 决策记录新增可选 `calibration` 字段（confidence_score、prob_up_20d/60d、scenario 概率、expected_return 20d/60d_pct、invalidation_conditions），从 PM Markdown 用 `agents/utils/decision_fields.py` 确定性解析；用于后续评估与记忆校准。
 - `performance` 仍读 Markdown；新增 `by_horizon` 分组。旧记录无 horizon →
   `legacy`，不硬拆。
 
