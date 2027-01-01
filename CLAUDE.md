@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.12
-- **当前版本**: 0.5.31（2026-12-15）
+- **当前版本**: 0.5.32（2027-01-01）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -567,13 +567,12 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 回调收集当成完整证据链。
 
 ### 测试
-**干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
-`pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是
-939 passed / 34 skipped / **0 failed**（playwright_service 正常时；服务不可达时相关
-F10 用例自动跳过，为 934 passed / 39 skipped。跳过的其余用例是没装的可选依赖
-claude-agent-sdk / langchain-google-genai）。`test_market_analyst_stability.py` 另有
-4 个依赖 playwright_service 的集成用例：服务不可达时自动跳过，服务可达但超时时会失败，
-与提示词/数据层改动无关。出现其他 failed 就是真回归。**
+**干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑 `pytest tests/` 应当是
+**0 failed**；v0.5.32 实测 `1493 passed / 45 skipped / 60 subtests passed`（该次
+playwright_service 未运行，相关 F10/稳定性集成用例自动跳过；服务在线时其中约 9 个会转为
+通过，跳过数降到 36 左右。跳过的其余用例是没装的可选依赖 claude-agent-sdk /
+langchain-google-genai，以及 fengwo 参数化空集）。服务可达但超时的 F10 集成用例失败与
+提示词/数据层改动无关。出现其他 failed 就是真回归。**
 需要可选依赖的用例用 `requires_sdk` 标记跳过——⚠️ **占位类型绝不要用 `Exception`
 基类**：`ClaudeSDKError` 曾被占位成 `Exception`，进 `_FALLBACK_ERRORS` 后让"订阅凭据
 失效不得降级到计费 provider"这条护栏彻底失效（v0.5.4 修）。

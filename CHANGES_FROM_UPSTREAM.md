@@ -407,3 +407,44 @@ Week 1-7 共 **47 个文件**受影响（含 22 原有修改 + 22 新增 + 3 配
 
 **项目文件：**
 - `README.md`, `examples/run_cases.py`, `pyproject.toml`, `assets/web-ui-welcome.png`
+
+
+---
+
+## 上游同步记录（2026-12-31 ~ 2027-01-01）
+
+### 合并上游 `simonlin1212/TradingAgents-astock` v0.5.25
+
+- 采用**保留祖先关系的语义合并**：merge commit 记录 `v0.5.25`（`dd85c9d`）为父提交，
+  但按模块/A 股架构选择性落地，不整体覆盖本 fork 的 Web/队列、质量门控、Playwright/F10、
+  证据系统、评估脚本与测试体系。
+- **直接落地**：Claude SDK 安全参数（代码保留，当前不启用 Claude）；`analysis_date.py` 分析日
+  clamp（ToolNode / SDK 桥接 / 重试三处）；mootdx 探测关重试 + 跨进程负缓存 + 抽查恢复 +
+  快失败补试一次；缺失补数缓存 output_as_of/rule/market_day；Anthropic 退役型号 max_tokens
+  下限；Alpha Vantage / yfinance 结束日期含当天。
+- **语义统一后落地（未照搬上游代码）**：
+  - 历史估值（C2）：本地原有 playwright/腾讯价格链 + 新浪财报抽为
+    `dataflows/historical_valuation.py` 单一引擎，吸收上游 `by_field` 字段码、优先股/永续债/
+    其他权益工具规则、xdxr 除权保护和标准化缺失文案；`get_fundamentals` / `get_historical_valuation`
+    / 行业估值共用；F10 季频历史兜底按 fail-closed 移除，xdxr 不可用时保留新浪股本兜底并注明。
+  - 新闻空结果护栏（C3）：上游仅 2 工具，本 fork 有 8 个新闻工具且官方源区分“已核实 0 条”与
+    不可用；改为全无可用证据才整篇替换为确定性缺失报告，有证据时保留模型报告并仅追加被调用且
+    无结果来源的 `[数据缺失]` 说明；提示词删除最少事件数要求。
+- **有意未接收**：
+  - `get_insider_transactions` 东财 HTTP 兜底（本地等价能力为 F10/东财调研，本 fork 无该 US 风格工具）；
+  - `memory.get_past_context(as_of)` 的固定 21 天规则（不适用于本地 20d/60d 双 horizon；
+    结构化记忆已按 recorded/resolved 过滤，历史复盘不回退 Markdown）；
+  - 上游 `_fetch_returns` 下一交易日入场/`csi300_closes`（本地 `graph/returns.py` 已有沪深300
+    日历 + qfq + 停牌裁剪）；“分析日收盘入场是否为前视”作为独立方法论待决项保留；
+  - 上游 release commit 内的整体 prompt/docstring 改动（本地提示词在 Markdown 库）。
+
+### 本次合并附带修复
+
+- `run_budget.ensure_partial_marker` 的 `{body}` 未插值 bug（预算部分报告正文此前丢失）。
+- 流式重复 usage 块防护（`NormalizedChatOpenAI` 只保留首个非零 usage）与异常 usage 单次告警。
+- `evidence.audit_report_counts` 引用感知：行内 `[eN]` 优先按被引用证据的条数比对。
+- 零结果文案统一后缀（`VERIFIED_ZERO_SUFFIX` / `EMPTY_RESULT_SUFFIX`），`get_news` /
+  `get_global_news` 区分全部数据源失败与可达空结果（失败返回 `Error fetching ...` 不缓存）。
+- Web 旧报告无质量审核摘要时提示并给出“重新分析旧报告”按钮。
+- `start_all.bat` 增加 Chrome CDP / playwright_service / Web 健康检查；playwright_service、
+  Web、Web worker、CLI 日志统一到项目 `logs/`。

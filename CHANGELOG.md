@@ -6,6 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.32] — 2027-01-01
+
+### 合并上游 v0.5.25（语义合并，保留本地架构）
+
+- 记录上游 `v0.5.25`（`dd85c9d`）祖先关系的 merge commit，有选择地吸收低风险修复；
+  不整体覆盖本地的 Web/队列、质量门控、Playwright/F10、证据与评估体系。
+- **M1**：Claude Agent SDK 安全参数与本地超时护栏保留；新增 `dataflows/analysis_date.py`，
+  分析师节点用 `with_analysis_date` 包裹，ToolNode / SDK 桥接 / 缺失重试三处截断模型传入的
+  晚于分析日的 `curr_date`/`end_date`；本地 `run_memo` 与 `ToolResultCache` 按实际生效参数做键。
+  mootdx 探测关闭内部重试并跨进程持久化负缓存、负缓存命中抽查恢复、快失败补试一次（保留
+  `TRADINGAGENTS_DISABLE_MOOTDX` 与 `_preserve_mootdx_bestip`）；缺失补数缓存增加
+  `output_as_of/output_rule/output_market_day` 规则；Anthropic 退役型号 `max_tokens` 下限 32000；
+  Alpha Vantage / yfinance 结束日期含当天。上游 `memory as_of`、returns 改造、insider HTTP 兜底
+  与历史估值整段代码未照搬。
+- **C2 历史估值单一引擎**：新增 `dataflows/historical_valuation.py`，`get_fundamentals` 历史分支、
+  `get_historical_valuation` 工具与行业估值 snapshot 全部委托同一引擎。未复权收盘 playwright
+  `fqt=0` → 腾讯 bfq；股本优先通达信 `xdxr` 并做送转/配股除权保护，xdxr 不可用时退回新浪财报股本
+  并注明未核对除权日，除权后无新股本记录 fail-closed；财报用新浪 `by_field` 字段码（银行/保险/
+  券商模板通用）并按实际公告/入库时间截断；优先股/永续债/其他权益工具扣除与“不确定”双倍数；
+  缺失统一 `[数据缺失: ...]`、亏损/零利润/负权益写“不适用”。`missing_data` 输出规则版本升至 3、
+  `_TOOL_CACHE_VERSION` 升至 3；同步更新 fundamentals prompt/skill 与 golden。
+- **C3 新闻空结果护栏**：新增 `agents/utils/news_evidence.py`，覆盖全部 8 个新闻工具并同时收集
+  state `ToolMessage`（剥离证据头）与 SDK 工具回调结果；官方巨潮/政策“已核实 0 条”不算缺失，
+  搜索/东财/F10 空结果统一带规范后缀；8 个新闻工具全无可用证据时用确定性缺失报告替换
+  `news_report` 与 AIMessage（常规、搜索 cap、预算 partial 均生效），有证据时保留模型报告并仅对
+  被调用且无结果的来源追加 `[数据缺失: 标签]` 说明；提示词删除“至少 3 个重要事件”要求并明确
+  不得编造；修复 `ensure_partial_marker` 的 `{body}` 未插值导致预算部分报告正文丢失的 bug。
+
+### 历史遗留改进
+
+- **流式重复 usage 防护**：`NormalizedChatOpenAI` 的 `_stream`/`_astream` 对同一流中重复出现的
+  `usage_metadata` 只保留首个非零块，避免某些 OpenAI 兼容网关多 chunk 重复上报 usage 被
+  langchain-core 累加；异常 usage 日志改为按 `(provider, model, input, output)` 去重后单次输出，
+  CLI 与运行指标回调不再对同一响应重复刷屏（计数器仍逐次累计）。
+- **引用感知条数审计**：`evidence.audit_report_counts` 在报告行内带有 `[eN]` 引用时，优先与该
+  被引用证据记录的条数比对，而不是只跟所有工具条数并集比对；未被引用时仍按并集校验。
+- **零结果文案统一**：`data_quality.py` 提供 `VERIFIED_ZERO_SUFFIX` / `EMPTY_RESULT_SUFFIX`；
+  官方公告/政策、搜索、东财股市新闻、F10 新闻、stock/global news 的空结果统一后缀并区分
+  “数据源可达已核实 0 条”与“本轮未返回可用记录”；`get_news`/`get_global_news` 进一步区分全部
+  数据源失败（`Error fetching ...`，不缓存）与可达空结果。
+- **旧报告重新分析提示**：Web 历史报告缺少质量审核摘要时，展示旧版说明并提供“重新分析旧报告”
+  按钮（创建 fresh run）。
+- **启动脚本与日志路径统一**：`start_all.bat` 启动后轮询 Chrome CDP / playwright_service / Web
+  健康检查，失败时提示日志位置；playwright_service、Web、Web worker、CLI 日志统一写入项目
+  `logs/` 目录（`playwright_service.log` / `tradingagents_web.log` /
+  `tradingagents_web_worker.log` / `tradingagents_cli.log`），控制台输出写 `*_console.log`。
+
 ## [0.5.31] — 2026-12-15
 
 ### Web：修复 LLM 配置 selectbox 的 Session State 警告
