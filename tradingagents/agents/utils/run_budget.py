@@ -283,7 +283,7 @@ def ensure_partial_marker(report: str, reason: str) -> str:
     body = text or "（模型未返回报告正文）"
     return (
         f"{marker}，以下结论仅基于已获取的数据，"
-        "未覆盖部分按 [数据缺失: xxx] 标注。\n\n{body}"
+        f"未覆盖部分按 [数据缺失: xxx] 标注。\n\n{body}"
     )
 
 

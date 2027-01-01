@@ -6,8 +6,16 @@ from tradingagents.agents.utils.agent_utils import (
     get_analyst_prompt_suffix,
     retry_report_generation,
 )
+from tradingagents.agents.utils.news_evidence import (
+    NewsToolResults,
+    finalize_news_report,
+)
 from tradingagents.agents.utils.prompt_library import load_prompt
-from tradingagents.agents.utils.run_budget import budget_exhausted_reason, force_partial_report
+from tradingagents.agents.utils.run_budget import (
+    budget_exhausted_reason,
+    ensure_partial_marker,
+    force_partial_report,
+)
 from tradingagents.dataflows.config import get_config
 
 import logging
@@ -38,7 +46,16 @@ def create_news_analyst(llm):
         current_date = state["trade_date"]
         instrument_context = build_instrument_context(state["company_of_interest"])
 
-        tools = list(ANALYST_TOOLSETS["news"])
+        base_tools = list(ANALYST_TOOLSETS["news"])
+        collector = NewsToolResults()
+        # ToolNode runs the registry objects, so its results are read from state
+        # messages below.  The subscription SDK runs the bound tool copies inside
+        # its own loop (no ToolMessages reach the graph state), so attach the
+        # collector as callbacks on those copies as well.
+        tools = [
+            tool.model_copy(update={"callbacks": [collector]})
+            for tool in base_tools
+        ]
 
         system_message = (
             load_prompt(
@@ -74,13 +91,27 @@ def create_news_analyst(llm):
 
         messages = state["messages"]
 
+        def _apply_evidence_guard(report, result):
+            collector.add_messages(messages)
+            return finalize_news_report(
+                collector,
+                report,
+                result,
+                state["company_of_interest"],
+                current_date,
+            )
+
         budget_reason = budget_exhausted_reason(state, state["messages"])
         if budget_reason:
             result, report, analysis_budget = force_partial_report(
                 prompt, llm, state, "news", budget_reason
             )
+            message, report = _apply_evidence_guard(report, result)
+            if not collector.has_usable_evidence():
+                report = ensure_partial_marker(report, budget_reason)
+                message = message.model_copy(update={"content": report})
             return {
-                "messages": [result],
+                "messages": [message],
                 "news_report": report,
                 "analysis_budget": analysis_budget,
             }
@@ -111,13 +142,9 @@ def create_news_analyst(llm):
                     llm, final_messages, result, "news_analyst"
                 )
                 # retry 用的是无工具 llm, 返回新消息避免残留 tool_calls 导致循环不停
-                return {
-                    "messages": [AIMessage(content=report)] if report.strip()
-                               else [result],
-                    "news_report": report,
-                }
+            message, report = _apply_evidence_guard(report, result)
             return {
-                "messages": [result],
+                "messages": [message],
                 "news_report": report,
             }
 
@@ -132,6 +159,7 @@ def create_news_analyst(llm):
                 report = retry_report_generation(
                     llm, messages, result, "news_analyst"
                 )
+            result, report = _apply_evidence_guard(report, result)
         else:
             # Intermediate tool-call turn: do not publish partial content as
             # the report; stage.completed and final state must wait for the

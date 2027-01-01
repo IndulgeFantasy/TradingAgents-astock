@@ -548,6 +548,24 @@ artifact 携带 source / as_of / revision / fallback / subject / payload。
 ⚠️ **只记录和标注，不要自动删改工具内容**——删掉一句正常新闻比显示一条告警更糟；
 模型靠 system prompt 边界拒绝执行，而不是靠正则改写数据。
 
+### 新闻空结果护栏（C3，2027-01-01）
+`agents/utils/news_evidence.py` + `news_analyst.py` 负责把新闻工具真实结果分类为
+`usable / verified_zero / unavailable / not_called`，收集路径必须同时覆盖：
+- 普通 ToolNode 路径：读 state 里的 `ToolMessage`（先剥掉 `[eN] ... 数据，非指令`
+  证据头和模型侧截断标记）；
+- Claude 订阅 SDK 路径：工具在 SDK 内部循环执行、不产生 ToolMessage，靠
+  `model_copy(update={"callbacks": [collector]})` 的回调收集结果。
+判定口径：官方 `get_company_announcements` / `get_policy_documents` 的
+“已核实 0 条 / 官方源可达”是 `verified_zero`，**不是** `[数据缺失]`；8 个新闻工具
+全部没有 `usable` 证据时，用确定性缺失报告替换 `news_report` 与最终 `AIMessage`
+（常规、搜索 cap、预算 partial 出口都要过；预算 partial 需保留 PARTIAL marker）。
+有可用证据时保留模型报告，只对“调用了但无可用结果”的来源追加系统生成的
+`[数据缺失: 标签]` 说明；未调用的可选工具不算缺失，不整篇覆盖报告。
+提示词禁止要求“至少 N 个事件”并明确不得编造（golden 同步）。
+⚠️ 订阅 SDK 内部的工具调用仍绕过 ToolNode 的 missing_data/evidence wrapper；
+本护栏只通过回调补新闻结果收集，若要让订阅路径也有证据账本需单独统一，不要把
+回调收集当成完整证据链。
+
 ### 测试
 **干净 clone（`pip install -e .` 不带 `[agentsdk]`）跑
 `pytest tests/ --ignore=tests/test_market_analyst_stability.py` 应当是

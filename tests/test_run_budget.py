@@ -305,6 +305,13 @@ def test_news_analyst_does_not_force_partial_at_eight_rounds():
         AIMessage(content="", tool_calls=[_tool_call(str(i))])
         for i in range(8)
     ]
+    messages.append(
+        ToolMessage(
+            name="get_news",
+            content="## 600519 News\n### 2026-12-01 公司公告 (source: 测试)",
+            tool_call_id="t1",
+        )
+    )
     state = {
         "trade_date": "2026-12-08",
         "company_of_interest": "600519",
@@ -371,6 +378,16 @@ def test_news_search_cap_forces_report_without_tools():
         )
         for i in range(module._NEWS_TOOL_CAP)
     ]
+    messages.append(
+        ToolMessage(
+            name="get_web_search",
+            content=(
+                "# 网页搜索: 测试 | 共 1 条（工具返回条数）\n"
+                "## 搜索结果\n### [1] 公司发布公告\n链接: https://example.com"
+            ),
+            tool_call_id="s0",
+        )
+    )
     state = {
         "trade_date": "2026-12-08",
         "company_of_interest": "600519",
