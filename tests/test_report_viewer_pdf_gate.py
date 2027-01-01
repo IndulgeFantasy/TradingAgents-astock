@@ -75,6 +75,13 @@ class _FakeStreamlit:
 
 
 def _load_report_viewer(monkeypatch, fake_st: _FakeStreamlit):
+    # Import the real agent/dataflow packages before stubbing langchain_core:
+    # importing ``tradingagents.agents`` pulls in langgraph, which needs the
+    # real ``langchain_core.messages`` (missing when this file runs standalone).
+    importlib.import_module("tradingagents.agents")
+    importlib.import_module("tradingagents.dataflows")
+    importlib.import_module("tradingagents.llm_clients.registry")
+
     streamlit_stub = types.ModuleType("streamlit")
     for name in (
         "button",

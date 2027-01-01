@@ -32,6 +32,14 @@ def test_common_failure_patterns():
     assert any(p.search("playwright_service 不可用") for p in data_quality.FAILURE_PATTERNS)
 
 
+def test_fetch_exception_is_shared_failure_vocabulary():
+    assert "获取异常" in data_quality.FAILURE_MARKERS
+    assert any(
+        p.search("[大盘数据] 获取异常: TimeoutError")
+        for p in data_quality.FAILURE_PATTERNS
+    )
+
+
 def test_error_prefix_does_not_match_news_sentence():
     assert data_quality.ERROR_PREFIX_RE.search(
         "Error in the market: regulators announce a new policy"

@@ -2,6 +2,7 @@
 
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
+from tradingagents.agents.utils.quality_context import quality_context_for_prompt
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -23,6 +24,7 @@ def create_neutral_debator(llm):
         lockup_report = state.get("lockup_report", "")
 
         trader_decision = state["trader_investment_plan"]
+        quality_context = quality_context_for_prompt(state)
 
         prompt = f"""As the Neutral Risk Analyst evaluating an A-share (China mainland) stock, your role is to provide a balanced perspective, weighing both the potential benefits and risks. Factor in A-share market structure, broader trends, and diversification strategies.
 
@@ -50,7 +52,11 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Advocate for a balanced, position-sized approach that captures A-share upside while respecting the market's structural constraints. Output conversationally without special formatting.""" + get_memory_context_block(
+Advocate for a balanced, position-sized approach that captures A-share upside while respecting the market's structural constraints. Output conversationally without special formatting.""" + (
+            "\n\n" + quality_context
+            if quality_context
+            else ""
+        ) + get_memory_context_block(
             state.get("memory_context", "")
         ) + safety_instruction() + output_budget_instruction()
 

@@ -8,6 +8,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_language_instruction,
     get_memory_context_block,
 )
+from tradingagents.agents.utils.quality_context import quality_context_for_prompt
 from tradingagents.agents.utils.report_consistency import (
     format_quality_conflicts,
 )
@@ -36,6 +37,10 @@ def create_research_manager(llm):
         )
         if conflict_notice:
             conflict_notice = "\n\n" + conflict_notice
+        quality_context = quality_context_for_prompt(state)
+        quality_notice = (
+            "\n\n" + quality_context if quality_context else ""
+        )
 
         prompt = f"""As the Research Manager and debate facilitator, your role is to critically evaluate this round of debate and deliver a clear, actionable investment plan for the trader.
 
@@ -65,7 +70,7 @@ Commit to a clear stance whenever the debate's strongest arguments warrant one; 
 ---
 
 **Debate History:**
-{history}{budget_notice}{debate_notice}{conflict_notice}""" + get_memory_context_block(
+{history}{budget_notice}{debate_notice}{conflict_notice}{quality_notice}""" + get_memory_context_block(
             state.get("memory_context", "")
         ) + get_language_instruction()
 

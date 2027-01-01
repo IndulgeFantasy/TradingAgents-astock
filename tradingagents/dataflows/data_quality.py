@@ -14,6 +14,7 @@ import re
 # Substring markers used by quality_gate._hard_check_report.
 FAILURE_MARKERS: tuple[str, ...] = (
     "无法获取",
+    "获取异常",
     "I cannot retrieve",
     "I don't have access",
     "unable to fetch",
@@ -35,6 +36,7 @@ FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bNo OHLCV data\b", re.IGNORECASE),
     re.compile(r"\bAPI error\b", re.IGNORECASE),
     re.compile(r"查询失败"),
+    re.compile(r"获取异常"),
     re.compile(r"获取失败"),
     re.compile(r"获取为空"),
     re.compile(r"工具调用失败"),

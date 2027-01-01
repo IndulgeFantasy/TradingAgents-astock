@@ -20,6 +20,35 @@ def missing_index(tmp_path, monkeypatch):
     return index
 
 
+def test_index_transaction_takes_cross_process_file_lock(missing_index, monkeypatch):
+    from contextlib import contextmanager
+
+    locked: list[Path] = []
+
+    @contextmanager
+    def fake_lock(path):
+        locked.append(Path(path))
+        yield
+
+    monkeypatch.setattr(missing_data, "file_lock", fake_lock)
+    missing_data.reset_missing_tasks_for_run("600519", "2026-12-08")
+    assert locked == [missing_index.with_suffix(".lock")]
+
+
+def test_generic_fetch_exception_records_retryable_task(missing_index):
+    task = missing_data.record_tool_result(
+        ticker="600519",
+        trade_date="2026-12-08",
+        stage="market",
+        tool_name="get_market_context",
+        args={"curr_date": "2026-12-08"},
+        content="[大盘数据] 获取异常: TimeoutError",
+    )
+    assert task is not None
+    assert task["severity"] == "failed"
+    assert task["missing_items"]
+
+
 def test_records_explicit_missing_items(missing_index):
     task = missing_data.record_tool_result(
         ticker="300476",

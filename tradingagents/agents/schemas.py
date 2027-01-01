@@ -83,14 +83,21 @@ class ResearchPlan(BaseModel):
     the rationale captures which side of the bull/bear debate carried the
     argument, and the strategic actions translate that into concrete
     instructions the trader can execute against.
+
+    ``recommendation`` is the single medium-term (about 60 trading days)
+    analytical stance, not the final position rating. The Portfolio Manager
+    owns the separate 20d/60d position ratings plus the absolute and relative
+    views; downstream code must not treat this field as a 20d tactical call.
     """
 
     recommendation: PortfolioRating = Field(
         description=(
-            "The investment recommendation. Exactly one of Buy / Overweight / "
-            "Hold / Underweight / Sell. Reserve Hold for situations where the "
+            "The single medium-term (about 60 trading days) investment "
+            "recommendation. Exactly one of Buy / Overweight / Hold / "
+            "Underweight / Sell. Reserve Hold for situations where the "
             "evidence on both sides is genuinely balanced; otherwise commit to "
-            "the side with the stronger arguments."
+            "the side with the stronger arguments. This is not the 20d/60d "
+            "position decision (the Portfolio Manager owns that)."
         ),
     )
     rationale: str = Field(
@@ -130,11 +137,17 @@ class TraderProposal(BaseModel):
     The trader reads the Research Manager's investment plan and the analyst
     reports, then turns them into a concrete transaction: what action to
     take, the reasoning that justifies it, and the practical levels for
-    entry, stop-loss, and sizing.
+    entry, stop-loss, and sizing. This is an execution proposal for the
+    medium-term plan, not a separate horizon rating; the Portfolio Manager
+    makes the final 20d/60d position decision.
     """
 
     action: TraderAction = Field(
-        description="The transaction direction. Exactly one of Buy / Hold / Sell.",
+        description=(
+            "The transaction direction for the Research Manager's "
+            "medium-term plan. Exactly one of Buy / Hold / Sell. Not a "
+            "20d/60d position rating."
+        ),
     )
     reasoning: str = Field(
         description=(

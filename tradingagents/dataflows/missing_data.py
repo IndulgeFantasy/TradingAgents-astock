@@ -35,6 +35,7 @@ from tradingagents.dataflows.missing_diagnosis import (
 )
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.utils.atomic_io import replace_with_retry, temp_path_for
+from tradingagents.utils.file_lock import file_lock
 from tradingagents.tool_catalog import (
     REGISTERED_TOOL_NAMES as _REGISTERED_TOOL_NAMES,
     TOOL_LABELS,
@@ -66,12 +67,20 @@ STAGE_LABELS = {
 
 
 def _index_transaction(func):
-    """Serialize read-modify-write operations from parallel graph nodes."""
+    """Serialize read-modify-write operations across threads and processes.
+
+    ``_INDEX_LOCK`` protects concurrent nodes within one process (the Web
+    worker); ``file_lock`` protects against a second process (e.g. a retry
+    worker or a CLI run) reading a stale index and overwriting another
+    process's update.
+    """
 
     @wraps(func)
     def _locked(*args, **kwargs):
         with _INDEX_LOCK:
-            return func(*args, **kwargs)
+            lock_path = Path(_MISSING_DATA_TASKS_FILE).with_suffix(".lock")
+            with file_lock(lock_path):
+                return func(*args, **kwargs)
 
     return _locked
 
