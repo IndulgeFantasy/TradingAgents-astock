@@ -453,7 +453,8 @@ WXPUSHER_BATCH_SUMMARY=true
 - 在 WxPusher 控制台创建应用获取 `appToken`，微信扫码关注获取 `UID`，或创建主题使用 `topicId`；
 - `WXPUSHER_PUSH_ON` 支持 `success,error,cancelled`；
 - 未配置 Token/接收目标时自动禁用，推送失败不会影响分析；
-- 测试配置：`tradingagents notify test`，查看脱敏状态：`tradingagents notify status`。
+- 测试配置：`tradingagents notify test`，查看脱敏状态：`tradingagents notify status`；
+- ⚠️ `.env` 已被 gitignore，`appToken` 不会写入日志、会话归档、队列状态或计划；但如果 token 曾在聊天记录、截图或公开日志中暴露，请立即到 WxPusher 控制台重置 `appToken` 并更新本地 `.env`，不要提交该文件。
 
 ---
 
