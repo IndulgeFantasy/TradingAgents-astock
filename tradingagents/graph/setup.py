@@ -16,6 +16,7 @@ from tradingagents.agents.analysts.market_analyst import create_market_analyst
 from tradingagents.agents.analysts.news_analyst import create_news_analyst
 from tradingagents.agents.analysts.policy_analyst import create_policy_analyst
 from tradingagents.agents.analysts.social_media_analyst import create_social_media_analyst
+from tradingagents.agents.market_regime import create_market_regime_node
 from tradingagents.agents.quality_gate import create_quality_gate
 from tradingagents.agents.researchers.bear_researcher import create_bear_researcher
 from tradingagents.agents.researchers.bull_researcher import create_bull_researcher
@@ -168,6 +169,9 @@ class GraphSetup:
             delete_nodes["lockup"] = create_msg_delete()
             tool_nodes["lockup"] = self.tool_nodes["lockup"]
 
+        # Deterministic market regime node runs before the analyst chain.
+        market_regime_node = create_market_regime_node()
+
         # Create quality gate node
         quality_gate_node = create_quality_gate(self.llm_for("quality_gate"))
 
@@ -197,7 +201,8 @@ class GraphSetup:
             )
             workflow.add_node(f"tools_{analyst_type}", tool_nodes[analyst_type])
 
-        # Add quality gate + other nodes
+        # Add market regime + quality gate + other nodes
+        workflow.add_node("Market Regime", market_regime_node)
         workflow.add_node("Quality Gate", quality_gate_node)
         workflow.add_node("Bull Researcher", bull_researcher_node)
         workflow.add_node("Bear Researcher", bear_researcher_node)
@@ -209,9 +214,10 @@ class GraphSetup:
         workflow.add_node("Portfolio Manager", portfolio_manager_node)
 
         # Define edges
-        # Start with the first analyst
+        # Compute the deterministic market regime before the first analyst.
         first_analyst = selected_analysts[0]
-        workflow.add_edge(START, f"{first_analyst.capitalize()} Analyst")
+        workflow.add_edge(START, "Market Regime")
+        workflow.add_edge("Market Regime", f"{first_analyst.capitalize()} Analyst")
 
         # Connect analysts in sequence
         for i, analyst_type in enumerate(selected_analysts):

@@ -41,7 +41,9 @@ def create_market_analyst(llm):
                 },
             )
             + get_analyst_prompt_suffix(
-                "market", state.get("memory_context", "")
+                "market",
+                state.get("memory_context", ""),
+                state.get("market_regime", ""),
             )
         )
 

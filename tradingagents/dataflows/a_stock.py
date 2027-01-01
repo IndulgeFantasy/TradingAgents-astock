@@ -982,6 +982,7 @@ def _sina_kline_fallback(
     *,
     prefix: str | None = None,
     datalen: int = 800,
+    timeout: float = 15,
 ) -> pd.DataFrame:
     """Fetch daily K-line from Sina HTTP API as mootdx fallback.
 
@@ -1000,7 +1001,7 @@ def _sina_kline_fallback(
         "ma": "no",
         "datalen": str(max(50, int(datalen))),
     }
-    r = _requests.get(url, params=params, timeout=15)
+    r = _requests.get(url, params=params, timeout=timeout)
     r.raise_for_status()
     data = _json.loads(r.text)
 
@@ -1039,6 +1040,7 @@ def _tencent_qfq_kline(
     *,
     prefix: str | None = None,
     datalen: int = 800,
+    timeout: float = 20,
 ) -> pd.DataFrame:
     """Fetch forward-adjusted (qfq) daily K-lines from Tencent.
 
@@ -1068,7 +1070,7 @@ def _tencent_qfq_kline(
         response = _requests.get(
             _TENCENT_KLINE_URL,
             params={"param": param},
-            timeout=20,
+            timeout=timeout,
             headers={"User-Agent": "Mozilla/5.0"},
         )
         response.raise_for_status()

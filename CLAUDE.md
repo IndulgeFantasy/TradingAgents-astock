@@ -33,6 +33,7 @@
 - 16 个 API 端点：股本结构/首页综合/股东研究/股本历史/行业对标/大盘概览/主力持仓/增强K线/季频财务/概念归属/支撑压力/问财全数据/EPS预测/资金流/涨停池/筹码分布
 
 ### 技术分析能力
+- **市场状态基线**（v0.5.32+）：`compute/market_regime.py` 纯计算趋势/风险偏好/波动率/流动性/广度/风格；`dataflows/market_regime.py` 按分析日截断取指数日线并复用同日 PIT `market_overview` extras（广度/成交额等），`agents/market_regime.py` 作为图起点 `Market Regime` 节点写入 `state["market_regime"]` 注入 7 个分析师、多空、RM/Trader/风控/PM。缺失字段一律显式 `None` + `[数据缺失]`，不得用当前值补历史；当前日结果保存到 PIT namespace `market_regime`，历史日期只复用同日快照或由指数日K重建。
 - **K线形态识别**（`analysis_tools.py`）：12种形态（十字星/锤子线/吞没/早晨之星/双底/放量突破/箱体震荡等），纯函数零依赖
 - **筹码分布**（`a_stock.py`）：Python CYQ算法（150价格桶+换手率衰减+三角形分布），计算获利比例/平均成本/90%/70%集中度
 - **涨停池连板梯队**（`a_stock.py`）：东财push2ex直连，连板数/封板资金/炸板次数/所属行业

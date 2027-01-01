@@ -33,6 +33,8 @@ class Propagator:
             "analysis_budget": analysis_budget or {},
             "past_context": past_context,
             "memory_context": memory_context,
+            "market_regime": "",
+            "market_regime_data": {},
             "investment_debate_state": InvestDebateState(
                 {
                     "bull_history": "",

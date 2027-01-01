@@ -28,7 +28,9 @@ def create_lockup_watcher(llm):
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
             + get_analyst_prompt_suffix(
-                "lockup", state.get("memory_context", "")
+                "lockup",
+                state.get("memory_context", ""),
+                state.get("market_regime", ""),
             )
         )
 

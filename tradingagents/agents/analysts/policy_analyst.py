@@ -28,7 +28,9 @@ def create_policy_analyst(llm):
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
             + get_analyst_prompt_suffix(
-                "policy", state.get("memory_context", "")
+                "policy",
+                state.get("memory_context", ""),
+                state.get("market_regime", ""),
             )
         )
 

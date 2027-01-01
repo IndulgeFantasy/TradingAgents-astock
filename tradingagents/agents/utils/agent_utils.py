@@ -6,6 +6,7 @@ from tradingagents.utils.prompt_safety import (
     safety_instruction,
 )
 from tradingagents.tool_catalog import ANALYST_TOOL_NAMES
+from tradingagents.agents.utils.market_context import market_regime_prompt_block
 
 
 # Import tools from separate utility files
@@ -118,7 +119,11 @@ def get_memory_context_block(memory_context: str) -> str:
     )
 
 
-def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
+def get_analyst_prompt_suffix(
+    role: str,
+    memory_context: str = "",
+    market_regime: str = "",
+) -> str:
     """Language/evidence instruction, skill overlay, and point-in-time memory."""
     suffix = get_language_instruction()
     if role == "market":
@@ -158,6 +163,8 @@ def get_analyst_prompt_suffix(role: str, memory_context: str = "") -> str:
     skill = load_skill(role)
     if skill:
         suffix += "\n\n## 研究检查清单（可覆盖）\n" + skill
+    if market_regime:
+        suffix += market_regime_prompt_block(market_regime)
     return suffix + get_memory_context_block(memory_context)
 
 

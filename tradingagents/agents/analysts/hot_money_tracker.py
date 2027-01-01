@@ -28,7 +28,9 @@ def create_hot_money_tracker(llm):
                 values={"current_date": current_date, "ticker": state["company_of_interest"]},
             )
             + get_analyst_prompt_suffix(
-                "hot_money", state.get("memory_context", "")
+                "hot_money",
+                state.get("memory_context", ""),
+                state.get("market_regime", ""),
             )
         )
 

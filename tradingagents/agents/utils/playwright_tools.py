@@ -1054,14 +1054,8 @@ def get_stock_position(
         return f"[主力持仓] 获取异常: {e}"
 
 
-_MARKET_INDEX_SPECS = (
-    ("上证指数", "000001", "sh"),
-    ("沪深300", "000300", "sh"),
-    ("深证成指", "399001", "sz"),
-    ("创业板指", "399006", "sz"),
-    ("科创50", "000688", "sh"),
-    ("中证500", "000905", "sh"),
-    ("国证2000", "399303", "sz"),
+from tradingagents.dataflows.market_regime import (
+    MARKET_INDEX_SPECS as _MARKET_INDEX_SPECS,
 )
 
 
@@ -1079,60 +1073,9 @@ def _load_index_kline_for_reconstruction(
     code: str, prefix: str, cutoff: str
 ) -> list[dict]:
     """Fetch index daily bars up to cutoff (Tencent qfq first, Sina fallback)."""
-    from tradingagents.dataflows import a_stock
+    from tradingagents.dataflows.market_regime import load_index_kline_records
 
-    frame = None
-    for loader in (
-        lambda: a_stock._tencent_qfq_kline(
-            code, end_date=cutoff, prefix=prefix, datalen=120
-        ),
-        lambda: a_stock._sina_kline_fallback(
-            code, end_date=cutoff, prefix=prefix, datalen=120
-        ),
-    ):
-        try:
-            candidate = loader()
-        except Exception:
-            continue
-        if candidate is not None and not getattr(candidate, "empty", True):
-            frame = candidate
-            break
-    if frame is None:
-        return []
-    try:
-        raw_rows = frame.to_dict("records")
-    except Exception:
-        return []
-    records: list[dict] = []
-    seen: set[str] = set()
-    for row in raw_rows:
-        try:
-            day = str(row.get("Date", row.get("date", "")))[:10]
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day > cutoff:
-                continue
-            if day in seen:
-                continue
-            close = float(row.get("Close", row.get("close")))
-            open_ = float(row.get("Open", row.get("open", close)))
-            high = float(row.get("High", row.get("high", close)))
-            low = float(row.get("Low", row.get("low", close)))
-            volume_raw = row.get("Volume", row.get("volume", 0)) or 0
-            volume = float(volume_raw)
-        except (TypeError, ValueError):
-            continue
-        seen.add(day)
-        records.append(
-            {
-                "date": day,
-                "open": open_,
-                "high": high,
-                "low": low,
-                "close": close,
-                "volume": volume,
-            }
-        )
-    records.sort(key=lambda item: item["date"])
-    return records
+    return load_index_kline_records(code, prefix, cutoff)
 
 
 def _reconstruct_historical_market_context(curr_date: str) -> str | None:
@@ -1389,12 +1332,16 @@ def get_market_context(curr_date: str) -> str:
                         lines.append(f"  {k}: {v}")
         text = "\n".join(lines)
         try:
+            from tradingagents.dataflows.market_regime import market_overview_extras
             from tradingagents.dataflows.pit_store import save_snapshot
 
             save_snapshot(
                 "market_overview",
                 date.today().isoformat(),
-                {"text": text},
+                {
+                    "text": text,
+                    "extras": market_overview_extras(data, extra),
+                },
                 source="东财行情",
             )
         except Exception:

@@ -54,6 +54,14 @@ class AgentState(MessagesState):
 
     sender: Annotated[str, "Agent that sent this message"]
 
+    # deterministic market regime baseline (as of trade_date)
+    market_regime: Annotated[
+        str, "Deterministic market regime summary injected before analysts"
+    ]
+    market_regime_data: Annotated[
+        dict, "Structured deterministic market regime data"
+    ]
+
     # research step
     market_report: Annotated[str, "Report from the Market Analyst"]
     sentiment_report: Annotated[str, "Report from the Social Media Analyst"]
