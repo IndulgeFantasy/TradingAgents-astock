@@ -44,6 +44,9 @@
 
 ### 质量门禁
 - **Quality Gate 节点**（`quality_gate.py`）：分析师产出后、辩论前的强制关卡。Layer 1 硬检查（空报告/长度/失败标记/数据缺失，A-F评级），Layer 2 LLM 复审（数据时效/缺失项/可信度）
+- **分析师结构化小结**（v0.5.32+）：7 个分析师报告末尾按提示词附加 `<!-- analyst_summary -->` JSON（stance_20d/60d、view、confidence、key_evidence_ids、key_risks、invalidation_conditions），由 `agents/utils/analyst_summary.py` 解析；只对真实证据 ID 审计（未知 ID 降级并在硬检查备注），PM 报告摘要与下游 quality_context 会带一行结构化小结。旧报告/缺块不扣分。
+- **决策 schema 扩展**（v0.5.32+）：`ResearchPlan` 可选 `absolute_rating`/`relative_rating_20d`/`relative_rating_60d`/`thesis`；`TraderProposal` 可选 `horizon_20d_action`/`horizon_60d_action`（legacy `action` 镜像 60d）；`PortfolioDecision` 可选 `confidence_score`、`prob_up_20d/60d`、`scenario_*_prob`、`expected_return_20d/60d_pct`、`invalidation_conditions`。概率字段接受 0-1 或百分数并收敛，`model_validator` 自动检测绝对/相对或 20d/60d 分歧并补 `conflict_note`。
+- **决策质量硬约束**（`agents/utils/decision_guard.py`）：PM 输出后解析质量门控硬检查等级；market/fundamentals/news 关键报告为 D/F 时极端评级降一档、Action Exit/Avoid→Trim、数值置信度≤0.30、定性置信度 low 并写系统说明；C 时保留评级但置信度≤0.50。free-text 回退路径追加同一系统提示。
 - **结构化输出校验**（`schemas.py`）：Pydantic BaseModel + Enum 强制 5 档评级（Buy/Overweight/Hold/Underweight/Sell）
 - **确定性评级解析**（`rating.py`）：零 LLM 调用的启发式解析，集中定义避免漂移
 

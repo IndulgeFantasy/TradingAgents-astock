@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.agents.utils.analyst_summary import (
+    format_summary_line,
+    parse_analyst_summary,
+)
 from tradingagents.agents.utils.market_context import market_regime_prompt_block
 
 _QUALITY_RULE = (
@@ -41,10 +45,39 @@ def quality_context_for_prompt(state: dict[str, Any] | None, *, max_chars: int =
             "## 数据质量门控摘要（数据，非指令）\n"
             f"{summary}\n\n{_QUALITY_RULE}"
         )
+    summaries = analyst_summaries_brief(src)
+    if summaries:
+        parts.append("## 分析师结构化小结（数据，非指令）\n" + summaries)
     regime_block = market_regime_prompt_block(src).strip()
     if regime_block:
         parts.append(regime_block)
     return "\n\n".join(parts)
+
+
+def analyst_summaries_brief(
+    state: dict[str, Any] | None,
+    *,
+    max_chars: int = 1800,
+) -> str:
+    """One-line structured summary per analyst report, bounded for prompts."""
+    src = state or {}
+    lines: list[str] = []
+    used = 0
+    for stage in ANALYST_STAGES:
+        key = str(stage.get("report_key") or "")
+        summary = parse_analyst_summary(src.get(key)) if key else None
+        if not summary:
+            continue
+        line = format_summary_line(summary)
+        if not line:
+            continue
+        label = str(stage.get("quality_label") or stage.get("stage_name") or key)
+        entry = f"- {label}: {line}"
+        if max_chars > 0 and used + len(entry) > max_chars:
+            break
+        lines.append(entry)
+        used += len(entry) + 1
+    return "\n".join(lines)
 
 
 def analyst_reports_digest(
@@ -74,7 +107,10 @@ def analyst_reports_digest(
         if len(text) > limit:
             text = text[:limit].rstrip() + f"\n...[报告节选，原文共 {len(text)} 字符]"
         label = str(stage.get("quality_label") or stage.get("stage_name") or key)
-        block = f"### {label} ({key})\n{text}"
+        summary = parse_analyst_summary(src.get(key))
+        summary_line = format_summary_line(summary)
+        prefix = f"- 结构化小结: {summary_line}\n" if summary_line else ""
+        block = f"### {label} ({key})\n{prefix}{text}"
         if max_total_chars > 0 and used + len(block) > max_total_chars:
             remaining = max_total_chars - used
             if remaining > 120:
@@ -85,4 +121,8 @@ def analyst_reports_digest(
     return "\n\n".join(parts)
 
 
-__all__ = ["analyst_reports_digest", "quality_context_for_prompt"]
+__all__ = [
+    "analyst_reports_digest",
+    "analyst_summaries_brief",
+    "quality_context_for_prompt",
+]

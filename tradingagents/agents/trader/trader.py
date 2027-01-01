@@ -74,6 +74,11 @@ def create_trader(llm):
                     "09:30-11:30 / 13:00-14:57, closing auction 14:57-15:00, after-hours "
                     "fixed-price session 15:05-15:30 (all A-shares since 2026-07-06)\n"
                     "Anchor your reasoning in the analysts' reports and the research plan. "
+                    "Output horizon_20d_action and horizon_60d_action alongside the legacy "
+                    "action (legacy action mirrors the 60d view; the two horizons may differ). "
+                    "Weigh report quality grades and the deterministic market regime: when "
+                    "critical evidence is missing or low-grade, lower confidence and state "
+                    "invalidation conditions instead of asserting a high-conviction trade. "
                     "Be specific about entry price, stop loss, and position sizing. "
                     "（以上参数仅供技术研究参考，不构成投资建议）"
                 ),

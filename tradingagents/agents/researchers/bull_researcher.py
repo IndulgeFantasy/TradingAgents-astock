@@ -3,6 +3,7 @@
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.agents.utils.market_context import market_regime_prompt_block
+from tradingagents.agents.utils.debate_rules import DEBATE_DISCIPLINE
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -30,7 +31,7 @@ A-Share Bull Framework — prioritize these China-specific bullish catalysts:
 - Policy Tailwinds: Government subsidies, industry support policies (e.g. "专精特新", national strategic sectors), favorable regulatory signals from CSRC/State Council
 - Northbound Capital (北向资金): Sustained net inflow from Hong Kong Stock Connect indicates foreign institutional conviction
 - Hot Money Momentum (游资接力): Consecutive limit-ups with volume confirmation, strong theme attribution (reason tags), sector rotation just beginning
-- Valuation Growth Story: Use forward PE, PEG, and PE digestion timeframe (30x anchor for A-stock growth stocks) to argue the current premium is justified by earnings trajectory
+- Valuation Growth Story: Use forward PE, PEG, and PE digestion timeframe (using a sector-appropriate anchor, not a mechanical 30x rule) to argue whether the current premium is justified by the earnings trajectory; premium multiples require confirmed growth and risk appetite, not bull-market assumption
 - Lockup Expiry Cleared: If major lockup periods have passed or insiders are NOT reducing, this removes a key overhang
 
 General bull points:
@@ -54,7 +55,7 @@ Conversation history of the debate: {compact_history(history)}
 ⚠️ If the data quality assessment flags any report as low-confidence (grade C/D/F), reduce your reliance on that report and note the data limitation in your argument.
 
 Deliver a compelling bull argument that integrates A-share market dynamics. Refute the bear's concerns and demonstrate why the bull position holds stronger merit in the Chinese market context.
-""" + market_regime_prompt_block(state) + get_memory_context_block(
+""" + DEBATE_DISCIPLINE + market_regime_prompt_block(state) + get_memory_context_block(
             state.get("memory_context", "")
         ) + safety_instruction() + output_budget_instruction()
 

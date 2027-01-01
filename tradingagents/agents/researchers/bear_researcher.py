@@ -3,6 +3,7 @@
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.agents.utils.market_context import market_regime_prompt_block
+from tradingagents.agents.utils.debate_rules import DEBATE_DISCIPLINE
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -30,7 +31,7 @@ A-Share Bear Framework — prioritize these China-specific risk factors:
 - Policy Headwinds: Sudden regulatory crackdowns (e.g. industry rectification, antitrust), CSRC window guidance (窗口指导), sector-wide trading restrictions, or political risk signals
 - Lockup & Insider Selling: Upcoming lockup expiry dates with large overhang, controlling shareholders in pre-disclosure reduction windows, equity pledge liquidation risk
 - Hot Money Withdrawal (游资撤退): Volume divergence after limit-ups (放量滞涨), declining limit-up board count (连板断裂), sector rotation moving away from this theme
-- Valuation Bubble: PE far above 30x A-stock growth anchor with EPS unable to digest within 3 years, PEG > 2 indicating overpriced growth, retail-driven speculative premium
+- Valuation Bubble: premium multiples (relative to the company's sector/cycle and growth durability) with weak cash conversion, unsustainable growth or speculative retail premium — evaluate the valuation framework instead of mechanically applying a 30x or PEG>2 threshold
 - T+1 Trap: After a sharp rally, buyers today cannot exit until tomorrow — if sentiment reverses overnight or a gap-down opens, losses are locked in
 - Northbound Retreat: Net outflow from Stock Connect signals foreign institutions reducing exposure
 
@@ -55,7 +56,7 @@ Conversation history of the debate: {compact_history(history)}
 ⚠️ If the data quality assessment flags any report as low-confidence (grade C/D/F), reduce your reliance on that report and note the data limitation in your argument.
 
 Deliver a compelling bear argument grounded in A-share market realities. Refute the bull's claims and demonstrate the risks of investing in this stock within the Chinese regulatory and market structure.
-""" + market_regime_prompt_block(state) + get_memory_context_block(
+""" + DEBATE_DISCIPLINE + market_regime_prompt_block(state) + get_memory_context_block(
             state.get("memory_context", "")
         ) + safety_instruction() + output_budget_instruction()
 

@@ -51,17 +51,22 @@ def invoke_structured_or_freetext(
     prompt: Any,
     render: Callable[[T], str],
     agent_name: str,
+    postprocess: Optional[Callable[[T], T]] = None,
 ) -> str:
     """Run the structured call and render to markdown; fall back to free-text on any failure.
 
     ``prompt`` is whatever the underlying LLM accepts (a string for chat
     invocations, a list of message dicts for chat models that take that
     shape). The same value is forwarded to the free-text path so the
-    fallback sees the same input the structured call did.
+    fallback sees the same input the structured call did.  ``postprocess``
+    runs on the structured result before rendering (e.g. deterministic
+    quality constraints).
     """
     if structured_llm is not None:
         try:
             result = structured_llm.invoke(prompt)
+            if postprocess is not None:
+                result = postprocess(result)
             return render(result)
         except Exception as exc:
             logger.warning(

@@ -8,6 +8,16 @@ from tradingagents.utils.prompt_safety import (
 from tradingagents.tool_catalog import ANALYST_TOOL_NAMES
 from tradingagents.agents.utils.market_context import market_regime_prompt_block
 
+_STRUCTURED_SUMMARY_INSTRUCTION = (
+    "\n\n结构化小结要求：在报告正文末尾另起一行写 `<!-- analyst_summary -->`，"
+    "随后给出一个 ```json 代码块，字段为："
+    "stance_20d / stance_60d（bullish|neutral|bearish）、"
+    "view（absolute|relative|mixed）、confidence（0-1 数值）、"
+    "key_evidence_ids（仅列报告正文中真实出现的证据编号，如 \"e12\"，不要带方括号）、"
+    "key_risks（字符串数组）、invalidation_conditions（字符串数组）。"
+    "无法判断的字段写 null，不要编造证据编号或数据，不要改动正文既有结构。"
+)
+
 
 # Import tools from separate utility files
 from tradingagents.agents.utils.core_stock_tools import (
@@ -163,6 +173,7 @@ def get_analyst_prompt_suffix(
     skill = load_skill(role)
     if skill:
         suffix += "\n\n## 研究检查清单（可覆盖）\n" + skill
+    suffix += _STRUCTURED_SUMMARY_INSTRUCTION
     if market_regime:
         suffix += market_regime_prompt_block(market_regime)
     return suffix + get_memory_context_block(memory_context)

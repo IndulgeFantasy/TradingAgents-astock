@@ -15,6 +15,10 @@ from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
     get_language_instruction,
 )
+from tradingagents.agents.utils.decision_guard import (
+    apply_quality_constraints,
+    apply_quality_constraints_to_text,
+)
 from tradingagents.agents.utils.quality_context import (
     analyst_reports_digest,
     quality_context_for_prompt,
@@ -132,6 +136,20 @@ Write 2-4 sentences in each and cite the supporting `[eN]` evidence. Do not put
 all reasoning only in `investment_thesis`; that is the synthesis, not a
 replacement for the two analytical views.
 
+**Calibrated decision fields (fill when estimable):**
+- `confidence_score` in [0, 1]; `prob_up_20d` / `prob_up_60d` (probability of a
+  positive absolute return); `scenario_base_prob` / `scenario_bull_prob` /
+  `scenario_bear_prob` (should be internally consistent and sum to about 1 when
+  all three are given); `expected_return_20d_pct` / `expected_return_60d_pct`
+  (absolute %, not relative).
+- `invalidation_conditions`: concrete observable triggers that would falsify
+  your thesis (price/volume/fundamental/policy).
+Keep probabilities and confidence consistent with your rating and horizon
+views. Weigh evidence strength, report quality grades and unresolved conflicts:
+when critical data is weak or missing, lower confidence rather than asserting
+high conviction; do not let the loudest debate voice decide. Cite `[eN]`
+evidence in the theses and do not invent evidence ids.
+
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
@@ -143,7 +161,7 @@ replacement for the two analytical views.
 
 ---
 
-Be decisive and ground every conclusion in specific evidence from the analysts.{get_language_instruction()}"""
+Be decisive where the evidence warrants it; explicitly state uncertainty where it does not, and ground every conclusion in specific evidence from the analysts.{get_language_instruction()}"""
 
         final_trade_decision = invoke_structured_or_freetext(
             structured_llm,
@@ -151,6 +169,10 @@ Be decisive and ground every conclusion in specific evidence from the analysts.{
             prompt,
             render_pm_decision,
             "Portfolio Manager",
+            postprocess=lambda decision: apply_quality_constraints(decision, state),
+        )
+        final_trade_decision = apply_quality_constraints_to_text(
+            final_trade_decision, state
         )
         if budget_notice:
             final_trade_decision = final_trade_decision.rstrip() + budget_notice

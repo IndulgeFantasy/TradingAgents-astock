@@ -3,6 +3,7 @@
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.agents.utils.quality_context import quality_context_for_prompt
+from tradingagents.agents.utils.debate_rules import DEBATE_DISCIPLINE
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -34,7 +35,7 @@ A-Share Conservative Framework — emphasize these China-specific downside risks
 - Lockup Expiry Overhang: Large lockup expiries (限售解禁) create massive potential sell pressure. Even if insiders haven't started selling, the OPTION to sell depresses sentiment and caps upside.
 - Policy Reversal Risk: A-shares are a policy market (政策市). What the government gives, it can take away overnight — sector support can turn to sector crackdown with a single State Council directive.
 - Hot Money Exit Risk (游资撤退): Hot money moves fast in both directions. Today's limit-up star is tomorrow's limit-down casualty. Retail investors are the last to know when hot money exits.
-- Valuation Discipline: PE > 50x with PEG > 2 is speculative territory regardless of growth narrative. The 30x PE digestion framework should be the anchor — if it takes 5+ years to digest, the position is overvalued.
+- Valuation Discipline: apply a sector-appropriate valuation framework (growth durability, cycle position, cash flow, rates and risk appetite) rather than a mechanical PE/PEG cutoff; a premium multiple deserves scrutiny, not automatic rejection.
 - ST/Delisting Risk: For companies with consecutive losses, ST designation signals regulatory risk warning, restricts which investors may buy (a risk-warning-board permission is required), removes the stock from margin-trading eligibility, and often triggers institutional forced selling. Note it does NOT narrow the daily band: main-board ST/*ST is ±10% since 2026-07-06, and STAR/ChiNext ST/*ST is ±20%. The danger is the delisting path and the shrinking buyer pool, not a tighter price limit.
 
 Here is the trader's decision:
@@ -52,7 +53,7 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Demonstrate why a conservative stance is the safest path, especially given A-share market structure where downside protection mechanisms (stop-loss, same-day exit) are severely limited. Output conversationally without special formatting.""" + (
+Demonstrate why a conservative stance is the safest path, especially given A-share market structure where downside protection mechanisms (stop-loss, same-day exit) are severely limited. Output conversationally without special formatting.""" + DEBATE_DISCIPLINE + (
             "\n\n" + quality_context
             if quality_context
             else ""

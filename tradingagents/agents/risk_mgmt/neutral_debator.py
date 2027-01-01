@@ -3,6 +3,7 @@
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.agents.utils.quality_context import quality_context_for_prompt
+from tradingagents.agents.utils.debate_rules import DEBATE_DISCIPLINE
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -52,7 +53,7 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Advocate for a balanced, position-sized approach that captures A-share upside while respecting the market's structural constraints. Output conversationally without special formatting.""" + (
+Advocate for a balanced, position-sized approach that captures A-share upside while respecting the market's structural constraints. Output conversationally without special formatting.""" + DEBATE_DISCIPLINE + (
             "\n\n" + quality_context
             if quality_context
             else ""

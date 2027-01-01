@@ -19,7 +19,8 @@ so that:
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+import math
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -113,17 +114,58 @@ class ResearchPlan(BaseModel):
             "consistent with the rating."
         ),
     )
+    absolute_rating: Optional[PortfolioRating] = Field(
+        default=None,
+        description=(
+            "Absolute (standalone 3-6 month) view, separate from the relative "
+            "view. Fill when evidence supports a view; null when not judged."
+        ),
+    )
+    relative_rating_20d: Optional[RelativeRating] = Field(
+        default=None,
+        description=(
+            "Relative view vs CSI300 over the next 20 trading sessions: "
+            "Outperform / Neutral / Underperform."
+        ),
+    )
+    relative_rating_60d: Optional[RelativeRating] = Field(
+        default=None,
+        description=(
+            "Relative view vs CSI300 over the next 60 trading sessions: "
+            "Outperform / Neutral / Underperform."
+        ),
+    )
+    thesis: str = Field(
+        default="",
+        description=(
+            "Optional core thesis in 2-4 sentences, with [eN] citations where "
+            "possible. Do not duplicate the full rationale."
+        ),
+    )
 
 
 def render_research_plan(plan: ResearchPlan) -> str:
     """Render a ResearchPlan to markdown for storage and the trader's prompt context."""
-    return "\n".join([
+    lines = [
         f"**Recommendation**: {plan.recommendation.value}",
         "",
         f"**Rationale**: {plan.rationale}",
         "",
         f"**Strategic Actions**: {plan.strategic_actions}",
-    ])
+    ]
+    if plan.absolute_rating is not None:
+        lines.extend(["", f"**Absolute Rating**: {plan.absolute_rating.value}"])
+    if plan.relative_rating_20d is not None:
+        lines.extend(
+            ["", f"**Relative Rating (20d)**: {plan.relative_rating_20d.value}"]
+        )
+    if plan.relative_rating_60d is not None:
+        lines.extend(
+            ["", f"**Relative Rating (60d)**: {plan.relative_rating_60d.value}"]
+        )
+    if str(plan.thesis or "").strip():
+        lines.extend(["", f"**Thesis**: {plan.thesis.strip()}"])
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +209,29 @@ class TraderProposal(BaseModel):
         default=None,
         description="Optional sizing guidance, e.g. '5% of portfolio'.",
     )
+    horizon_20d_action: Optional[TraderAction] = Field(
+        default=None,
+        description=(
+            "Tactical 20-trading-day execution action, separate from the "
+            "medium-term plan. Buy / Hold / Sell."
+        ),
+    )
+    horizon_60d_action: Optional[TraderAction] = Field(
+        default=None,
+        description=(
+            "Medium-term 60-trading-day execution action. When provided, the "
+            "legacy `action` field mirrors it."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _sync_legacy_action(self):
+        if (
+            self.horizon_60d_action is not None
+            and self.action != self.horizon_60d_action
+        ):
+            self.action = self.horizon_60d_action
+        return self
 
 
 def render_trader_proposal(proposal: TraderProposal) -> str:
@@ -181,6 +246,14 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
         "",
         f"**Reasoning**: {proposal.reasoning}",
     ]
+    if proposal.horizon_20d_action is not None:
+        parts.extend(
+            ["", f"**Horizon 20d Action**: {proposal.horizon_20d_action.value}"]
+        )
+    if proposal.horizon_60d_action is not None:
+        parts.extend(
+            ["", f"**Horizon 60d Action**: {proposal.horizon_60d_action.value}"]
+        )
     if proposal.entry_price is not None:
         parts.extend(["", f"**Entry Price**: {proposal.entry_price}"])
     if proposal.stop_loss is not None:
@@ -197,6 +270,62 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
 # ---------------------------------------------------------------------------
 # Portfolio Manager
 # ---------------------------------------------------------------------------
+
+
+def _normalize_probability(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace("%", "")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    # Tolerate models writing 60 instead of 0.60.
+    if 1.0 < number <= 100.0:
+        number = number / 100.0
+    return round(max(0.0, min(1.0, number)), 4)
+
+
+def _normalize_optional_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip().replace("%", "")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return round(number, 2)
+
+
+def _normalize_string_list(value: Any, *, max_items: int = 6, max_len: int = 300) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        text = " ".join(str(item or "").split()).strip()
+        if not text:
+            continue
+        text = text[:max_len]
+        if text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+        if len(out) >= max_items:
+            break
+    return out
 
 
 class PortfolioDecision(BaseModel):
@@ -351,6 +480,48 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+    confidence_score: Optional[float] = Field(
+        default=None,
+        description=(
+            "Overall confidence as a probability-like number in [0, 1] "
+            "(e.g. 0.35 low, 0.55 medium, 0.75 high). Not a rating."
+        ),
+    )
+    prob_up_20d: Optional[float] = Field(
+        default=None,
+        description="Probability the stock's absolute return is positive over 20d, in [0, 1].",
+    )
+    prob_up_60d: Optional[float] = Field(
+        default=None,
+        description="Probability the stock's absolute return is positive over 60d, in [0, 1].",
+    )
+    scenario_base_prob: Optional[float] = Field(
+        default=None,
+        description="Base-case scenario probability in [0, 1].",
+    )
+    scenario_bull_prob: Optional[float] = Field(
+        default=None,
+        description="Bull-case scenario probability in [0, 1].",
+    )
+    scenario_bear_prob: Optional[float] = Field(
+        default=None,
+        description="Bear-case scenario probability in [0, 1].",
+    )
+    expected_return_20d_pct: Optional[float] = Field(
+        default=None,
+        description="Expected absolute return over 20d in percent (e.g. -3.5 for -3.5%).",
+    )
+    expected_return_60d_pct: Optional[float] = Field(
+        default=None,
+        description="Expected absolute return over 60d in percent (e.g. +8.0 for +8.0%).",
+    )
+    invalidation_conditions: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Concrete observable conditions that would invalidate the thesis "
+            "(price/volume/fundamental/policy triggers). Up to 6 short items."
+        ),
+    )
 
     @field_validator("absolute_thesis", "relative_thesis")
     @classmethod
@@ -359,6 +530,33 @@ class PortfolioDecision(BaseModel):
         if not text:
             raise ValueError("absolute_thesis/relative_thesis must not be empty")
         return text
+
+    @field_validator(
+        "confidence_score",
+        "prob_up_20d",
+        "prob_up_60d",
+        "scenario_base_prob",
+        "scenario_bull_prob",
+        "scenario_bear_prob",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_probability(cls, value: Any) -> Optional[float]:
+        return _normalize_probability(value)
+
+    @field_validator(
+        "expected_return_20d_pct",
+        "expected_return_60d_pct",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_expected_return(cls, value: Any) -> Optional[float]:
+        return _normalize_optional_float(value)
+
+    @field_validator("invalidation_conditions", mode="before")
+    @classmethod
+    def _coerce_invalidation_conditions(cls, value: Any) -> list[str]:
+        return _normalize_string_list(value)
 
     @model_validator(mode="after")
     def _sync_legacy_horizon_fields(self):
@@ -379,6 +577,35 @@ class PortfolioDecision(BaseModel):
 
         if self.position_size_60d is None:
             self.position_size_60d = self.position_size
+
+        # Deterministic conflict flag: opposite absolute/relative signs or
+        # differing 20d/60d position ratings must be surfaced, never hidden.
+        abs_sign = (
+            1
+            if self.absolute_rating.value in ("Buy", "Overweight")
+            else -1
+            if self.absolute_rating.value in ("Underweight", "Sell")
+            else 0
+        )
+        rel_sign = (
+            1
+            if self.relative_rating_60d.value == "Outperform"
+            else -1
+            if self.relative_rating_60d.value == "Underperform"
+            else 0
+        )
+        horizons_differ = (
+            self.position_rating_20d is not None
+            and self.position_rating_60d is not None
+            and self.position_rating_20d != self.position_rating_60d
+        )
+        if not self.conflict and (abs_sign * rel_sign < 0 or horizons_differ):
+            self.conflict = True
+        if self.conflict and not str(self.conflict_note or "").strip():
+            self.conflict_note = (
+                "（系统检测）绝对/相对观点或 20d/60d 周期观点存在分歧，"
+                "模型未提供冲突说明。"
+            )
         return self
 
 
@@ -465,4 +692,49 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:
         parts.extend(["", f"**Time Horizon**: {decision.time_horizon}"])
+    if decision.confidence_score is not None:
+        parts.extend(
+            ["", f"**Confidence Score**: {decision.confidence_score:.2f}"]
+        )
+    if decision.prob_up_20d is not None or decision.prob_up_60d is not None:
+        prob_parts = []
+        if decision.prob_up_20d is not None:
+            prob_parts.append(f"20d={decision.prob_up_20d * 100:.0f}%")
+        if decision.prob_up_60d is not None:
+            prob_parts.append(f"60d={decision.prob_up_60d * 100:.0f}%")
+        parts.extend(
+            ["", f"**Prob Up**: {', '.join(prob_parts)}"]
+        )
+    scenario_parts = []
+    for label, value in (
+        ("base", decision.scenario_base_prob),
+        ("bull", decision.scenario_bull_prob),
+        ("bear", decision.scenario_bear_prob),
+    ):
+        if value is not None:
+            scenario_parts.append(f"{label}={value * 100:.0f}%")
+    if scenario_parts:
+        parts.extend(
+            ["", f"**Scenario Probabilities**: {', '.join(scenario_parts)}"]
+        )
+    if (
+        decision.expected_return_20d_pct is not None
+        or decision.expected_return_60d_pct is not None
+    ):
+        ret_parts = []
+        if decision.expected_return_20d_pct is not None:
+            ret_parts.append(f"20d={decision.expected_return_20d_pct:+.2f}%")
+        if decision.expected_return_60d_pct is not None:
+            ret_parts.append(f"60d={decision.expected_return_60d_pct:+.2f}%")
+        parts.extend(
+            ["", f"**Expected Return**: {', '.join(ret_parts)}"]
+        )
+    if decision.invalidation_conditions:
+        parts.extend(
+            [
+                "",
+                "**Invalidation Conditions**: "
+                + "；".join(decision.invalidation_conditions),
+            ]
+        )
     return "\n".join(parts)

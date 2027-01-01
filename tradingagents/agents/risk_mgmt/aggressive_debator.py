@@ -3,6 +3,7 @@
 from tradingagents.agents.utils.context import compact_history
 from tradingagents.agents.utils.agent_utils import get_memory_context_block
 from tradingagents.agents.utils.quality_context import quality_context_for_prompt
+from tradingagents.agents.utils.debate_rules import DEBATE_DISCIPLINE
 from tradingagents.utils.prompt_safety import (
     output_budget_instruction,
     safety_instruction,
@@ -33,7 +34,7 @@ A-Share Aggressive Framework — leverage these China-specific upside arguments:
 - Policy-Driven Sectors: When Beijing backs a sector (e.g. AI, chips, new energy), the policy put is real — government support creates a floor that doesn't exist in Western markets
 - Hot Money Conviction: When top hot money seats (游资席位) pile in with strong reason tags, the short-term upside can be explosive; missing these moves is also a risk
 - Northbound Validation: If foreign institutions via Stock Connect are net buying alongside domestic momentum, this dual confirmation is a strong signal
-- PE Expansion Phase: In A-share bull cycles, PEs routinely expand to 50-100x for thematic leaders; applying US-market valuation discipline too early means missing the main move
+- Valuation Regime Awareness: premium multiples can persist in A-share bull cycles when earnings growth, sector leadership and risk appetite are confirmed by evidence; do not assume multiple expansion or invoke 50-100x PE as a justification without evidence
 - Retail Sentiment Tailwind: A-shares are 80% retail; when sentiment turns positive, the herd effect amplifies gains far beyond what fundamentals alone would suggest
 
 Here is the trader's decision:
@@ -51,7 +52,7 @@ Hot Money / Capital Flow Report: {hot_money_report}
 Lockup Expiry / Insider Reduction Report: {lockup_report}
 Conversation history: {compact_history(history)} If no responses yet, present your own argument.
 
-Engage actively, debate persuasively, and assert why aggressive positioning is optimal for this A-share opportunity. Output conversationally without special formatting.""" + (
+Engage actively, debate persuasively, and assert why aggressive positioning is optimal for this A-share opportunity. Output conversationally without special formatting.""" + DEBATE_DISCIPLINE + (
             "\n\n" + quality_context
             if quality_context
             else ""

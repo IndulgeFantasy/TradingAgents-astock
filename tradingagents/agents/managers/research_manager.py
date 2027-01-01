@@ -67,6 +67,13 @@ Note: This is an A-share (China mainland) stock. Factor in regulatory policy imp
 
 Commit to a clear stance whenever the debate's strongest arguments warrant one; reserve Hold for situations where the evidence on both sides is genuinely balanced.
 
+**Structured dual-view fields (fill when evidence allows):**
+- `absolute_rating`: standalone 3-6 month absolute view (valuation, fundamentals, cash flow, risk).
+- `relative_rating_20d` / `relative_rating_60d`: relative to CSI300 over 20/60 trading days.
+- `recommendation` remains the legacy single medium-term stance; do not let it hide disagreement between the absolute and relative views.
+- `thesis`: 2-4 sentence core thesis with `[eN]` evidence citations where available.
+Weigh evidence strength, report quality grades and the deterministic market regime baseline at least as heavily as debate rhetoric. State the strongest counter-argument and explicit invalidation conditions; if key evidence is missing or graded C/D/F, lower confidence rather than asserting certainty.
+
 ---
 
 **Debate History:**

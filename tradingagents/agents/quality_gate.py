@@ -3,6 +3,10 @@ import re
 from typing import Annotated
 
 from tradingagents.analysis_stages import ANALYST_STAGES
+from tradingagents.agents.utils.analyst_summary import (
+    audit_summary_evidence,
+    parse_analyst_summary,
+)
 from tradingagents.agents.utils.report_consistency import (
     detect_quality_conflicts,
     format_quality_conflicts,
@@ -296,6 +300,11 @@ def create_quality_gate(llm):
             for analyst_type, field in REPORT_FIELDS.items()
         }
 
+        summary_audits = {
+            analyst_type: parse_analyst_summary(reports[field])
+            for analyst_type, field in REPORT_FIELDS.items()
+        }
+
         hard_results = {}
         for analyst_type, field in REPORT_FIELDS.items():
             grade, detail = _hard_check_report(analyst_type, reports[field])
@@ -308,6 +317,15 @@ def create_quality_gate(llm):
             ):
                 grade = "B"
                 detail = f"{detail}；数字未引用证据"
+            summary = summary_audits.get(analyst_type)
+            unknown_summary_ids = audit_summary_evidence(summary, known_ids)
+            if unknown_summary_ids:
+                if grade in ("A", "B"):
+                    grade = "B"
+                detail = (
+                    f"{detail}；结构化小结引用未知证据: "
+                    + ", ".join(unknown_summary_ids[:5])
+                )
             mismatches = count_audits.get(analyst_type) or []
             if mismatches:
                 if grade in ("A", "B"):
@@ -332,10 +350,17 @@ def create_quality_gate(llm):
 
         citations = citation_summary(ticker, trade_date, reports, run_id)
         levels = source_level_summary(evidence_records)
+        parsed_summary_count = sum(1 for value in summary_audits.values() if value)
         citation_lines = [
             f"- 证据记录: {citations['evidence_count']} 条",
             f"- 报告引用: {citations['cited_count']} 个 id"
             + (f"（{', '.join(citations['cited_ids'])}）" if citations["cited_ids"] else ""),
+            (
+                f"- 结构化小结: {parsed_summary_count}/{len(REPORT_FIELDS)} "
+                "份报告解析成功"
+                if parsed_summary_count
+                else "- 结构化小结: 0 份报告包含可解析小结（不扣分，兼容旧报告/自由文本）"
+            ),
             (
                 "- 来源口径: 官方一手已验证 "
                 f"{levels['primary_verified']} 条；官方一手空结果 "
