@@ -267,6 +267,36 @@ class TestMarketRegimeDataflow:
         }
         assert market_overview_extras({}, {"融资余额": "缺失"}) == {}
 
+    def test_sina_fallback_requests_enough_history_and_filters_cutoff(self, monkeypatch):
+        import pandas as pd
+
+        from tradingagents.dataflows import a_stock, market_regime as mr
+
+        calls = []
+
+        def fail_tencent(*args, **kwargs):
+            raise RuntimeError("tencent 501")
+
+        def fake_sina(code, **kwargs):
+            calls.append(kwargs)
+            return pd.DataFrame(
+                {
+                    "Date": pd.to_datetime(["2025-12-12", "2025-12-15", "2026-01-05"]),
+                    "Open": [100.0, 101.0, 102.0],
+                    "High": [101.0, 102.0, 103.0],
+                    "Low": [99.0, 100.0, 101.0],
+                    "Close": [100.5, 101.5, 102.5],
+                    "Volume": [1.0, 2.0, 3.0],
+                }
+            )
+
+        monkeypatch.setattr(a_stock, "_tencent_qfq_kline", fail_tencent)
+        monkeypatch.setattr(a_stock, "_sina_kline_fallback", fake_sina)
+        rows = mr.load_index_kline_records("000300", "sh", "2025-12-15")
+        assert [row["date"] for row in rows] == ["2025-12-12", "2025-12-15"]
+        assert calls and calls[0]["datalen"] >= 800
+        assert calls[0]["end_date"] == "2025-12-15"
+
     def test_load_index_series_collects_all_indices(self, monkeypatch):
         from tradingagents.dataflows import market_regime as mr
 

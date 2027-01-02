@@ -114,8 +114,8 @@ def _parse_args(argv=None):
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=16_384,
-        help="per-response output limit; 16k is enough for a capped 3k-char report",
+        default=32_768,
+        help="per-response output limit; 32k matches V4 default and avoids structured-output truncation",
     )
     parser.add_argument(
         "--reasoning-effort",

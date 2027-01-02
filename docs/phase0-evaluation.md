@@ -23,6 +23,21 @@
 > analyst_summaries/confidence_score/prob_up/scenario/expected_return/invalidation`
 > 全部落盘；entry_date 均为下一交易日（08-24→08-25，09-21→09-22）。样本仅 4 条，
 > 统计结果不具备推断意义，只验证链路。
+>
+> **预注册 8-run 样本外评估（`phase1-oos-8-20270102`，2027-01-02）**：
+> 固定网格 `2025-12-15`（in-sample）/ `2026-04-20`（OOS，`--oos-start 2026-01-01`）
+> × `600519/300750/601318/600036`，`workers=4`，8/8 complete、0 error、0 partial，
+> tokens 40.7-65.9 万/run。剔除 2 条 Hold 后方向样本 n=6：5/20/60d 方向
+> **50.0%/33.3%/50.0%**，signal alpha **+0.11%/-2.62%/-1.66%**，signal raw
+> +0.34%/-2.56%/-2.36%；20d/60d 在 in-sample 与 OOS 两半均为负 alpha；成本 20/50bps
+> 后 20d alpha -2.82%/-3.12%。Calibration n=7（1 条 2025-12-15 300750 因 PM
+> structured-output 被 max_tokens=16384 截断回退自由文本，schema_version=1 缺校准字段）：
+> 20d Brier 0.208 / ECE 0.306，60d Brier 0.285 / ECE 0.359；预测上涨概率 45%~50% vs
+> 实际 14% 上涨率（样本极小）。confidence 全部落在 medium（C 级质量约束上限 0.50），
+> 无法检验单调性。**结论：无稳定 edge 证据、校准偏差明显、样本远不足下结论；
+> 不据此扩大规则/prompt 改动。** 期间发现并修复：eval 默认 `max_tokens` 16k→32k；
+> 指数历史回退 Sina 只取 120 根导致 2026-04-20 regime 缺失 → 改为 800 根并验证
+> 仍为 `range/neutral/medium`。
 
 ## 数据
 
@@ -271,7 +286,7 @@ python scripts/evaluate_signals.py --run \
   --tickers 600519,300750,601318,600036,000858,002594,688981,600900 \
   --analysts market,fundamentals,news \
   --timeout 1800 --reserve-seconds 240 --token-budget 700000 --tool-rounds 12 \
-  --llm-timeout 300 --llm-max-retries 1 --reasoning-effort low --max-tokens 16384 \
+  --llm-timeout 300 --llm-max-retries 1 --reasoning-effort low --max-tokens 32768 \
   --provider opencodego --quick-model deepseek-v4.1-flash \
   --deep-model deepseek-v4.1-flash --price-source playwright
 ```

@@ -59,7 +59,7 @@ class EvaluationConfig:
     tool_rounds: int = 12
     timeout_seconds: int = 1_800
     token_budget: int = 700_000
-    max_tokens: int | None = 16_384
+    max_tokens: int | None = 32_768
     reasoning_effort: str | None = None
     cost_budget_usd: float | None = None
     max_runs: int | None = None

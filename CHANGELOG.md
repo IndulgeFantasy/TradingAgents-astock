@@ -24,12 +24,15 @@ Breaking changes within the 0.x line are called out explicitly.
 - **Prompt 去偏与口径统一**：Bull/Bear/风控共享证据纪律（承认最强反方、概率/失效条件、证据不足降置信度）；替换机械 PE/PEG 估值锚为行业/周期/增长条件化表述；RM/Trader/PM 要求双视角、双周期与校准字段。
 - **评估默认 token budget 700000**：新结构化链路实测 51.7-59.6 万 tokens/run，450000 会把全部 run 标 PARTIAL；评估报告在无样本时省略空的校准/成本章节。
 - `get_market_context` PIT 快照增加结构化 `extras`；`_load_index_kline_for_reconstruction` 复用统一指数日线加载器。
+- **评估默认 `max_tokens` 提升至 32768**（16k 在部分 PM structured-output 上触发 `finish_reason=length` 截断并回退自由文本）。
 
 ### Fixed
 
 - `market.md` ST/*ST 涨跌幅模板统一为 ±10%/±20%/±30%，删除“大盘对个股影响较小”矛盾表述并同步 golden。
 - `missing_data` 索引事务增加跨进程 `file_lock`；共享失败词表/标记补 `获取异常`。
 - `tests/test_report_viewer_pdf_gate.py` 单独运行时的模块桩隔离问题修复。
+- 市场状态历史指数加载的 Sina 回退请求 `datalen` 120→800：Sina 接口忽略 `end_date` 只返回最新 N 根，旧日期曾被全部过滤成 no_data；修复后 `2026-04-20` 等历史日期可正常重建 regime。
+- 评估 Quality Gate 对未选择分析师标记 `[未运行]` 而非 F；复审提示词与结构化小结分母只统计实际选中的分析师；无样本时评估报告省略空的 Calibration/Cost 章节。
 
 ### Validation
 

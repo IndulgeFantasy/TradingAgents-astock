@@ -83,11 +83,13 @@ def load_index_kline_records(
             datalen=120,
             timeout=timeout,
         ),
+        # Sina always returns the latest N bars and only filters client-side;
+        # request enough history (~3 years) so an older cutoff is covered.
         lambda: a_stock._sina_kline_fallback(
             code,
             end_date=cutoff,
             prefix=prefix,
-            datalen=120,
+            datalen=800,
             timeout=timeout,
         ),
     ):
