@@ -143,10 +143,14 @@ def _build_review_prompt(
     ticker: str,
     run_id: str = "",
     conflicts: list[dict] | None = None,
+    selected_analysts: list[str] | None = None,
 ) -> str:
     """Build the LLM review prompt."""
+    selected_set = set(selected_analysts or REPORT_FIELDS.keys())
+    active_types = [item for item in REPORT_FIELDS if item in selected_set]
     report_sections = []
-    for analyst_type, field in REPORT_FIELDS.items():
+    for analyst_type in active_types:
+        field = REPORT_FIELDS[analyst_type]
         name = ANALYST_NAMES[analyst_type]
         content = reports.get(field, "（未运行）")
         if not content:
@@ -156,6 +160,19 @@ def _build_review_prompt(
             tail = content[-5000:]
             content = f"{head}\n\n...[中略 {len(content) - 14000} 字符]...\n\n{tail}"
         report_sections.append(f"### {name} ({analyst_type})\n{content}")
+
+    table_rows = []
+    for index, analyst_type in enumerate(active_types):
+        name = ANALYST_NAMES[analyst_type]
+        if index == 0:
+            table_rows.append(
+                f'| {name} | A/B/C/D/F | 是否匹配交易日 | '
+                '逐项列出具体缺失数据（如"筹码分布"、"MACD"、"龙虎榜席位"），'
+                '无缺失填"无" | 简要说明 |'
+            )
+        else:
+            table_rows.append(f"| {name} | ... | ... | ... | ... |")
+    table_text = "\n".join(table_rows)
 
     all_reports = "\n\n".join(report_sections)
     evidence_records = get_evidence(ticker, trade_date, run_id)
@@ -179,7 +196,7 @@ def _build_review_prompt(
         else ""
     )
 
-    return f"""你是数据质量审核员。以下是 7 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
+    return f"""你是数据质量审核员。以下是 {len(active_types)} 位分析师对 {ticker} 在 {trade_date} 的研究报告。请逐一审核。
 
 {all_reports}
 
@@ -203,13 +220,7 @@ def _build_review_prompt(
 
 | 分析师 | 评级 | 数据时效 | 缺失项 | 备注 |
 |--------|------|----------|--------|------|
-| 技术分析师 | A/B/C/D/F | 是否匹配交易日 | 逐项列出具体缺失数据（如"筹码分布"、"MACD"、"龙虎榜席位"），无缺失填"无" | 简要说明 |
-| 情绪分析师 | ... | ... | ... | ... |
-| 新闻分析师 | ... | ... | ... | ... |
-| 基本面分析师 | ... | ... | ... | ... |
-| 政策分析师 | ... | ... | ... | ... |
-| 游资追踪师 | ... | ... | ... | ... |
-| 解禁监控师 | ... | ... | ... | ... |
+{table_text}
 
 **缺失项要求**：必须具体到数据点名称，禁止写"部分数据缺失"、"若干项"等模糊描述。若报告中有 `[数据缺失: xxx]` 标注，直接引用 xxx；若报告未提但必采清单要求的项也要列出。
 
@@ -259,6 +270,18 @@ def create_quality_gate(llm):
         for analyst_type, field in REPORT_FIELDS.items():
             reports[field] = state.get(field, "")
 
+        selected = state.get("selected_analysts")
+        if selected:
+            selected_set = {str(item) for item in selected}
+            active_ids = [
+                stage["id"]
+                for stage in ANALYST_STAGES
+                if stage["id"] in selected_set
+            ]
+        else:
+            active_ids = [stage["id"] for stage in ANALYST_STAGES]
+        active_set = set(active_ids)
+
         evidence_records = get_evidence(ticker, trade_date, run_id)
         known_ids = {str(record.get("id", "")) for record in evidence_records}
         tool_counts = evidence_tool_counts(evidence_records)
@@ -307,6 +330,9 @@ def create_quality_gate(llm):
 
         hard_results = {}
         for analyst_type, field in REPORT_FIELDS.items():
+            if analyst_type not in active_set:
+                hard_results[analyst_type] = ("未运行", "本次未选择该分析师")
+                continue
             grade, detail = _hard_check_report(analyst_type, reports[field])
             audit = audits[analyst_type]
             if (
@@ -345,7 +371,9 @@ def create_quality_gate(llm):
         hard_summary = "\n".join(hard_summary_lines)
 
         fail_count = sum(
-            1 for _, (g, _) in hard_results.items() if g in ("F", "D")
+            1
+            for analyst_type, (g, _) in hard_results.items()
+            if analyst_type in active_set and g in ("F", "D")
         )
 
         citations = citation_summary(ticker, trade_date, reports, run_id)
@@ -356,7 +384,7 @@ def create_quality_gate(llm):
             f"- 报告引用: {citations['cited_count']} 个 id"
             + (f"（{', '.join(citations['cited_ids'])}）" if citations["cited_ids"] else ""),
             (
-                f"- 结构化小结: {parsed_summary_count}/{len(REPORT_FIELDS)} "
+                f"- 结构化小结: {parsed_summary_count}/{len(active_ids)} "
                 "份报告解析成功"
                 if parsed_summary_count
                 else "- 结构化小结: 0 份报告包含可解析小结（不扣分，兼容旧报告/自由文本）"
@@ -477,7 +505,12 @@ def create_quality_gate(llm):
         if fail_count < 4:
             try:
                 review_prompt = _build_review_prompt(
-                    reports, trade_date, ticker, run_id, quality_conflicts
+                    reports,
+                    trade_date,
+                    ticker,
+                    run_id,
+                    quality_conflicts,
+                    selected_analysts=active_ids,
                 )
                 response = llm.invoke(review_prompt)
                 llm_review = response.content

@@ -6,6 +6,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [0.5.33] — 2027-01-02
+
+### Added
+
+- **确定性市场状态层**：`compute/market_regime.py` 纯计算趋势/风险偏好/波动率/流动性/广度/风格；`dataflows/market_regime.py` 按分析日截断取 7 大指数日线（腾讯 qfq → 新浪回退，总等待有界），复用同日 PIT `market_overview` extras（广度/成交额/融资余额等），当前日写 `market_regime` PIT 快照，历史日不补写；图起点新增 `Market Regime` 节点，状态 `market_regime`/`market_regime_data` 注入 7 分析师、Bull/Bear、RM/Trader/三风控/PM 并写入 `full_states_log`。缺失字段显式 `[数据缺失]`，异常 fail-open。
+- **质量门控与决策上下文**：新增 `quality_context.py`，把质量门控摘要与 C/D/F 可靠性规则注入 RM/Trader/三风控/PM，PM 获取其余 6 份报告摘要；`quality_gate` 解析分析师结构化小结并审计未知 `[eN]` 引用。
+- **结构化分析师小结**：`agents/utils/analyst_summary.py` 解析报告末尾 `<!-- analyst_summary -->` JSON（stance_20d/60d、view、confidence、key_evidence_ids、key_risks、invalidation_conditions）；旧报告缺块不扣分。
+- **决策 schema 扩展**：`ResearchPlan` 可选绝对/相对/20d/60d 字段与 thesis；`TraderProposal` 可选 20d/60d action（legacy 镜像 60d）；`PortfolioDecision` 可选 `confidence_score`、`prob_up_20d/60d`、`scenario_*_prob`、`expected_return_20d/60d_pct`、`invalidation_conditions`，概率兼容 `0.6`/`60`/`60%`；`model_validator` 自动检测绝对/相对与 20d/60d 分歧并补 `conflict_note`。
+- **决策质量硬约束**：`agents/utils/decision_guard.py` 在 PM 输出后解析硬检查等级：market/fundamentals/news 关键报告 C 级压置信度上限 0.50，D/F 级极端评级降一档、Exit/Avoid→Trim、数值置信度≤0.30、定性置信度 low；free-text 回退同提示。
+- **评估分析**：`evaluation/metrics.py` 新增 Brier/ECE 概率校准、置信度分层与单调性、预期收益误差、成本敏感性（0/10/20/50 bps）、日期级组合代理（最大回撤/胜率，非回测）、regime/波动率切片、分析师 stance 归因；记录带 `schema_version/prompt_version/price_convention/regime/quality_grades/analyst_summaries/split`，支持 `--oos-start`；`agents/utils/decision_fields.py` 解析 PM 校准字段并保存到结构化记忆 `calibration`。
+- **可选分析师语义**：`selected_analysts` 写入图状态，Quality Gate 对未选择分析师标记 `[未运行]` 而非 F，复审提示词只列实际选择的报告。
+
+### Changed
+
+- **后验收益口径改为次日开盘入场**：`graph/returns.py` 与 `evaluation/outcomes.py` 统一为 `next_common_open_to_close`——入场=分析日之后首个个股与沪深300共同交易日**开盘价**，退出=持有 N 个基准交易日**收盘价**；缺 open 不拿 close 兜底；20d momentum 基线改在分析日收盘计算。旧收盘入场 Phase 0 结果不可直接比较（见 `docs/phase0-evaluation.md` 新口径复评：86 条仍为负 edge）。
+- **Prompt 去偏与口径统一**：Bull/Bear/风控共享证据纪律（承认最强反方、概率/失效条件、证据不足降置信度）；替换机械 PE/PEG 估值锚为行业/周期/增长条件化表述；RM/Trader/PM 要求双视角、双周期与校准字段。
+- **评估默认 token budget 700000**：新结构化链路实测 51.7-59.6 万 tokens/run，450000 会把全部 run 标 PARTIAL；评估报告在无样本时省略空的校准/成本章节。
+- `get_market_context` PIT 快照增加结构化 `extras`；`_load_index_kline_for_reconstruction` 复用统一指数日线加载器。
+
+### Fixed
+
+- `market.md` ST/*ST 涨跌幅模板统一为 ±10%/±20%/±30%，删除“大盘对个股影响较小”矛盾表述并同步 golden。
+- `missing_data` 索引事务增加跨进程 `file_lock`；共享失败词表/标记补 `获取异常`。
+- `tests/test_report_viewer_pdf_gate.py` 单独运行时的模块桩隔离问题修复。
+
+### Validation
+
+- 全量 `pytest`：1568 passed / 36 skipped / 60 subtests passed（playwright_service 在线）。
+- 新口径 86 条基线：`phase0-next-open-86`（0 errors / 0 partial；5/20/60d 相对方向 31.3%/16.4%/25.4%）。
+- 新链路 4-run 冒烟：`phase1-next-open-smoke-4-b700`（4/4 complete，schema v2 字段与报告章节验证通过）。
+
 ## [0.5.32] — 2027-01-01
 
 ### 合并上游 v0.5.25（语义合并，保留本地架构）

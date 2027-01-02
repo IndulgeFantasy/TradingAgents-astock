@@ -46,6 +46,9 @@ class RiskDebateState(TypedDict):
 class AgentState(MessagesState):
     company_of_interest: Annotated[str, "Company that we are interested in trading"]
     trade_date: Annotated[str, "What date we are trading at"]
+    selected_analysts: Annotated[
+        list, "Analyst stage ids selected for this run (quality gate skips others)"
+    ]
     evidence_run_id: Annotated[str, "Run/session id for the evidence ledger"]
     analysis_budget: Annotated[
         dict,

@@ -23,12 +23,20 @@ class Propagator:
         memory_context: str = "",
         evidence_run_id: str = "",
         analysis_budget: Dict[str, Any] | None = None,
+        selected_analysts: list[str] | None = None,
     ) -> Dict[str, Any]:
         """Create the initial state for the agent graph."""
+        from tradingagents.analysis_stages import ANALYST_STAGE_IDS
+
+        selected = [
+            stage for stage in ANALYST_STAGE_IDS
+            if not selected_analysts or stage in set(selected_analysts)
+        ]
         return {
             "messages": [("human", company_name)],
             "company_of_interest": company_name,
             "trade_date": str(trade_date),
+            "selected_analysts": selected,
             "evidence_run_id": str(evidence_run_id or ""),
             "analysis_budget": analysis_budget or {},
             "past_context": past_context,

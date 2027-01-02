@@ -6,7 +6,7 @@
 - **仓库**: https://github.com/simonlin1212/TradingAgents-astock
 - **协议**: Apache 2.0
 - **Python**: >=3.12
-- **当前版本**: 0.5.32（2027-01-01）
+- **当前版本**: 0.5.33（2027-01-02）
   ⚠️ 改版本号时**三处要一起改**：`pyproject.toml` / `CHANGELOG.md` / 这一行。漏了这行会让后续 agent 和发版流程读到旧版本（`tests/test_version_consistency.py` 会拦）。
 
 ## 架构
@@ -33,7 +33,7 @@
 - 16 个 API 端点：股本结构/首页综合/股东研究/股本历史/行业对标/大盘概览/主力持仓/增强K线/季频财务/概念归属/支撑压力/问财全数据/EPS预测/资金流/涨停池/筹码分布
 
 ### 技术分析能力
-- **市场状态基线**（v0.5.32+）：`compute/market_regime.py` 纯计算趋势/风险偏好/波动率/流动性/广度/风格；`dataflows/market_regime.py` 按分析日截断取指数日线并复用同日 PIT `market_overview` extras（广度/成交额等），`agents/market_regime.py` 作为图起点 `Market Regime` 节点写入 `state["market_regime"]` 注入 7 个分析师、多空、RM/Trader/风控/PM。缺失字段一律显式 `None` + `[数据缺失]`，不得用当前值补历史；当前日结果保存到 PIT namespace `market_regime`，历史日期只复用同日快照或由指数日K重建。
+- **市场状态基线**（v0.5.33+）：`compute/market_regime.py` 纯计算趋势/风险偏好/波动率/流动性/广度/风格；`dataflows/market_regime.py` 按分析日截断取指数日线并复用同日 PIT `market_overview` extras（广度/成交额等），`agents/market_regime.py` 作为图起点 `Market Regime` 节点写入 `state["market_regime"]` 注入 7 个分析师、多空、RM/Trader/风控/PM。缺失字段一律显式 `None` + `[数据缺失]`，不得用当前值补历史；当前日结果保存到 PIT namespace `market_regime`，历史日期只复用同日快照或由指数日K重建。
 - **K线形态识别**（`analysis_tools.py`）：12种形态（十字星/锤子线/吞没/早晨之星/双底/放量突破/箱体震荡等），纯函数零依赖
 - **筹码分布**（`a_stock.py`）：Python CYQ算法（150价格桶+换手率衰减+三角形分布），计算获利比例/平均成本/90%/70%集中度
 - **涨停池连板梯队**（`a_stock.py`）：东财push2ex直连，连板数/封板资金/炸板次数/所属行业
@@ -44,8 +44,8 @@
 
 ### 质量门禁
 - **Quality Gate 节点**（`quality_gate.py`）：分析师产出后、辩论前的强制关卡。Layer 1 硬检查（空报告/长度/失败标记/数据缺失，A-F评级），Layer 2 LLM 复审（数据时效/缺失项/可信度）
-- **分析师结构化小结**（v0.5.32+）：7 个分析师报告末尾按提示词附加 `<!-- analyst_summary -->` JSON（stance_20d/60d、view、confidence、key_evidence_ids、key_risks、invalidation_conditions），由 `agents/utils/analyst_summary.py` 解析；只对真实证据 ID 审计（未知 ID 降级并在硬检查备注），PM 报告摘要与下游 quality_context 会带一行结构化小结。旧报告/缺块不扣分。
-- **决策 schema 扩展**（v0.5.32+）：`ResearchPlan` 可选 `absolute_rating`/`relative_rating_20d`/`relative_rating_60d`/`thesis`；`TraderProposal` 可选 `horizon_20d_action`/`horizon_60d_action`（legacy `action` 镜像 60d）；`PortfolioDecision` 可选 `confidence_score`、`prob_up_20d/60d`、`scenario_*_prob`、`expected_return_20d/60d_pct`、`invalidation_conditions`。概率字段接受 0-1 或百分数并收敛，`model_validator` 自动检测绝对/相对或 20d/60d 分歧并补 `conflict_note`。
+- **分析师结构化小结**（v0.5.33+）：7 个分析师报告末尾按提示词附加 `<!-- analyst_summary -->` JSON（stance_20d/60d、view、confidence、key_evidence_ids、key_risks、invalidation_conditions），由 `agents/utils/analyst_summary.py` 解析；只对真实证据 ID 审计（未知 ID 降级并在硬检查备注），PM 报告摘要与下游 quality_context 会带一行结构化小结。旧报告/缺块不扣分。
+- **决策 schema 扩展**（v0.5.33+）：`ResearchPlan` 可选 `absolute_rating`/`relative_rating_20d`/`relative_rating_60d`/`thesis`；`TraderProposal` 可选 `horizon_20d_action`/`horizon_60d_action`（legacy `action` 镜像 60d）；`PortfolioDecision` 可选 `confidence_score`、`prob_up_20d/60d`、`scenario_*_prob`、`expected_return_20d/60d_pct`、`invalidation_conditions`。概率字段接受 0-1 或百分数并收敛，`model_validator` 自动检测绝对/相对或 20d/60d 分歧并补 `conflict_note`。
 - **决策质量硬约束**（`agents/utils/decision_guard.py`）：PM 输出后解析质量门控硬检查等级；market/fundamentals/news 关键报告为 D/F 时极端评级降一档、Action Exit/Avoid→Trim、数值置信度≤0.30、定性置信度 low 并写系统说明；C 时保留评级但置信度≤0.50。free-text 回退路径追加同一系统提示。
 - **结构化输出校验**（`schemas.py`）：Pydantic BaseModel + Enum 强制 5 档评级（Buy/Overweight/Hold/Underweight/Sell）
 - **确定性评级解析**（`rating.py`）：零 LLM 调用的启发式解析，集中定义避免漂移
@@ -92,7 +92,7 @@
 
 ### 后验反思闭环
 `_fetch_returns()` 走 playwright_service 的 K 线通道（东财页面），以沪深300为交易日历：
-入场=**分析日之后**第一个个股也交易的基准交易日**开盘价**（下一交易日/首个共同交易日开盘），退出=其后 `holding_days` 个基准交易日**收盘价**（`next_common_open_to_close`，v0.5.32 起）；`evaluation/outcomes.py` 与 `graph/returns.py` 口径一致，旧“分析日收盘入场”结果不可直接对比。
+入场=**分析日之后**第一个个股也交易的基准交易日**开盘价**（下一交易日/首个共同交易日开盘），退出=其后 `holding_days` 个基准交易日**收盘价**（`next_common_open_to_close`，v0.5.33 起）；`evaluation/outcomes.py` 与 `graph/returns.py` 口径一致，旧“分析日收盘入场”结果不可直接对比。
 停牌按窗口内最后收盘标记，窗口按个股最后收盘裁剪；分析日与首个共同交易日相隔超过 15 天
 视为暂无数据、下次运行重试；缺入场 open 不拿 close 兜底（返回缺失/重试）。
 ⚠️ **不要按个股/基准各自 K 线行号偏移**——停牌会让两边窗口错位，alpha 不可比。
@@ -101,10 +101,10 @@
 `tradingagents/evaluation/` + `scripts/evaluate_signals.py`：
 - `--from-logs` 零 LLM 评分已保存的 `full_states_log_*.json`；`--plan` 只打印网格/
   成本；`--run` 跑精简管线（默认 market/fundamentals/news，1 轮辩论、1 轮风控）。
-- 前向收益用沪深300交易日历，支持 5/20/60 sessions；**入场=分析日之后首个共同交易日开盘，退出=持有 N 个基准交易日收盘**（v0.5.32 起；20d momentum 基线在分析日收盘计算，避免跨入入场日）；停牌/数据不足/缺 open 标记为 None，**不填 0**；`signal alpha` / `signal raw` 都按评级方向取符号（Sell 的股票跑赢/上涨记为负）。
+- 前向收益用沪深300交易日历，支持 5/20/60 sessions；**入场=分析日之后首个共同交易日开盘，退出=持有 N 个基准交易日收盘**（v0.5.33 起；20d momentum 基线在分析日收盘计算，避免跨入入场日）；停牌/数据不足/缺 open 标记为 None，**不填 0**；`signal alpha` / `signal raw` 都按评级方向取符号（Sell 的股票跑赢/上涨记为负）。
 - 统计：按**日期**做 cluster bootstrap；always-long / 20d momentum 基线；
   同时输出相对（alpha）与绝对（raw）两个 verdict；`negative_edge` 表示对应口径的
-  收益置信区间显著低于 0。v0.5.32 起新增：Brier/ECE 概率校准（`prob_up_20d/60d`）、置信度分层（`confidence_score`）、预期收益偏差、成本敏感性（0/10/20/50 bps）、日期级组合代理（非回测，含最大回撤/胜率）、regime/波动率切片、分析师结构化 stance 归因；记录带 `schema_version` / `prompt_version` / `price_convention` / `regime` / `quality_grades` / `analyst_summaries`，`--oos-start` 可标记 in-sample/OOS 并分别汇总；`entry_locked`/`entry_gap_pct` 标记一字板/跳空开盘。旧的 Phase 0 数字基于旧收盘入场口径，不能与新口径直接比较。
+  收益置信区间显著低于 0。v0.5.33 起新增：Brier/ECE 概率校准（`prob_up_20d/60d`）、置信度分层（`confidence_score`）、预期收益偏差、成本敏感性（0/10/20/50 bps）、日期级组合代理（非回测，含最大回撤/胜率）、regime/波动率切片、分析师结构化 stance 归因；记录带 `schema_version` / `prompt_version` / `price_convention` / `regime` / `quality_grades` / `analyst_summaries`，`--oos-start` 可标记 in-sample/OOS 并分别汇总；`entry_locked`/`entry_gap_pct` 标记一字板/跳空开盘。旧的 Phase 0 数字基于旧收盘入场口径，不能与新口径直接比较。
 - 价格源 `auto` 先 playwright_service，失败回退 Sina HTTP（指数用 `sh` 前缀）；
   playwright 冷启动首次请求可能失败并缓存约 15s，`PlaywrightPriceSource` 会重试一次
   （16s）；`--refresh-prices` 强制刷新。

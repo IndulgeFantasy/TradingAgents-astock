@@ -191,6 +191,7 @@ class TradingAgentsGraph:
             callbacks: Optional list of callback handlers (e.g., for tracking LLM/tool stats)
         """
         self.debug = debug
+        self.selected_analysts = list(selected_analysts or [])
         self.config = merge_config(config)
         if not self.config.get("evidence_run_id"):
             self.config["evidence_run_id"] = uuid.uuid4().hex
@@ -1036,6 +1037,7 @@ class TradingAgentsGraph:
             memory_context=memory_context,
             evidence_run_id=str(self.config.get("evidence_run_id") or ""),
             analysis_budget=new_analysis_budget(self.config),
+            selected_analysts=getattr(self, "selected_analysts", None),
         )
         return init_agent_state, args, resume_step
 

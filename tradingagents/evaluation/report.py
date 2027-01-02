@@ -314,70 +314,72 @@ def render_report(
                 lines.append("")
 
     calibration = summary.get("calibration") or {}
-    if calibration:
+    calibration_sections: list[str] = []
+    for horizon in sorted(calibration, key=lambda item: int(item)):
+        entry = calibration[horizon] or {}
+        prob = entry.get("prob_up") or {}
+        if prob.get("n"):
+            calibration_sections.extend(
+                [
+                    f"### {horizon}d probability calibration",
+                    "",
+                    "| metric | value | n |",
+                    "|---|---:|---:|",
+                    f"| Brier score | {prob.get('brier')} | {prob.get('n')} |",
+                    f"| ECE | {prob.get('ece')} | {prob.get('n')} |",
+                    f"| mean predicted prob up | {format_rate(prob.get('mean_prob'))} | {prob.get('n')} |",
+                    f"| actual up rate | {format_rate(prob.get('base_rate'))} | {prob.get('n')} |",
+                    "",
+                ]
+            )
+        confidence = entry.get("confidence") or {}
+        buckets = [
+            label
+            for label in ("low", "medium", "high")
+            if (confidence.get(label) or {}).get("n")
+        ]
+        if buckets:
+            calibration_sections.extend(
+                [
+                    f"### {horizon}d confidence buckets",
+                    "",
+                    "| bucket | n | direction | avg signed alpha |",
+                    "|---|---:|---:|---:|",
+                ]
+            )
+            for label in ("low", "medium", "high"):
+                data = confidence.get(label) or {}
+                if not data.get("n"):
+                    continue
+                calibration_sections.append(
+                    f"| {label} | {data.get('n')} | "
+                    f"{format_rate(data.get('direction_hit_rate'))} | "
+                    f"{format_pct(data.get('signed_alpha_mean'))} |"
+                )
+            calibration_sections.extend(
+                [
+                    "",
+                    f"Confidence monotonic: {confidence.get('monotonic')}",
+                    "",
+                ]
+            )
+        expected = entry.get("expected_return") or {}
+        if expected.get("n"):
+            calibration_sections.extend(
+                [
+                    f"### {horizon}d expected return",
+                    "",
+                    "| n | mean error (expected - actual) | MAE |",
+                    "|---:|---:|---:|",
+                    f"| {expected.get('n')} | "
+                    f"{expected.get('mean_error_pct')}% | "
+                    f"{expected.get('mae_pct')}% |",
+                    "",
+                ]
+            )
+    if calibration_sections:
         lines.extend(["## Calibration & confidence", ""])
-        for horizon in sorted(calibration, key=lambda item: int(item)):
-            entry = calibration[horizon] or {}
-            prob = entry.get("prob_up") or {}
-            if prob.get("n"):
-                lines.extend(
-                    [
-                        f"### {horizon}d probability calibration",
-                        "",
-                        "| metric | value | n |",
-                        "|---|---:|---:|",
-                        f"| Brier score | {prob.get('brier')} | {prob.get('n')} |",
-                        f"| ECE | {prob.get('ece')} | {prob.get('n')} |",
-                        f"| mean predicted prob up | {format_rate(prob.get('mean_prob'))} | {prob.get('n')} |",
-                        f"| actual up rate | {format_rate(prob.get('base_rate'))} | {prob.get('n')} |",
-                        "",
-                    ]
-                )
-            confidence = entry.get("confidence") or {}
-            buckets = [
-                label
-                for label in ("low", "medium", "high")
-                if (confidence.get(label) or {}).get("n")
-            ]
-            if buckets:
-                lines.extend(
-                    [
-                        f"### {horizon}d confidence buckets",
-                        "",
-                        "| bucket | n | direction | avg signed alpha |",
-                        "|---|---:|---:|---:|",
-                    ]
-                )
-                for label in ("low", "medium", "high"):
-                    data = confidence.get(label) or {}
-                    if not data.get("n"):
-                        continue
-                    lines.append(
-                        f"| {label} | {data.get('n')} | "
-                        f"{format_rate(data.get('direction_hit_rate'))} | "
-                        f"{format_pct(data.get('signed_alpha_mean'))} |"
-                    )
-                lines.extend(
-                    [
-                        "",
-                        f"Confidence monotonic: {confidence.get('monotonic')}",
-                        "",
-                    ]
-                )
-            expected = entry.get("expected_return") or {}
-            if expected.get("n"):
-                lines.extend(
-                    [
-                        f"### {horizon}d expected return",
-                        "",
-                        "| n | mean error (expected - actual) | MAE |",
-                        "|---:|---:|---:|",
-                        f"| {expected.get('n')} | "
-                        f"{expected.get('mean_error_pct')}% | "
-                        f"{expected.get('mae_pct')}% |",
-                        "",
-                    ]
-                )
+        lines.extend(calibration_sections)
 
     attribution = summary.get("analyst_attribution") or {}
     for horizon in sorted(attribution, key=lambda item: int(item)):
@@ -406,7 +408,57 @@ def render_report(
 
     cost_tables = summary.get("cost_sensitivity") or {}
     proxy_tables = summary.get("portfolio_proxy") or {}
-    if cost_tables or proxy_tables:
+    cost_sections: list[str] = []
+    for horizon in sorted(set(cost_tables) | set(proxy_tables), key=lambda item: int(item)):
+        rows = cost_tables.get(horizon) or {}
+        active_rows = [
+            cost for cost in rows if (rows[cost] or {}).get("n", 0)
+        ]
+        if active_rows:
+            cost_sections.extend(
+                [
+                    f"### {horizon}d cost sensitivity (signed alpha)",
+                    "",
+                    "| cost bps | mean alpha | 95% CI | n |",
+                    "|---:|---:|---:|---:|",
+                ]
+            )
+            for cost in sorted(active_rows, key=lambda item: float(item)):
+                sample = rows[cost] or {}
+                cost_sections.append(
+                    f"| {cost} | {format_pct(sample.get('mean'))} | "
+                    f"[{sample.get('ci_low')}, {sample.get('ci_high')}] | "
+                    f"{sample.get('n', 0)} |"
+                )
+            cost_sections.append("")
+        proxies = proxy_tables.get(horizon) or {}
+        active_proxies = [
+            cost
+            for cost in proxies
+            if (proxies[cost] or {}).get("n_dates", 0)
+        ]
+        if active_proxies:
+            cost_sections.extend(
+                [
+                    f"### {horizon}d portfolio proxy (non-overlapping date average)",
+                    "",
+                    "| cost bps | relative cum | relative max DD | absolute cum | absolute max DD | dates |",
+                    "|---:|---:|---:|---:|---:|---:|",
+                ]
+            )
+            for cost in sorted(active_proxies, key=lambda item: float(item)):
+                data = proxies[cost] or {}
+                relative = data.get("relative") or {}
+                absolute = data.get("absolute") or {}
+                cost_sections.append(
+                    f"| {cost} | {format_pct(relative.get('cumulative_return'))} | "
+                    f"{format_pct(relative.get('max_drawdown'))} | "
+                    f"{format_pct(absolute.get('cumulative_return'))} | "
+                    f"{format_pct(absolute.get('max_drawdown'))} | "
+                    f"{data.get('n_dates', 0)} |"
+                )
+            cost_sections.append("")
+    if cost_sections:
         lines.extend(["## Cost sensitivity & portfolio proxy", ""])
         locked = sum(1 for record in records if record.get("entry_locked") is True)
         if locked:
@@ -416,47 +468,7 @@ def render_report(
                 "not from headline returns)"
             )
             lines.append("")
-        for horizon in sorted(set(cost_tables) | set(proxy_tables), key=lambda item: int(item)):
-            rows = cost_tables.get(horizon) or {}
-            if rows:
-                lines.extend(
-                    [
-                        f"### {horizon}d cost sensitivity (signed alpha)",
-                        "",
-                        "| cost bps | mean alpha | 95% CI | n |",
-                        "|---:|---:|---:|---:|",
-                    ]
-                )
-                for cost in sorted(rows, key=lambda item: float(item)):
-                    sample = rows[cost] or {}
-                    lines.append(
-                        f"| {cost} | {format_pct(sample.get('mean'))} | "
-                        f"[{sample.get('ci_low')}, {sample.get('ci_high')}] | "
-                        f"{sample.get('n', 0)} |"
-                    )
-                lines.append("")
-            proxies = proxy_tables.get(horizon) or {}
-            if proxies:
-                lines.extend(
-                    [
-                        f"### {horizon}d portfolio proxy (non-overlapping date average)",
-                        "",
-                        "| cost bps | relative cum | relative max DD | absolute cum | absolute max DD | dates |",
-                        "|---:|---:|---:|---:|---:|---:|",
-                    ]
-                )
-                for cost in sorted(proxies, key=lambda item: float(item)):
-                    data = proxies[cost] or {}
-                    relative = data.get("relative") or {}
-                    absolute = data.get("absolute") or {}
-                    lines.append(
-                        f"| {cost} | {format_pct(relative.get('cumulative_return'))} | "
-                        f"{format_pct(relative.get('max_drawdown'))} | "
-                        f"{format_pct(absolute.get('cumulative_return'))} | "
-                        f"{format_pct(absolute.get('max_drawdown'))} | "
-                        f"{data.get('n_dates', 0)} |"
-                    )
-                lines.append("")
+        lines.extend(cost_sections)
         lines.extend(
             [
                 "- Entry is the first common benchmark session after the analysis date "
